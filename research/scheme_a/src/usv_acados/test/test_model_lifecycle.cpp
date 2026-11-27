@@ -48,13 +48,13 @@
 namespace
 {
 
-constexpr int kDynamicPGlobal = 30;
+constexpr int kDynamicPGlobal = 31;
 
 // 与 usv_params_B.yaml / HydroParams 默认值一致 (水动力 19 维)。
 void FillDynamicPGlobal(Eigen::VectorXd & pg)
 {
   pg.resize(kDynamicPGlobal);
-  const double hydro[kDynamicPGlobal - 11] = {
+  const double hydro[19] = {
     14.2, 2.13, 0.12, 0.25,
     -2.0, -8.0, 0.0, -0.363545, -3.41,
     -2.272063, -2.629019, 0.0, 0.0, -3.105,
@@ -74,6 +74,7 @@ void FillDynamicPGlobal(Eigen::VectorXd & pg)
   pg(27) = 0.2;    // Rd[0]
   pg(28) = 0.2;    // Rd[1]
   pg(29) = 8.0;    // Qf_scale
+  pg(30) = 0.0;    // drag_ff_gain
 }
 
 usv_acados::Problem DynamicProblem()
@@ -93,8 +94,8 @@ usv_acados::Problem M1Problem()
 {
   usv_acados::Problem problem = DynamicProblem();
   problem.p_global(0) = 15.0;   // mass
-  problem.p_global(4) = -2.4;   // Xu
-  problem.p_global(12) = -4.4;  // Nr
+  problem.p_global(9) = -2.4;   // Xu
+  problem.p_global(13) = -4.4;  // Nr
   return problem;
 }
 
@@ -193,13 +194,13 @@ TEST(ModelLifecycle, UpdatePGlobalRejectsBadInputBeforeAnySetter)
 {
   usv_acados::AcadosBackend backend(usv_acados::Model::Dynamic, DynamicProblem());
 
-  Eigen::VectorXd wrong_length(29);
+  Eigen::VectorXd wrong_length(kDynamicPGlobal - 1);
   wrong_length.setZero();
   EXPECT_THROW(backend.update_p_global(wrong_length), std::invalid_argument);
 
-  Eigen::VectorXd non_finite(30);
+  Eigen::VectorXd non_finite(kDynamicPGlobal);
   non_finite.setZero();
-  non_finite(7) = std::nan("");
+  non_finite(30) = std::nan("");
   EXPECT_THROW(backend.update_p_global(non_finite), std::invalid_argument);
 
   // 非法输入零 setter: native solve 计数不受影响, 引擎仍可正常求解。

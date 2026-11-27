@@ -33,6 +33,7 @@
 // 手写测试头按 ament_cpplint 顺序: 对应头 -> C system -> C++ system -> other。
 #include <gtest/gtest.h>
 
+#include <array>
 #include <cmath>
 #include <cstring>
 #include <limits>
@@ -40,20 +41,23 @@
 #include <stdexcept>
 #include <vector>
 
+#include "acados/utils/types.h"
+#include "dynamic/usv_dyn_nmpc_cost/usv_dyn_nmpc_cost.h"
+#include "dynamic/usv_dyn_nmpc_p_global_precompute_fun.h"
 #include "usv_acados/acados_backend.hpp"
 #include "usv_acados/fusion_capi.h"
 
 namespace
 {
 
-constexpr int kDynamicPGlobal = 30;
+constexpr int kDynamicPGlobal = 31;
 constexpr int kKinematicPGlobal = 8;
 
 // 与 usv_params_B.yaml / HydroParams 默认值一致 (水动力 19 维)。
 void FillDynamicPGlobal(Eigen::VectorXd & pg)
 {
   pg.resize(kDynamicPGlobal);
-  const double hydro[kDynamicPGlobal - 11] = {
+  const double hydro[19] = {
     14.2, 2.13, 0.12, 0.25,
     -2.0, -8.0, 0.0, -0.363545, -3.41,
     -2.272063, -2.629019, 0.0, 0.0, -3.105,
@@ -73,6 +77,7 @@ void FillDynamicPGlobal(Eigen::VectorXd & pg)
   pg(27) = 0.2;    // Rd[0]
   pg(28) = 0.2;    // Rd[1]
   pg(29) = 8.0;    // Qf_scale
+  pg(30) = 0.0;    // drag_ff_gain
 }
 
 void FillKinematicPGlobal(Eigen::VectorXd & pg)
@@ -118,7 +123,220 @@ Eigen::MatrixXd StraightReference(int rows, int N, double dt, double speed)
   return reference;
 }
 
+struct CostEvaluation
+{
+  Eigen::VectorXd residual;
+  Eigen::MatrixXd jacobian_transpose;
+};
+
+CostEvaluation EvaluateCost(
+  const Eigen::VectorXd & global, const Eigen::Matrix<double, 8, 1> & state,
+  const Eigen::Vector2d & thrust, const Eigen::Matrix<double, 12, 1> & stage,
+  bool terminal)
+{
+  Eigen::VectorXd data(usv_dyn_nmpc_p_global_precompute_fun_sparsity_out(0)[0]);
+  const double * precompute_inputs[] = {global.data()};
+  double * precompute_outputs[] = {data.data()};
+  EXPECT_EQ(usv_dyn_nmpc_p_global_precompute_fun(
+    precompute_inputs, precompute_outputs, nullptr, nullptr, nullptr), 0);
+
+  const auto evaluate = terminal ? usv_dyn_nmpc_cost_y_e_fun_jac_ut_xt :
+    usv_dyn_nmpc_cost_y_fun_jac_ut_xt;
+  const int * shape = terminal ? usv_dyn_nmpc_cost_y_e_fun_jac_ut_xt_sparsity_out(1) :
+    usv_dyn_nmpc_cost_y_fun_jac_ut_xt_sparsity_out(1);
+  // CasADi returns the Jacobian transpose in compressed sparse column order.
+  const int rows = shape[0], cols = shape[1];
+  const int * offsets = shape + 2;
+  const int * row_indices = offsets + cols + 1;
+  Eigen::VectorXd values(offsets[cols]);
+  CostEvaluation cost{Eigen::VectorXd(cols), Eigen::MatrixXd::Zero(rows, cols)};
+  const double * inputs[] = {state.data(), thrust.data(), nullptr, nullptr, stage.data(),
+    data.data()};
+  double * outputs[] = {cost.residual.data(), values.data(), nullptr};
+  EXPECT_EQ(evaluate(inputs, outputs, nullptr, nullptr, nullptr), 0);
+  for (int col = 0; col < cols; ++col) {
+    for (int i = offsets[col]; i < offsets[col + 1]; ++i) {
+      cost.jacobian_transpose(row_indices[i], col) = values(i);
+    }
+  }
+  return cost;
+}
+
 }  // namespace
+
+TEST(DynamicOcp, RotatedLagAndContouringWeightsApplyAtStageAndTerminal)
+{
+  auto problem = DynamicProblem();
+  problem.p_global(19) = 3.0;
+  problem.p_global(20) = 17.0;
+  for (double heading : {std::acos(-1.0) / 4.0, std::acos(-1.0) / 2.0}) {
+    Eigen::Matrix<double, 12, 1> stage = Eigen::Matrix<double, 12, 1>::Zero();
+    stage(2) = heading;
+    Eigen::Matrix<double, 8, 1> state = Eigen::Matrix<double, 8, 1>::Zero();
+    state(2) = heading;
+    for (bool terminal : {false, true}) {
+      const double scale = terminal ? problem.p_global(29) : 1.0;
+      state.head<2>() << std::cos(heading), std::sin(heading);
+      const auto lag = EvaluateCost(problem.p_global, state, Eigen::Vector2d::Zero(),
+          stage, terminal);
+      state.head<2>() << -std::sin(heading), std::cos(heading);
+      const auto contour = EvaluateCost(problem.p_global, state, Eigen::Vector2d::Zero(),
+          stage, terminal);
+      EXPECT_NEAR(0.5 * lag.residual.squaredNorm(), 3.0 * scale, 1e-12);
+      EXPECT_NEAR(0.5 * contour.residual.squaredNorm(), 17.0 * scale, 1e-12);
+    }
+  }
+}
+
+TEST(DynamicOcp, IsotropicZeroGainPreservesLegacyCostAndGaussNewtonHessian)
+{
+  const auto problem = DynamicProblem();
+  const auto & pg = problem.p_global;
+  Eigen::Matrix<double, 8, 1> state;
+  state << 0.7, -1.3, -0.2, 0.9, -0.3, 0.4, 1.8, 3.2;
+  const Eigen::Vector2d thrust(2.3, -1.4);
+  Eigen::Matrix<double, 12, 1> stage;
+  stage << -0.3, 2.1, 0.7, 0.6, -0.1, 0.2, 0, 0, 0, 1.2, -2.3, 0.35;
+  const auto error = state.head<6>() - stage.head<6>();
+  const double state_cost = pg.segment<6>(19).dot(error.cwiseAbs2()) -
+    pg(21) * error(2) * error(2) + 2.0 * pg(21) * (1.0 - std::cos(error(2)));
+  const auto increment = thrust - state.tail<2>();
+  const auto preference = thrust - stage.segment<2>(9);
+  const double control_cost = pg.segment<2>(25).dot(thrust.cwiseAbs2()) +
+    pg.segment<2>(27).dot(increment.cwiseAbs2()) + 0.5 * stage(11) * stage(11) *
+    preference.squaredNorm();
+
+  for (bool terminal : {false, true}) {
+    const int state_offset = terminal ? 0 : 2;
+    const double scale = terminal ? pg(29) : 1.0;
+    const auto cost = EvaluateCost(pg, state, thrust, stage, terminal);
+    EXPECT_NEAR(0.5 * cost.residual.squaredNorm(),
+      scale * state_cost + (terminal ? 0.0 : control_cost), 1e-12);
+    Eigen::MatrixXd expected = Eigen::MatrixXd::Zero(8 + state_offset, 8 + state_offset);
+    expected.diagonal().segment<6>(state_offset) = 2.0 * scale * pg.segment<6>(19);
+    if (!terminal) {
+      expected.diagonal().head<2>() =
+        (2.0 * (pg.segment<2>(25) + pg.segment<2>(27)).array() + stage(11) * stage(11)).matrix();
+      expected.diagonal().tail<2>() = 2.0 * pg.segment<2>(27);
+      expected.topRightCorner<2, 2>().diagonal() = -2.0 * pg.segment<2>(27);
+      expected.bottomLeftCorner<2, 2>().diagonal() = -2.0 * pg.segment<2>(27);
+    }
+    EXPECT_TRUE((cost.jacobian_transpose * cost.jacobian_transpose.transpose()).isApprox(
+      expected, 1e-14));
+  }
+}
+
+TEST(DynamicOcp, DragFeedforwardHoldsStraightSurgeEquilibrium)
+{
+  auto problem = DynamicProblem();
+  problem.p_global(25) = 0.5;
+  problem.p_global(30) = 1.0;
+  constexpr double speed = 0.6;
+  const double ff = 0.5 * (-problem.p_global(9) - problem.p_global(14) * speed) * speed;
+  usv_acados::AcadosBackend backend(usv_acados::Model::Dynamic, problem);
+  backend.set_anchor(Eigen::Vector2d::Constant(ff));
+  const auto reference = StraightReference(6, problem.N, problem.dt, speed);
+  // Refine the cold RTI iterate around the same state and anchor.
+  for (int pass = 0; pass < 2; ++pass) {
+    const auto & iterate = backend.solve(reference.col(0), reference);
+    ASSERT_EQ(iterate.status, 0);
+    ASSERT_TRUE(iterate.finite);
+    backend.warmstart_from_candidate_unshifted();
+  }
+  const auto & candidate = backend.solve(reference.col(0), reference);
+  ASSERT_EQ(candidate.status, 0);
+  ASSERT_TRUE(candidate.finite);
+  EXPECT_LT((candidate.U.array() - ff).abs().maxCoeff(), 1e-9);
+  EXPECT_LT((candidate.X_aug.topRows<6>() - reference).cwiseAbs().maxCoeff(), 1e-9);
+}
+
+TEST(DynamicOcp, MirrorSwapsThrustersWithAnisotropicWeightsAndDragFeedforward)
+{
+  auto problem = DynamicProblem();
+  problem.p_global(20) = 45.0;
+  problem.p_global(26) = 0.12;
+  problem.p_global(30) = 1.0;
+  Eigen::Matrix<double, 6, 1> mirror;
+  mirror << 1, -1, -1, 1, -1, -1;
+  auto reference = StraightReference(6, problem.N, problem.dt, 0.6);
+  reference.row(1) = 0.5 * reference.row(0);
+  reference.row(2).setConstant(std::atan(0.5));
+  Eigen::VectorXd state(6);
+  state << 0.1, -0.2, 0.4, 0.5, -0.05, 0.08;
+  const Eigen::Vector2d anchor(1.0, 2.0), preference(3.0, 4.0);
+  Eigen::MatrixXd residual = Eigen::MatrixXd::Zero(3, problem.N + 1);
+  residual.col(0) << 0.005, -0.01, 0.02;
+  usv_acados::AcadosBackend backend(usv_acados::Model::Dynamic, problem);
+  usv_acados::AcadosBackend reflected(usv_acados::Model::Dynamic, problem);
+  backend.set_anchor(anchor);
+  reflected.set_anchor(anchor.reverse());
+  const auto & a = backend.solve(state, reference, residual, preference, 0.008);
+  const auto & b = reflected.solve(mirror.asDiagonal() * state, mirror.asDiagonal() * reference,
+      mirror.tail<3>().asDiagonal() * residual, preference.reverse(), 0.008);
+  ASSERT_EQ(a.status, 0);
+  ASSERT_EQ(b.status, 0);
+  ASSERT_TRUE(a.finite);
+  ASSERT_TRUE(b.finite);
+  EXPECT_TRUE(b.U.isApprox(a.U.colwise().reverse(), 1e-10));
+  EXPECT_TRUE(b.X_aug.topRows<6>().isApprox(mirror.asDiagonal() * a.X_aug.topRows<6>(), 1e-10));
+}
+
+TEST(FusionCapi, LegacyAndVersionedCreationValidateParameterCountAndValues)
+{
+  auto problem = DynamicProblem();
+  std::array<double, 30> legacy{};
+  Eigen::Map<Eigen::VectorXd>(legacy.data(), legacy.size()) = problem.p_global.head(30);
+  void * raw_handle = nullptr;
+  ASSERT_EQ(p1_fusion_create(legacy.data(), -25.0, 25.0, 16.0, &raw_handle), 0);
+  const std::unique_ptr<void, decltype(& p1_fusion_destroy)> legacy_handle(
+    raw_handle, p1_fusion_destroy);
+  ASSERT_EQ(p1_fusion_create_v2(legacy.data(), 30, -25.0, 25.0, 16.0, &raw_handle), 0);
+  const std::unique_ptr<void, decltype(& p1_fusion_destroy)> padded_handle(
+    raw_handle, p1_fusion_destroy);
+  problem.p_global(30) = 1.0;
+  ASSERT_EQ(
+    p1_fusion_create_v2(problem.p_global.data(), 31, -25.0, 25.0, 16.0, &raw_handle), 0);
+  const std::unique_ptr<void, decltype(& p1_fusion_destroy)> full_handle(
+    raw_handle, p1_fusion_destroy);
+
+  const Eigen::Matrix<double, 6, 21, Eigen::RowMajor> ref = StraightReference(6, 20, 0.2, 0.6);
+  const Eigen::Matrix<double, 3, 21, Eigen::RowMajor> residuals =
+    Eigen::Matrix<double, 3, 21, Eigen::RowMajor>::Zero();
+  const Eigen::Matrix<double, 6, 1> state = ref.col(0);
+  const Eigen::Vector2d q = Eigen::Vector2d::Zero();
+  const Eigen::Vector2d anchor = Eigen::Vector2d::Constant(
+    0.5 * (-problem.p_global(9) - problem.p_global(14) * state(3)) * state(3));
+  Eigen::Matrix<double, 2, 3> controls;
+  const std::array<void *, 3> handles{legacy_handle.get(), padded_handle.get(), full_handle.get()};
+  for (int i = 0; i < controls.cols(); ++i) {
+    p1_fusion_set_anchor(handles[i], anchor.data());
+    for (int pass = 0; pass < 2; ++pass) {
+      if (pass > 0) {
+        ASSERT_EQ(p1_fusion_relinearize_candidate(handles[i]), 0) << p1_fusion_last_error();
+      }
+      ASSERT_EQ(p1_fusion_solve(handles[i], state.data(), ref.data(), residuals.data(), q.data(),
+        0.0, controls.col(i).data(), nullptr), 0) << p1_fusion_last_error();
+    }
+  }
+  EXPECT_EQ(controls.col(0), controls.col(1));
+  EXPECT_GT((controls.col(0) - anchor).norm(), 1e-3);
+  EXPECT_TRUE(controls.col(2).isApprox(anchor, 1e-7));
+
+  for (int length : {-1, 0, 29, 32}) {
+    raw_handle = full_handle.get();
+    EXPECT_NE(p1_fusion_create_v2(legacy.data(), length, -25.0, 25.0, 16.0, &raw_handle), 0);
+    EXPECT_EQ(raw_handle, nullptr);
+  }
+  legacy[19] = std::numeric_limits<double>::quiet_NaN();
+  EXPECT_NE(p1_fusion_create(legacy.data(), -25.0, 25.0, 16.0, &raw_handle), 0);
+  EXPECT_EQ(raw_handle, nullptr);
+  EXPECT_NE(p1_fusion_create_v2(legacy.data(), 30, -25.0, 25.0, 16.0, &raw_handle), 0);
+  EXPECT_EQ(raw_handle, nullptr);
+  problem.p_global(30) = std::numeric_limits<double>::infinity();
+  EXPECT_NE(
+    p1_fusion_create_v2(problem.p_global.data(), 31, -25.0, 25.0, 16.0, &raw_handle), 0);
+  EXPECT_EQ(raw_handle, nullptr);
+}
 
 TEST(FusionCapi, PredictionMatchesEveryCandidateStageAndInvalidatesOnResetOrFailure)
 {

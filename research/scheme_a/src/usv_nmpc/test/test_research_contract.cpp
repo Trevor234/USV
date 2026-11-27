@@ -28,6 +28,7 @@
 #include <cmath>
 #include <condition_variable>
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <limits>
@@ -40,6 +41,7 @@
 #include <nlohmann/json.hpp>
 
 #include "usv_nmpc/mpc_node.hpp"
+#include "usv_nmpc/p1_input_core.hpp"
 
 namespace usv_mpc
 {
@@ -520,6 +522,56 @@ protected:
   std::vector<usv_mpc::ResearchApplied> applied_;
   std::vector<usv_mpc::ResearchCycle> cycles_;
 };
+
+TEST(ReferenceWindow, FigureEightCrossingRetainsTheLocalBranch)
+{
+  usv_mpc::ReferenceInput input;
+  input.path = {{-2, -2, 0}, {-1, -1, 0}, {0, 0, 0}, {1, 1, 0}, {2, 1, 0},
+    {2, -1, 0}, {1, -1, 0}, {0, 0, 0}, {-1, 1, 0}, {-2, 1, 0}, {-2, -2, 0}};
+  input.path_stamp = input.profile_stamp = {1, 0};
+  for (size_t i = 0; i < input.path.size(); ++i) {
+    input.profile.push_back({0.6, 0.0, 0.0, static_cast<double>(i)});
+  }
+  const usv_mpc::Vector6d state = usv_mpc::Vector6d::Zero();
+  usv_mpc::ReferenceMetadata meta;
+  const auto legacy = usv_mpc::build_frozen_reference(state, input, 2, 0.25, 1, 0.6, &meta);
+  EXPECT_EQ(meta.nearest_index, 2);
+  EXPECT_DOUBLE_EQ(legacy(0, 0), 1.0);
+  usv_mpc::ReferenceOptions options;
+  const auto global = usv_mpc::build_frozen_reference(state, input, 2, 0.25, 1, 0.6, options,
+      &meta);
+  EXPECT_EQ(std::memcmp(global.data(), legacy.data(), global.size() * sizeof(double)), 0);
+
+  options.projection_mode = "polyline_time";
+  options.lead_s = 0.0;
+  const auto projected = usv_mpc::build_frozen_reference(
+    state, input, 2, 0.25, 1, 0.6, options, &meta);
+  EXPECT_EQ(meta.nearest_index, 2);
+  EXPECT_DOUBLE_EQ(projected(0, 1), 0.25);
+
+  options.search_start_index = 6;
+  options.search_window_back = 0;
+  options.search_window_ahead = 2;
+  const auto local = usv_mpc::build_frozen_reference(state, input, 2, 0.25, 1, 0.6, options, &meta);
+  EXPECT_EQ(meta.nearest_index, 7);
+  EXPECT_DOUBLE_EQ(meta.profile_t0, 7.0);
+  EXPECT_DOUBLE_EQ(local(0, 1), -0.25);
+
+  // A segment ending at the first allowed point lies outside the window.
+  options.search_start_index = 7;
+  usv_mpc::build_frozen_reference(state, input, 0, 0.25, 1, 0.6, options, &meta);
+  EXPECT_EQ(meta.start_index, 7);
+  options.search_start_index = static_cast<int>(input.path.size()) - 1;
+  const auto endpoint = usv_mpc::build_frozen_reference(
+    state, input, 0, 0.25, 1, 0.6, options, &meta);
+  EXPECT_EQ(meta.nearest_index, options.search_start_index);
+  EXPECT_DOUBLE_EQ(endpoint(0, 0), input.path.back()[0]);
+  EXPECT_DOUBLE_EQ(endpoint(1, 0), input.path.back()[1]);
+
+  options.search_window_ahead = 0;
+  EXPECT_THROW(usv_mpc::build_frozen_reference(state, input, 0, 0.25, 1, 0.6, options),
+    std::invalid_argument);
+}
 
 TEST_F(ResearchContract, LoggingOffAndOnPreserveIdenticalCommandSelection)
 {

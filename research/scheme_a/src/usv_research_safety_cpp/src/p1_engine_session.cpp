@@ -43,6 +43,7 @@ model_reference::Content controlled_sim_content(const nlohmann::json & contract)
   std::copy(r.begin(), r.end(), content.begin() + usv_nmpc::kPGOFF_R);
   std::copy(rd.begin(), rd.end(), content.begin() + usv_nmpc::kPGOFF_Rd);
   content[usv_nmpc::kPGOFF_Qf] = contract.at("Qf_scale").get<double>();
+  content[usv_nmpc::kPGOFF_DragFF] = contract.value("drag_ff_gain", 0.0);
   return content;
 }
 

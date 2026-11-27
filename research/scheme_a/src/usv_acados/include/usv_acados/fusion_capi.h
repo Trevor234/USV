@@ -45,6 +45,11 @@ int p1_fusion_create(
   const double p_global[30], double lower, double upper, double max_delta,
   void ** out_handle);
 
+/// Accepts 30 legacy parameters or 31 including drag_ff_gain. The legacy gain is zero.
+int p1_fusion_create_v2(
+  const double * p_global, int p_global_len, double lower, double upper, double max_delta,
+  void ** out_handle);
+
 /// 销毁实例（NULL 安全）。
 void p1_fusion_destroy(void * handle);
 

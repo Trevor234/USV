@@ -44,6 +44,9 @@ Eigen::MatrixXd build_frozen_reference(
   if (!std::isfinite(options.lead_s) || (options.lead_s < 0.0 && options.lead_s != -1.0)) {
     throw std::invalid_argument("reference lead must be nonnegative or -1");
   }
+  if (options.search_window_back < 0 || options.search_window_ahead < 1) {
+    throw std::invalid_argument("reference window requires back >= 0 and ahead >= 1");
+  }
 
   Eigen::MatrixXd ref = Eigen::MatrixXd::Zero(6, N + 1);
   const auto & path = input.path;
@@ -82,21 +85,28 @@ Eigen::MatrixXd build_frozen_reference(
 
   const bool project = request_projection && synced;
   const int last = static_cast<int>(path.size()) - 1;
+  int first_allowed = 0, last_allowed = last;
+  const int start = options.search_start_index;
+  if (start >= 0) {
+    first_allowed = std::clamp(start - options.search_window_back, 0, last);
+    last_allowed = start + std::min(options.search_window_ahead, last - start);
+  }
   const double px = current_state(0), py = current_state(1);
   double best_d = project ? std::numeric_limits<double>::infinity() : 1e18;
-  int nearest = 0;
-  for (size_t i = 0; i < path.size(); ++i) {
+  int nearest = first_allowed;
+  for (int i = first_allowed; i <= last_allowed; ++i) {
     const double dx = path[i][0] - px, dy = path[i][1] - py;
     const double d = project ? dx * dx + dy * dy : std::hypot(dx, dy);
-    if (d < best_d) {best_d = d; nearest = static_cast<int>(i);}
+    if (d < best_d) {best_d = d; nearest = i;}
   }
   int idx = std::min(nearest + std::max(1, offset), last);
   double alpha = 0.0;
   double lead = -1.0;
   if (project) {
-    const int first_segment = std::max(0, nearest - 1);
+    idx = nearest;
+    const int first_segment = std::max(first_allowed, nearest - 1);
     double best_segment_d2 = std::numeric_limits<double>::infinity();
-    for (int i = first_segment; i <= std::min(nearest, last - 1); ++i) {
+    for (int i = first_segment; i <= std::min(nearest, last_allowed - 1); ++i) {
       const auto & a = path[i];
       const auto & b = path[i + 1];
       const double dx = b[0] - a[0], dy = b[1] - a[1];
@@ -132,8 +142,10 @@ Eigen::MatrixXd build_frozen_reference(
     }
     double t0 = times[idx];
     if (project) {
-      const double t_proj = t0 + alpha * (times[idx + 1] - t0);
-      t0 = t_proj + lead;
+      if (idx < last_allowed) {
+        t0 += alpha * (times[idx + 1] - t0);
+      }
+      t0 += lead;
     }
     if (evidence) {evidence->profile_t0_known = true; evidence->profile_t0 = t0;}
     int j = idx;

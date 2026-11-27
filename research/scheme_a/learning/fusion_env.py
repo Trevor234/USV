@@ -89,6 +89,9 @@ class FusionTrackingEnv(gym.Env):
             if type(lead) not in (int, float) or not 0.0 <= lead <= 2.0:
                 raise ValueError("contract reference_lead_s must be a finite number in [0, 2]")
             lead_s = float(lead)
+        from fusion_controller import reference_window_options
+
+        monotonic_window, window_back, window_ahead = reference_window_options(contract_doc)
         hydro_doc = contract_doc["hydro"]
         self.base_hydro = HydroParams(
             **{k: float(v) for k, v in hydro_doc.items() if k in _hydro_keys()}
@@ -112,6 +115,9 @@ class FusionTrackingEnv(gym.Env):
             reference_offset=int(contract_doc.get("reference_start_offset", 2)),
             projection_mode=projection_mode,
             lead_s=lead_s,
+            monotonic_window=monotonic_window,
+            search_window_back=window_back,
+            search_window_ahead=window_ahead,
         )
         self._prev_x: np.ndarray | None = None
         self._prev_u: np.ndarray | None = None

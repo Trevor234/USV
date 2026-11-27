@@ -28,9 +28,8 @@
 
 namespace model_reference {
 
-// ---- 30 维内容布局（与 p_global_pack.hpp 逐位一致） ---------------------
-// 19 hydro + 6 Q + 2 R + 2 Rd + 1 Qf_scale
-inline constexpr std::size_t kContentSize = 30;
+// 19 hydro + 6 Q + 2 R + 2 Rd + Qf_scale + drag_ff_gain
+inline constexpr std::size_t kContentSize = 31;
 using Content = std::array<double, kContentSize>;
 Content m0_content();
 
@@ -140,7 +139,7 @@ class Registry {
   Selection resolve(const Grid &table_grid, const Grid &query_grid,
                     std::uint64_t target_tick, const Options &opts) const;
 
-  // 内容摘要：SHA-256 over 30 个 big-endian binary64（与 p_global_pack 顺序一致）。
+  // 内容摘要：SHA-256 over 31 个 big-endian binary64（与 p_global 顺序一致）。
   static Digest content_digest(const Content &content);
 
   // 表摘要：按 generation 升序，每代 8 字节 BE generation || 32 字节 raw content digest。

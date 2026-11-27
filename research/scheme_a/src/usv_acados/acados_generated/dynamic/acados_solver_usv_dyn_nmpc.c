@@ -284,8 +284,8 @@ static ocp_nlp_dims* usv_dyn_nmpc_acados_create_setup_dimensions(usv_dyn_nmpc_so
     ocp_nlp_dims_set_opt_vars(nlp_config, nlp_dims, "ns", ns);
     ocp_nlp_dims_set_opt_vars(nlp_config, nlp_dims, "np", np);
 
-    ocp_nlp_dims_set_global(nlp_config, nlp_dims, "np_global", 30);
-    ocp_nlp_dims_set_global(nlp_config, nlp_dims, "n_global_data", 96);
+    ocp_nlp_dims_set_global(nlp_config, nlp_dims, "np_global", 31);
+    ocp_nlp_dims_set_global(nlp_config, nlp_dims, "n_global_data", 103);
 
     for (int i = 0; i <= N; i++)
     {
@@ -362,14 +362,14 @@ void usv_dyn_nmpc_acados_create_setup_functions(usv_dyn_nmpc_solver_capsule* cap
         printf("input dimension of p_global_precompute_fun should have 1 output, got %d\n", capsule->p_global_precompute_fun.out_num);
         exit(1);
     }
-    if (capsule->p_global_precompute_fun.args_size[0] != 30)
+    if (capsule->p_global_precompute_fun.args_size[0] != 31)
     {
-        printf("input dimension of p_global_precompute_fun should be np_global = 30, got %d\n", capsule->p_global_precompute_fun.args_size[0]);
+        printf("input dimension of p_global_precompute_fun should be np_global = 31, got %d\n", capsule->p_global_precompute_fun.args_size[0]);
         exit(1);
     }
-    if (capsule->p_global_precompute_fun.res_size[0] != 96)
+    if (capsule->p_global_precompute_fun.res_size[0] != 103)
     {
-        printf("output dimension of p_global_precompute_fun should be n_global_data = 96, got %d\n", capsule->p_global_precompute_fun.res_size[0]);
+        printf("output dimension of p_global_precompute_fun should be n_global_data = 103, got %d\n", capsule->p_global_precompute_fun.res_size[0]);
         exit(1);
     }
 
@@ -1035,7 +1035,7 @@ int usv_dyn_nmpc_acados_set_p_global_and_precompute_dependencies(usv_dyn_nmpc_so
 
     external_function_casadi* fun = &capsule->p_global_precompute_fun;
     fun->args[0] = data;
-    int np_global = 30;
+    int np_global = 31;
 
     if (data_len != np_global)
     {

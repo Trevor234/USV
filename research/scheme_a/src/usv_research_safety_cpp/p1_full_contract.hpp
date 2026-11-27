@@ -129,6 +129,27 @@ inline ContractProfile validate_contract_fields(const nlohmann::json & c) {
       contract_require(std::isfinite(seconds) && seconds>=0.0 && seconds<=2.0,
                        "reference_lead_s must be in [0, 2]");
     }
+    if(c.contains("drag_ff_gain")) {
+      const auto & gain=c.at("drag_ff_gain");
+      contract_require(gain.is_number(),"drag_ff_gain must be a number");
+      const double value=gain.get<double>();
+      contract_require(std::isfinite(value) && value>=0.0 && value<=2.0,
+                       "drag_ff_gain must be finite and in [0, 2]");
+    }
+    if(c.contains("reference_monotonic_window")) {
+      contract_require(c.at("reference_monotonic_window").is_boolean(),
+                       "reference_monotonic_window must be a boolean");
+    }
+    const auto validate_window=[&](const char * key,int minimum) {
+      if(!c.contains(key))return;
+      const auto & value=c.at(key);
+      contract_require(strict_i64(value),std::string(key)+" must be an integer");
+      const auto size=value.get<int64_t>();
+      contract_require(size>=minimum && size<=std::numeric_limits<int>::max(),
+                       std::string(key)+" out of range");
+    };
+    validate_window("reference_window_back",0);
+    validate_window("reference_window_ahead",1);
     resource_limits_from_contract(c);
     return ContractProfile::ControlledSim;
   }

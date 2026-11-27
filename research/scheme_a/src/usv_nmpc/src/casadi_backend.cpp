@@ -103,17 +103,20 @@ MX fossen_ode(const MX & s, const MX & u_in, const HydroParams & p)
   return MX::vertcat({etax, etay, etapsi, rhs0, rhs1, rhs2});
 }
 
-/// 取行子集 (idx_xy_uvr = [0,1,3,4,5]) 的代价和。
-MX quad_cost_xy_uvr(
+/// Lag, contouring, and body-velocity cost.
+MX quad_cost_path_uvr(
   const MX & Xk, const MX & ref_k,
   double q0, double q1, double q3, double q4, double q5)
 {
-  MX e0 = Xk(0) - ref_k(0);
-  MX e1 = Xk(1) - ref_k(1);
+  MX dx = Xk(0) - ref_k(0);
+  MX dy = Xk(1) - ref_k(1);
+  MX c_ref = cos(ref_k(2)), s_ref = sin(ref_k(2));
+  MX lag = c_ref * dx + s_ref * dy;
+  MX contour = -s_ref * dx + c_ref * dy;
   MX e3 = Xk(3) - ref_k(3);
   MX e4 = Xk(4) - ref_k(4);
   MX e5 = Xk(5) - ref_k(5);
-  return q0 * e0 * e0 + q1 * e1 * e1 + q3 * e3 * e3 + q4 * e4 * e4 + q5 * e5 * e5;
+  return q0 * lag * lag + q1 * contour * contour + q3 * e3 * e3 + q4 * e4 * e4 + q5 * e5 * e5;
 }
 
 }  // namespace
@@ -128,6 +131,11 @@ CasadiBackend::CasadiBackend(const MpcParams & params)
     (params_.Rd_diag.array() < 0.0).any() || params_.Qf_scale < 0.0)
   {
     throw std::invalid_argument("MPC cost weights must be finite and nonnegative");
+  }
+  if (!std::isfinite(params_.drag_ff_gain) ||
+    params_.drag_ff_gain < 0.0 || params_.drag_ff_gain > 2.0)
+  {
+    throw std::invalid_argument("drag_ff_gain must be finite and in [0, 2]");
   }
 
   const int N = params_.N;
@@ -168,13 +176,16 @@ CasadiBackend::CasadiBackend(const MpcParams & params)
   for (int k = 0; k < N; ++k) {
     MX ref_k = p_ref_(Slice(0, 6), k);
     MX stage_cost =
-      quad_cost_xy_uvr(X_(Slice(0, 6), k), ref_k, q0, q1, q3, q4, q5);
+      quad_cost_path_uvr(X_(Slice(0, 6), k), ref_k, q0, q1, q3, q4, q5);
     MX e_psi_sin = sin(X_(2, k)) - sin(p_ref_(2, k));
     MX e_psi_cos = cos(X_(2, k)) - cos(p_ref_(2, k));
     stage_cost += q_psi *
       (e_psi_sin * e_psi_sin + e_psi_cos * e_psi_cos);
-    stage_cost +=
-      r0 * U_(0, k) * U_(0, k) + r1 * U_(1, k) * U_(1, k);
+    MX v_ref = ref_k(3);
+    MX cm_ff = 0.5 * (-params_.hydro.Xu - params_.hydro.Xuu * fabs(v_ref)) * v_ref;
+    MX cm_error = 0.5 * (U_(0, k) + U_(1, k)) - params_.drag_ff_gain * cm_ff;
+    MX dm = 0.5 * (U_(1, k) - U_(0, k));
+    stage_cost += 2.0 * r0 * cm_error * cm_error + 2.0 * r1 * dm * dm;
     MX du0 = (k == 0) ? (U_(0, k) - p_u_prev_(0)) : (U_(0, k) - U_(0, k - 1));
     MX du1 = (k == 0) ? (U_(1, k) - p_u_prev_(1)) : (U_(1, k) - U_(1, k - 1));
     stage_cost += rd0 * du0 * du0 + rd1 * du1 * du1;
@@ -185,7 +196,7 @@ CasadiBackend::CasadiBackend(const MpcParams & params)
   }
   // 终端代价
   MX ref_N = p_ref_(Slice(0, 6), N);
-  cost += qf * quad_cost_xy_uvr(X_(Slice(0, 6), N), ref_N, q0, q1, q3, q4, q5);
+  cost += qf * quad_cost_path_uvr(X_(Slice(0, 6), N), ref_N, q0, q1, q3, q4, q5);
   MX e_psi_f_sin = sin(X_(2, N)) - sin(p_ref_(2, N));
   MX e_psi_f_cos = cos(X_(2, N)) - cos(p_ref_(2, N));
   cost += qf * q_psi *

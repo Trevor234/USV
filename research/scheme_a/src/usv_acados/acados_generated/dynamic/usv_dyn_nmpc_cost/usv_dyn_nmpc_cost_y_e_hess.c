@@ -58,15 +58,15 @@ static const casadi_int casadi_s1[3] = {0, 1, 1};
 static const casadi_int casadi_s2[3] = {7, 1, 1};
 static const casadi_int casadi_s3[3] = {0, 0, 1};
 static const casadi_int casadi_s4[3] = {12, 1, 1};
-static const casadi_int casadi_s5[3] = {96, 1, 1};
+static const casadi_int casadi_s5[3] = {103, 1, 1};
 static const casadi_int casadi_s6[12] = 
   {8, 8, 0, 0, 0, 1, 1, 1,
   1, 1, 1, 2};
 
-/* usv_dyn_nmpc_cost_y_e_hess:(i0[8],i1[0],i2[0],i3[7],i4[],i5[12],i6[96])->(o0[8x8,1nz]) */
+/* usv_dyn_nmpc_cost_y_e_hess:(i0[8],i1[0],i2[0],i3[7],i4[],i5[12],i6[103])->(o0[8x8,1nz]) */
 static int casadi_f0(const casadi_real** arg, casadi_real** res, casadi_int* iw, casadi_real* w, int mem) {
   casadi_real a0, a1, a2, a3;
-  a0=arg[6]? arg[6][95] : 0;
+  a0=arg[6]? arg[6][102] : 0;
   a1=arg[3]? arg[3][5] : 0;
   a1=(a0*a1);
   a2=arg[0]? arg[0][2] : 0;

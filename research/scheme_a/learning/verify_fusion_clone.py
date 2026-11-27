@@ -42,6 +42,7 @@ from fusion_controller import (  # noqa: E402
     build_frozen_reference,
     build_gp_rollout_guess,
     evaluate_gp_horizon,
+    reference_window_options,
 )
 from fusion_solver import FusionSolver  # noqa: E402
 
@@ -137,7 +138,9 @@ def _logged_reference_jobs(run_dir: Path) -> dict[int, dict]:
 # ----------------------------------------------------------------------
 def gate_reference(cands: list[dict], path_rows: np.ndarray, prof_rows: np.ndarray,
                    offset: int, cruise: float, projection_mode: str = "discrete_offset",
-                   lead_s: float | None = None, logged_jobs: dict[int, dict] | None = None) -> dict:
+                   lead_s: float | None = None, logged_jobs: dict[int, dict] | None = None,
+                   *, monotonic_window: bool = False, window_back: int = 5,
+                   window_ahead: int = 60) -> dict:
     worst = 0.0
     worst_tick = None
     mismatches = 0
@@ -153,18 +156,29 @@ def gate_reference(cands: list[dict], path_rows: np.ndarray, prof_rows: np.ndarr
         expected_lead = -1.0
         if project:
             expected_lead = lead_s if lead_s is not None and lead_s >= 0.0 else max(1, offset) * DT
-        if any(evidence.get("reference_projection_mode", expected_mode) != expected_mode
-               or evidence.get("reference_lead_s", expected_lead) != expected_lead
-               for evidence in (job, logged.get("job", {}))):
-            mismatches += 1
-            if first_mismatch_tick is None:
-                first_mismatch_tick = tick
+        evidence_job = logged.get("job", {})
+        search_start_index = evidence_job.get("reference_search_start_index")
+        valid_window = (type(search_start_index) is int
+                        and -1 <= search_start_index < len(path_rows))
+        metadata_mismatch = any(
+            evidence.get("reference_projection_mode", expected_mode) != expected_mode
+            or evidence.get("reference_lead_s", expected_lead) != expected_lead
+            for evidence in (job, evidence_job)
+        )
         want = _ref_from_job(job)
-        got = build_frozen_reference(
+        got, nearest = build_frozen_reference(
             np.asarray(job["target_state"], dtype=np.float64),
             path_rows, profile, N=N, dt=DT, offset=offset, cruise=cruise,
             projection_mode=projection_mode, lead_s=lead_s,
+            search_start_index=search_start_index if monotonic_window and valid_window else -1,
+            search_window_back=window_back, search_window_ahead=window_ahead,
+            return_nearest=True,
         )
+        if metadata_mismatch or (monotonic_window and
+                                 (not valid_window or logged.get("nearest_index") != nearest)):
+            mismatches += 1
+            if first_mismatch_tick is None:
+                first_mismatch_tick = tick
         diff = float(np.max(np.abs(got - want)))
         if not math.isfinite(diff):
             diff = math.inf
@@ -188,7 +202,7 @@ M0_WEIGHTS = (20.0, 20.0, 50.0, 8.0, 1.0, 8.0, 0.05, 0.05, 0.2, 0.2, 8.0)
 def _content_from_contract(contract_doc: dict) -> list[float]:
     """Pack the fixed M0 or the ControlledSim M0 in C++ p_global order."""
     if not _is_controlled_sim(contract_doc):
-        return list(M0_HYDRO + M0_WEIGHTS)
+        return [*M0_HYDRO, *M0_WEIGHTS, 0.0]
     hydro = contract_doc.get("hydro", dict(zip(M0_HYDRO_KEYS, M0_HYDRO)))
     if not isinstance(hydro, dict) or hydro.keys() != set(M0_HYDRO_KEYS):
         raise ValueError("invalid contract hydro fields")
@@ -199,6 +213,10 @@ def _content_from_contract(contract_doc: dict) -> list[float]:
             raise ValueError(f"invalid contract {key} dimensions")
         content.extend(weights)
     content.append(contract_doc["Qf_scale"])
+    gain = contract_doc.get("drag_ff_gain", 0.0)
+    if type(gain) not in (int, float) or not 0.0 <= gain <= 2.0:
+        raise ValueError("drag_ff_gain must be finite and in [0, 2]")
+    content.append(gain)
     if any(type(v) not in (int, float) or not math.isfinite(v) for v in content):
         raise ValueError("contract model content must contain finite numbers")
     return [float(v) for v in content]
@@ -506,6 +524,9 @@ def main(argv: list[str] | None = None) -> int:
     offset = int(contract_doc.get("reference_start_offset", 2))
     cruise = float(contract_doc.get("cruise_speed", 0.6))
     projection_mode, lead_s = _reference_options(contract_doc)
+    monotonic_window, window_back, window_ahead = reference_window_options(
+        contract_doc if _is_controlled_sim(contract_doc) else {},
+    )
 
     cands = _load_candidates(run_dir)
     if args.max_candidates:
@@ -532,6 +553,7 @@ def main(argv: list[str] | None = None) -> int:
     ref_gate = gate_reference(
         cands, path_rows, prof_rows, offset, cruise, projection_mode, lead_s,
         _logged_reference_jobs(run_dir),
+        monotonic_window=monotonic_window, window_back=window_back, window_ahead=window_ahead,
     )
     hydro = _hydro_from_contract(contract_doc)
     activated = _activated_candidates(run_dir)

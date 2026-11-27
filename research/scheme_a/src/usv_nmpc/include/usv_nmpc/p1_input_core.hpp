@@ -104,6 +104,9 @@ struct ReferenceOptions
 {
   std::string projection_mode = "discrete_offset";
   double lead_s = -1.0;
+  int search_start_index = -1;
+  int search_window_back = 5;
+  int search_window_ahead = 60;
 };
 struct ReferenceInput
 {

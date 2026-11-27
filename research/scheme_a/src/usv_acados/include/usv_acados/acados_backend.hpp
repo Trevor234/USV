@@ -30,7 +30,7 @@
  *
  * 数据契约由 Problem 描述, 生成码的烘焙尺寸在构造时逐项核对:
  *   kinematic: n_phys=5, nu=2, n_aug=7, np=3, np_global=8
- *   dynamic:   n_phys=6, nu=2, n_aug=8, np=6, np_global=30
+ *   dynamic:   n_phys=6, nu=2, n_aug=8, np=12, np_global=31
  *
  * 语义约定:
  *   - 增广状态尾部 nu 维是本阶段控制的“精确赋值”, 由生成模型保证;

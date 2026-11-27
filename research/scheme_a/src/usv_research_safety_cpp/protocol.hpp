@@ -45,8 +45,10 @@ inline Json load_contract(const std::string & file,const std::string & hash,std:
   return c;
 }
 inline usv_mpc::MpcParams solver_params(const Json & c){usv_mpc::MpcParams p;p.N=c.at("N");p.dt=c.at("dt");auto q=c.at("Q").get<std::array<double,6>>();for(int i=0;i<6;++i)p.Q_diag[i]=q[i];p.R_diag=Eigen::Vector2d(c.at("R")[0],c.at("R")[1]);p.Rd_diag=Eigen::Vector2d(c.at("Rd")[0],c.at("Rd")[1]);p.Qf_scale=c.at("Qf_scale");p.T_min=c.at("command_min_n");p.T_max=c.at("command_max_n");p.dT_max=c.at("backend_rate_n_s");
-const auto & h=!c.contains("hydro") && c.at("schema")=="p1-execution-contract-v2-sim" &&
-  c.at("qualification")=="controlled_sim" ? candidate_baseline().at("hydro") : c.at("hydro");
+const bool controlled_sim=c.at("schema")=="p1-execution-contract-v2-sim" &&
+  c.at("qualification")=="controlled_sim";
+if(controlled_sim)p.drag_ff_gain=c.value("drag_ff_gain",0.0);
+const auto & h=!c.contains("hydro") && controlled_sim ? candidate_baseline().at("hydro") : c.at("hydro");
 #define P1_H(x) p.hydro.x=h.at(#x).get<double>()
 P1_H(mass);P1_H(Iz);P1_H(xg);P1_H(d_thruster);P1_H(Xu_dot);P1_H(Yv_dot);P1_H(Yr_dot);P1_H(Nv_dot);P1_H(Nr_dot);P1_H(Xu);P1_H(Yv);P1_H(Yr);P1_H(Nv);P1_H(Nr);P1_H(Xuu);P1_H(Yvv);P1_H(Yrr);P1_H(Nvv);P1_H(Nrr);
 #undef P1_H

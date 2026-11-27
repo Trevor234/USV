@@ -160,6 +160,7 @@ TEST(P1EngineSession, ControlledSimKeepsContractWeightsAcrossModelTransactions)
   contract["R"] = {0.07, 0.08};
   contract["Rd"] = {0.6, 0.6};
   contract["Qf_scale"] = 9;
+  contract["drag_ff_gain"] = 1.0;
 
   const auto grid = make_grid();
   model_reference::Registry registry;
@@ -180,6 +181,7 @@ TEST(P1EngineSession, ControlledSimKeepsContractWeightsAcrossModelTransactions)
   m1[9] = -2.4;
   m1[13] = -4.4;
   EXPECT_EQ(registry.find(2)->content, m1);
+  EXPECT_DOUBLE_EQ(content[usv_nmpc::kPGOFF_DragFF], 1.0);
   EXPECT_EQ((std::array<double, 11>{35, 35, 60, 25, 1, 8, 0.07, 0.08, 0.6, 0.6, 9}),
     (std::array<double, 11>{content[19], content[20], content[21], content[22],
       content[23], content[24], content[25], content[26], content[27], content[28], content[29]}));
@@ -190,6 +192,7 @@ TEST(P1EngineSession, ControlledSimKeepsContractWeightsAcrossModelTransactions)
   params.R_diag << 0.07, 0.08;
   params.Rd_diag << 0.6, 0.6;
   params.Qf_scale = 9;
+  params.drag_ff_gain = 1.0;
   p1::WorkerEngine engine(params, registry, grid, 1);
   auto m1_params = params;
   m1_params.hydro.mass = 15.0;
@@ -226,6 +229,7 @@ TEST(P1EngineSession, ControlledSimKeepsContractWeightsAcrossModelTransactions)
   ASSERT_TRUE(p1::registry_from_plan_and_contract(plan, grid, diagnostic.dump(), &registry, &error))
     << error;
   EXPECT_EQ(registry.find(1)->content, model_reference::m0_content());
+  EXPECT_DOUBLE_EQ(registry.find(1)->content[usv_nmpc::kPGOFF_DragFF], 0.0);
   diagnostic["Q"][0] = 35;
   EXPECT_FALSE(p1::registry_from_plan_and_contract(plan, grid, diagnostic.dump(), &registry, &error));
 }

@@ -40,30 +40,6 @@
 namespace usv_mpc
 {
 
-namespace
-{
-// p_global 布局索引 (与 usv_acados/scripts/regenerate_acados_codegen.py 一致)
-constexpr int N_HYDRO = 19;
-constexpr int PG_N_Q = 6, PG_N_R = 2, PG_N_RD = 2, PG_N_QF = 1;
-constexpr int PG_OFF_Q = N_HYDRO;
-constexpr int PG_OFF_R = N_HYDRO + PG_N_Q;
-constexpr int PG_OFF_RD = N_HYDRO + PG_N_Q + PG_N_R;
-constexpr int PG_OFF_QF = N_HYDRO + PG_N_Q + PG_N_R + PG_N_RD;
-constexpr int PG_TOTAL = N_HYDRO + PG_N_Q + PG_N_R + PG_N_RD + PG_N_QF;
-
-// 残差维度的编译期契约在 usv_acados/src/model_api.cpp 统一核对 (含 nx/np 等)。
-
-// hydro 参数 -> p_global 前 19 维 (顺序与 usv_model_dynamic.hydro_dict_to_p_global 一致)
-void fill_hydro(double * pg, const HydroParams & h)
-{
-  pg[0] = h.mass;       pg[1] = h.Iz;        pg[2] = h.xg;     pg[3] = h.d_thruster;
-  pg[4] = h.Xu_dot;     pg[5] = h.Yv_dot;    pg[6] = h.Yr_dot; pg[7] = h.Nv_dot;
-  pg[8] = h.Nr_dot;     pg[9] = h.Xu;        pg[10] = h.Yv;     pg[11] = h.Yr;
-  pg[12] = h.Nv;         pg[13] = h.Nr;        pg[14] = h.Xuu;    pg[15] = h.Yvv;
-  pg[16] = h.Yrr;        pg[17] = h.Nvv;       pg[18] = h.Nrr;
-}
-}  // namespace
-
 AcadosBackend::AcadosBackend(const MpcParams & params)
 : params_(params)
 {
@@ -75,6 +51,11 @@ AcadosBackend::AcadosBackend(const MpcParams & params)
   {
     throw std::invalid_argument("MPC cost weights must be finite and nonnegative");
   }
+  if (!std::isfinite(params_.drag_ff_gain) ||
+    params_.drag_ff_gain < 0.0 || params_.drag_ff_gain > 2.0)
+  {
+    throw std::invalid_argument("drag_ff_gain must be finite and in [0, 2]");
+  }
 
   // 共用引擎: 构造时核对 codegen 烘焙的 N/dt/维度, 失败即抛 (不静默回退)。
   engine_ = std::make_unique<usv_acados::AcadosBackend>(
@@ -83,20 +64,21 @@ AcadosBackend::AcadosBackend(const MpcParams & params)
 
 AcadosBackend::~AcadosBackend() = default;
 
-std::array<double, 30> AcadosBackend::build_p_global_() const
+std::array<double, usv_nmpc::kDynamicPGlobal> AcadosBackend::build_p_global_() const
 {
-  std::array<double, PG_TOTAL> pg{};
-  fill_hydro(pg.data(), params_.hydro);
-  for (int i = 0; i < PG_N_Q; ++i) {
-    pg[PG_OFF_Q + i] = params_.Q_diag(i);
+  std::array<double, usv_nmpc::kDynamicPGlobal> pg{};
+  usv_nmpc::fill_hydro_p_global(pg.data(), params_.hydro);
+  for (int i = 0; i < usv_nmpc::kPGN_Q; ++i) {
+    pg[usv_nmpc::kPGOFF_Q + i] = params_.Q_diag(i);
   }
-  for (int i = 0; i < PG_N_R; ++i) {
-    pg[PG_OFF_R + i] = params_.R_diag(i);
+  for (int i = 0; i < usv_nmpc::kPGN_R; ++i) {
+    pg[usv_nmpc::kPGOFF_R + i] = params_.R_diag(i);
   }
-  for (int i = 0; i < PG_N_RD; ++i) {
-    pg[PG_OFF_RD + i] = params_.Rd_diag(i);
+  for (int i = 0; i < usv_nmpc::kPGN_Rd; ++i) {
+    pg[usv_nmpc::kPGOFF_Rd + i] = params_.Rd_diag(i);
   }
-  pg[PG_OFF_QF] = params_.Qf_scale;
+  pg[usv_nmpc::kPGOFF_Qf] = params_.Qf_scale;
+  pg[usv_nmpc::kPGOFF_DragFF] = params_.drag_ff_gain;
   return pg;
 }
 
@@ -105,8 +87,8 @@ usv_acados::Problem AcadosBackend::build_problem_() const
   usv_acados::Problem problem;
   problem.N = params_.N;
   problem.dt = params_.dt;
-  const std::array<double, PG_TOTAL> pg = build_p_global_();
-  problem.p_global = Eigen::Map<const Eigen::VectorXd>(pg.data(), PG_TOTAL);
+  const auto pg = build_p_global_();
+  problem.p_global = Eigen::Map<const Eigen::VectorXd>(pg.data(), pg.size());
   problem.lower << params_.T_min, params_.T_min;
   problem.upper << params_.T_max, params_.T_max;
   const double dT_step = params_.dT_max * params_.dt;

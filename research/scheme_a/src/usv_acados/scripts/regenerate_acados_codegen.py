@@ -32,12 +32,12 @@ kinematic (usv_kin_mpc_*, 方案 A 运动学):
     timeout_max_time=0.12s, tol=1e-4, print_level=0
   - DISCRETE 动力学 (内嵌 RK4 4 子步; 增广状态 u_prev <- u 精确赋值)
 
-dynamic (usv_dyn_nmpc_*, 方案 B 动力学, 数学内容与历史 codegen 完全一致):
+dynamic (usv_dyn_nmpc_*, 方案 B 动力学):
   - 增广状态 x_aug=[x,y,psi,u,v,r,T_L_prev,T_R_prev] (nx=8)
-  - 控制 u=[T_L,T_R] (nu=2), 每阶段参数 p=x_ref (np=6)
-  - p_global (30) = 19 水动力学 + 6 Q + 2 R + 2 Rd + 1 Qf_scale
+  - 控制 u=[T_L,T_R] (nu=2), 每阶段参数 p=[x_ref, res_nu, q_pi, beta_pi] (np=12)
+  - p_global (31) = 19 水动力学 + 6 Q + 2 R + 2 Rd + Qf_scale + drag_ff_gain
   - 变化率非线性约束 h=u-x[6:8], |h| <= dT_max*dt (nh=2, 含 con_h_expr_0)
-  - NONLINEAR_LS (ny_0=ny=11, ny_e=7), cost_scaling=[dt,...,dt,1] (acados 默认)
+  - NONLINEAR_LS (ny_0=ny=13, ny_e=7), cost_scaling=[dt,...,dt,1] (acados 默认)
   - SQP_RTI + GAUSS_NEWTON + FULL_CONDENSING_HPIPM
   - DISCRETE 动力学 (内嵌 RK4 4 子步; 增广状态 T̄ <- u 精确赋值)
 """
@@ -59,7 +59,10 @@ PG_INDICES = {
 }
 N_HYDRO_PARAMS = 19
 PG_N_Q, PG_N_R, PG_N_RD, PG_N_QF = 6, 2, 2, 1
-N_P_GLOBAL = N_HYDRO_PARAMS + PG_N_Q + PG_N_R + PG_N_RD + PG_N_QF  # = 30
+PG_N_DRAG_FF = 1
+PG_OFF_QF = N_HYDRO_PARAMS + PG_N_Q + PG_N_R + PG_N_RD
+PG_OFF_DRAG_FF = PG_OFF_QF + PG_N_QF
+N_P_GLOBAL = PG_OFF_DRAG_FF + PG_N_DRAG_FF  # = 31
 
 # 占位默认水动力学 (仅结构用途;运行时由 usv_params.yaml 经 p_global 覆盖)
 DEFAULT_HYDRO = {
@@ -97,7 +100,7 @@ MODELS = {
 }
 
 
-# ── 方案 B: 动力学 OCP (数学内容与历史 codegen 完全一致, 勿随意改动) ──
+# ── 方案 B: 动力学 OCP ──
 def continuous_ode_expr(states, controls, p_global, ca):
     """连续 Fossen 三自由度 ODE 右端 [eta_dot; nu_dot] (6维)。
 
@@ -190,31 +193,43 @@ def build_dynamic_ocp(N, dt, T_max, T_min, dT_max):
     Q = p_global[base:base + PG_N_Q]
     R = p_global[base + PG_N_Q:base + PG_N_Q + PG_N_R]
     Rd = p_global[base + PG_N_Q + PG_N_R:base + PG_N_Q + PG_N_R + PG_N_RD]
-    Qf_scale = p_global[base + PG_N_Q + PG_N_R + PG_N_RD]
+    Qf_scale = p_global[PG_OFF_QF]
+    drag_ff_gain = p_global[PG_OFF_DRAG_FF]
 
-    idx_xy_uvr = [0, 1, 3, 4, 5]
     x_ref = p[:6]
     q_pi = p[9:11]
     beta_pi = p[11]
+    c_ref, s_ref = ca.cos(x_ref[2]), ca.sin(x_ref[2])
+    Xu, Xuu = p_global[PG_INDICES["Xu"]], p_global[PG_INDICES["Xuu"]]
+    v_ref = x_ref[3]
+    T_cm_ff = 0.5 * (-Xu - Xuu * ca.fabs(v_ref)) * v_ref
 
     # acados NONLINEAR_LS 使用 0.5 * y.T * W * y。把 sqrt(2*w)
-    # 吸收到残差并令 W=I, 可保持原 Q/R/Rd 代价值完全不变。航向的两个
+    # 吸收到残差并令 W=I。航向的两个
     # 单位圆残差平方和等于 2*(1-cos(delta_psi)), 因此对应原来的
     # 2*Q_psi*(1-cos(delta_psi)), 同时得到半正定 Gauss-Newton Hessian。
     # WP7: beta_pi = sqrt(2*lambda_pi/dt) 在 cost_scaling=dt 下给出 lambda_pi*||u - q_pi||^2 (仅 stage 0 非零).
-    def stage_residual(xk, uk, uprev_k):
-        e = xk[idx_xy_uvr] - x_ref[idx_xy_uvr]
-        state_res = ca.vertcat(*[
-            ca.sqrt(2 * Q[idx]) * e[row]
-            for row, idx in enumerate(idx_xy_uvr)
-        ])
-        heading_res = ca.sqrt(2 * Q[2]) * ca.vertcat(
+    def state_residual(xk, scale):
+        dx, dy = xk[0] - x_ref[0], xk[1] - x_ref[1]
+        e_lag = c_ref * dx + s_ref * dy
+        e_ct = -s_ref * dx + c_ref * dy
+        state_res = ca.vertcat(
+            ca.sqrt(2 * scale * Q[0]) * e_lag,
+            ca.sqrt(2 * scale * Q[1]) * e_ct,
+            *[ca.sqrt(2 * scale * Q[i]) * (xk[i] - x_ref[i]) for i in (3, 4, 5)],
+        )
+        heading_res = ca.sqrt(2 * scale * Q[2]) * ca.vertcat(
             ca.sin(xk[2]) - ca.sin(x_ref[2]),
             ca.cos(xk[2]) - ca.cos(x_ref[2]),
         )
+        return ca.vertcat(state_res, heading_res)
+
+    def stage_residual(xk, uk, uprev_k):
+        T_cm = 0.5 * (uk[0] + uk[1])
+        T_dm = 0.5 * (uk[1] - uk[0])
         control_res = ca.vertcat(
-            ca.sqrt(2 * R[0]) * uk[0],
-            ca.sqrt(2 * R[1]) * uk[1],
+            ca.sqrt(4 * R[0]) * (T_cm - drag_ff_gain * T_cm_ff),
+            ca.sqrt(4 * R[1]) * T_dm,
         )
         du = uk - uprev_k
         increment_res = ca.vertcat(
@@ -222,19 +237,10 @@ def build_dynamic_ocp(N, dt, T_max, T_min, dT_max):
             ca.sqrt(2 * Rd[1]) * du[1],
         )
         pref_res = beta_pi * (uk - q_pi)
-        return ca.vertcat(state_res, heading_res, control_res, increment_res, pref_res)
+        return ca.vertcat(state_residual(xk, 1), control_res, increment_res, pref_res)
 
     def terminal_residual(xk):
-        e = xk[idx_xy_uvr] - x_ref[idx_xy_uvr]
-        state_res = ca.vertcat(*[
-            ca.sqrt(2 * Qf_scale * Q[idx]) * e[row]
-            for row, idx in enumerate(idx_xy_uvr)
-        ])
-        heading_res = ca.sqrt(2 * Qf_scale * Q[2]) * ca.vertcat(
-            ca.sin(xk[2]) - ca.sin(x_ref[2]),
-            ca.cos(xk[2]) - ca.cos(x_ref[2]),
-        )
-        return ca.vertcat(state_res, heading_res)
+        return state_residual(xk, Qf_scale)
 
     con_h = u - u_prev
 
@@ -681,7 +687,7 @@ def main():
                                 args.dt_max)
         expected = {
             "dims": {
-                "N": args.horizon, "nx": 8, "nu": 2, "np": 12, "np_global": 30,
+                "N": args.horizon, "nx": 8, "nu": 2, "np": 12, "np_global": N_P_GLOBAL,
                 "ny_0": 13, "ny": 13, "ny_e": 7, "nh": 2, "nh_0": 2, "nbx_0": 8,
             },
             "solver_options": {

@@ -30,6 +30,7 @@ extern "C" {
 
 /* Add prefix to internal symbols */
 #define casadi_f0 CASADI_PREFIX(f0)
+#define casadi_fabs CASADI_PREFIX(fabs)
 #define casadi_s0 CASADI_PREFIX(s0)
 #define casadi_s1 CASADI_PREFIX(s1)
 #define casadi_s2 CASADI_PREFIX(s2)
@@ -55,114 +56,157 @@ extern "C" {
   #endif
 #endif
 
+casadi_real casadi_fabs(casadi_real x) {
+/* Pre-c99 compatibility */
+#if __STDC_VERSION__ < 199901L
+  return x>0 ? x : -x;
+#else
+  return fabs(x);
+#endif
+}
+
 static const casadi_int casadi_s0[3] = {8, 1, 1};
 static const casadi_int casadi_s1[3] = {2, 1, 1};
 static const casadi_int casadi_s2[3] = {0, 1, 1};
 static const casadi_int casadi_s3[3] = {0, 0, 1};
 static const casadi_int casadi_s4[3] = {12, 1, 1};
-static const casadi_int casadi_s5[3] = {96, 1, 1};
+static const casadi_int casadi_s5[3] = {103, 1, 1};
 static const casadi_int casadi_s6[3] = {13, 1, 1};
-static const casadi_int casadi_s7[31] = 
-  {10, 13, 0, 1, 2, 3, 4, 5,
-  6, 7, 8, 9, 11, 13, 14, 15,
-  2, 3, 5, 6, 7, 4, 4, 0,
-  1, 0, 8, 1, 9, 0, 1};
+static const casadi_int casadi_s7[35] = 
+  {10, 13, 0, 2, 4, 5, 6, 7,
+  8, 9, 11, 13, 15, 17, 18, 19,
+  2, 3, 2, 3, 5, 6, 7, 4,
+  4, 0, 1, 0, 1, 0, 8, 1,
+  9, 0, 1};
 static const casadi_int casadi_s8[3] = {13, 0, 1};
 
-/* usv_dyn_nmpc_cost_y_fun_jac_ut_xt:(i0[8],i1[2],i2[0],i3[],i4[12],i5[96])->(o0[13],o1[10x13,15nz],o2[13x0]) */
+/* usv_dyn_nmpc_cost_y_fun_jac_ut_xt:(i0[8],i1[2],i2[0],i3[],i4[12],i5[103])->(o0[13],o1[10x13,19nz],o2[13x0]) */
 static int casadi_f0(const casadi_real** arg, casadi_real** res, casadi_int* iw, casadi_real* w, int mem) {
   casadi_real a00, a01, a02, a03, a04, a05, a06, a07, a08, a09, a10, a11;
-  casadi_real a12, a13, a14, a15;
-  a00=arg[5]? arg[5][70] : 0;
-  a01=arg[0]? arg[0][0] : 0;
-  a02=arg[4]? arg[4][0] : 0;
-  a01=(a01-a02);
-  a01=(a00*a01);
-  if (res[0]!=0) res[0][0]=a01;
-  a01=arg[5]? arg[5][71] : 0;
-  a02=arg[0]? arg[0][1] : 0;
-  a03=arg[4]? arg[4][1] : 0;
-  a02=(a02-a03);
-  a02=(a01*a02);
-  if (res[0]!=0) res[0][1]=a02;
-  a02=arg[5]? arg[5][72] : 0;
-  a03=arg[0]? arg[0][3] : 0;
-  a04=arg[4]? arg[4][3] : 0;
+  casadi_real a12, a13, a14, a15, a16, a17, a18, a19;
+  a00=arg[5]? arg[5][74] : 0;
+  a01=arg[4]? arg[4][2] : 0;
+  a02=cos(a01);
+  a03=arg[0]? arg[0][0] : 0;
+  a04=arg[4]? arg[4][0] : 0;
   a03=(a03-a04);
-  a03=(a02*a03);
-  if (res[0]!=0) res[0][2]=a03;
-  a03=arg[5]? arg[5][73] : 0;
-  a04=arg[0]? arg[0][4] : 0;
-  a05=arg[4]? arg[4][4] : 0;
-  a04=(a04-a05);
-  a04=(a03*a04);
-  if (res[0]!=0) res[0][3]=a04;
-  a04=arg[5]? arg[5][74] : 0;
-  a05=arg[0]? arg[0][5] : 0;
-  a06=arg[4]? arg[4][5] : 0;
+  a04=(a02*a03);
+  a01=sin(a01);
+  a05=arg[0]? arg[0][1] : 0;
+  a06=arg[4]? arg[4][1] : 0;
   a05=(a05-a06);
+  a06=(a01*a05);
+  a04=(a04+a06);
+  a04=(a00*a04);
+  if (res[0]!=0) res[0][0]=a04;
+  a04=arg[5]? arg[5][75] : 0;
+  a05=(a02*a05);
+  a03=(a01*a03);
+  a05=(a05-a03);
   a05=(a04*a05);
-  if (res[0]!=0) res[0][4]=a05;
-  a05=arg[5]? arg[5][75] : 0;
-  a06=arg[0]? arg[0][2] : 0;
-  a07=sin(a06);
-  a08=arg[4]? arg[4][2] : 0;
-  a09=sin(a08);
-  a09=(a07-a09);
-  a09=(a05*a09);
-  if (res[0]!=0) res[0][5]=a09;
-  a06=cos(a06);
-  a08=cos(a08);
-  a08=(a06-a08);
-  a08=(a05*a08);
-  if (res[0]!=0) res[0][6]=a08;
-  a08=arg[5]? arg[5][76] : 0;
-  a09=arg[1]? arg[1][0] : 0;
-  a10=(a08*a09);
-  if (res[0]!=0) res[0][7]=a10;
-  a10=arg[5]? arg[5][77] : 0;
-  a11=arg[1]? arg[1][1] : 0;
-  a12=(a10*a11);
-  if (res[0]!=0) res[0][8]=a12;
-  a12=arg[5]? arg[5][78] : 0;
-  a13=arg[0]? arg[0][6] : 0;
-  a13=(a09-a13);
-  a13=(a12*a13);
-  if (res[0]!=0) res[0][9]=a13;
-  a13=arg[5]? arg[5][79] : 0;
-  a14=arg[0]? arg[0][7] : 0;
-  a14=(a11-a14);
-  a14=(a13*a14);
-  if (res[0]!=0) res[0][10]=a14;
-  a14=arg[4]? arg[4][11] : 0;
-  a15=arg[4]? arg[4][9] : 0;
-  a09=(a09-a15);
-  a09=(a14*a09);
-  if (res[0]!=0) res[0][11]=a09;
-  a09=arg[4]? arg[4][10] : 0;
-  a11=(a11-a09);
-  a11=(a14*a11);
-  if (res[0]!=0) res[0][12]=a11;
-  if (res[1]!=0) res[1][0]=a00;
-  if (res[1]!=0) res[1][1]=a01;
-  if (res[1]!=0) res[1][2]=a02;
-  if (res[1]!=0) res[1][3]=a03;
-  if (res[1]!=0) res[1][4]=a04;
-  a06=(a05*a06);
-  if (res[1]!=0) res[1][5]=a06;
-  a05=(a05*a07);
-  a05=(-a05);
-  if (res[1]!=0) res[1][6]=a05;
-  if (res[1]!=0) res[1][7]=a08;
-  if (res[1]!=0) res[1][8]=a10;
-  if (res[1]!=0) res[1][9]=a12;
-  a12=arg[5]? arg[5][80] : 0;
-  if (res[1]!=0) res[1][10]=a12;
-  if (res[1]!=0) res[1][11]=a13;
-  a13=arg[5]? arg[5][81] : 0;
-  if (res[1]!=0) res[1][12]=a13;
-  if (res[1]!=0) res[1][13]=a14;
-  if (res[1]!=0) res[1][14]=a14;
+  if (res[0]!=0) res[0][1]=a05;
+  a05=arg[5]? arg[5][76] : 0;
+  a03=arg[0]? arg[0][3] : 0;
+  a06=arg[4]? arg[4][3] : 0;
+  a03=(a03-a06);
+  a03=(a05*a03);
+  if (res[0]!=0) res[0][2]=a03;
+  a03=arg[5]? arg[5][77] : 0;
+  a07=arg[0]? arg[0][4] : 0;
+  a08=arg[4]? arg[4][4] : 0;
+  a07=(a07-a08);
+  a07=(a03*a07);
+  if (res[0]!=0) res[0][3]=a07;
+  a07=arg[5]? arg[5][78] : 0;
+  a08=arg[0]? arg[0][5] : 0;
+  a09=arg[4]? arg[4][5] : 0;
+  a08=(a08-a09);
+  a08=(a07*a08);
+  if (res[0]!=0) res[0][4]=a08;
+  a08=arg[5]? arg[5][79] : 0;
+  a09=arg[0]? arg[0][2] : 0;
+  a10=sin(a09);
+  a11=(a10-a01);
+  a11=(a08*a11);
+  if (res[0]!=0) res[0][5]=a11;
+  a09=cos(a09);
+  a11=(a09-a02);
+  a11=(a08*a11);
+  if (res[0]!=0) res[0][6]=a11;
+  a11=arg[5]? arg[5][80] : 0;
+  a12=5.0000000000000000e-01;
+  a13=arg[1]? arg[1][0] : 0;
+  a14=arg[1]? arg[1][1] : 0;
+  a15=(a13+a14);
+  a15=(a12*a15);
+  a16=arg[5]? arg[5][43] : 0;
+  a17=arg[5]? arg[5][3] : 0;
+  a18=arg[5]? arg[5][2] : 0;
+  a19=casadi_fabs(a06);
+  a18=(a18*a19);
+  a17=(a17+a18);
+  a17=(a12*a17);
+  a17=(a17*a06);
+  a16=(a16*a17);
+  a15=(a15+a16);
+  a11=(a11*a15);
+  if (res[0]!=0) res[0][7]=a11;
+  a11=arg[5]? arg[5][81] : 0;
+  a15=(a14-a13);
+  a12=(a12*a15);
+  a11=(a11*a12);
+  if (res[0]!=0) res[0][8]=a11;
+  a11=arg[5]? arg[5][82] : 0;
+  a12=arg[0]? arg[0][6] : 0;
+  a12=(a13-a12);
+  a12=(a11*a12);
+  if (res[0]!=0) res[0][9]=a12;
+  a12=arg[5]? arg[5][83] : 0;
+  a15=arg[0]? arg[0][7] : 0;
+  a15=(a14-a15);
+  a15=(a12*a15);
+  if (res[0]!=0) res[0][10]=a15;
+  a15=arg[4]? arg[4][11] : 0;
+  a16=arg[4]? arg[4][9] : 0;
+  a13=(a13-a16);
+  a13=(a15*a13);
+  if (res[0]!=0) res[0][11]=a13;
+  a13=arg[4]? arg[4][10] : 0;
+  a14=(a14-a13);
+  a14=(a15*a14);
+  if (res[0]!=0) res[0][12]=a14;
+  a14=(a00*a02);
+  if (res[1]!=0) res[1][0]=a14;
+  a00=(a00*a01);
+  if (res[1]!=0) res[1][1]=a00;
+  a01=(a04*a01);
+  a01=(-a01);
+  if (res[1]!=0) res[1][2]=a01;
+  a04=(a04*a02);
+  if (res[1]!=0) res[1][3]=a04;
+  if (res[1]!=0) res[1][4]=a05;
+  if (res[1]!=0) res[1][5]=a03;
+  if (res[1]!=0) res[1][6]=a07;
+  a09=(a08*a09);
+  if (res[1]!=0) res[1][7]=a09;
+  a08=(a08*a10);
+  a08=(-a08);
+  if (res[1]!=0) res[1][8]=a08;
+  a08=arg[5]? arg[5][84] : 0;
+  if (res[1]!=0) res[1][9]=a08;
+  if (res[1]!=0) res[1][10]=a08;
+  a08=arg[5]? arg[5][85] : 0;
+  if (res[1]!=0) res[1][11]=a08;
+  a08=arg[5]? arg[5][86] : 0;
+  if (res[1]!=0) res[1][12]=a08;
+  if (res[1]!=0) res[1][13]=a11;
+  a11=arg[5]? arg[5][87] : 0;
+  if (res[1]!=0) res[1][14]=a11;
+  if (res[1]!=0) res[1][15]=a12;
+  a12=arg[5]? arg[5][88] : 0;
+  if (res[1]!=0) res[1][16]=a12;
+  if (res[1]!=0) res[1][17]=a15;
+  if (res[1]!=0) res[1][18]=a15;
   return 0;
 }
 

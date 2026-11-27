@@ -27,8 +27,8 @@
  * 维护脚本 usv_acados/scripts/regenerate_acados_codegen.py --model dynamic):
  *   - 增广状态 x_aug = [x(6); T_prev(2)] (nx=8)
  *   - 控制量 u = [T_L, T_R] (nu=2)
- *   - 每阶段参数 p = x_ref (np=6)
- *   - 全局参数 p_global (30) = 19 水动力学 + 6 Q + 2 R + 2 Rd + 1 Qf_scale
+ *   - 每阶段参数 p = [x_ref, res_nu, q_pi, beta_pi] (np=12)
+ *   - 全局参数 p_global (31) = 19 水动力学 + 6 Q + 2 R + 2 Rd + Qf_scale + drag_ff_gain
  *   - 变化率非线性约束 h = u - u_prev, |h| <= dT_max*dt (nh=2)
  *   - NONLINEAR_LS 代价, 航向单位圆残差, SQP_RTI + GAUSS_NEWTON
  *
@@ -49,6 +49,7 @@
 #include <utility>
 
 #include "usv_acados/acados_backend.hpp"
+#include "usv_nmpc/model_constants.hpp"
 #include "usv_nmpc/mpc_solver.hpp"
 
 namespace usv_mpc
@@ -76,8 +77,8 @@ public:
   const char * backend() const override {return "acados";}
 
 private:
-  /// 组装 30 维 p_global (19 水动力学 + 6 Q + 2 R + 2 Rd + 1 Qf)。
-  std::array<double, 30> build_p_global_() const;
+  /// 组装 dynamic OCP 的全局参数。
+  std::array<double, usv_nmpc::kDynamicPGlobal> build_p_global_() const;
 
   /// 把冻结参数映射成共用引擎的 Problem (边界已乘 dt)。
   usv_acados::Problem build_problem_() const;

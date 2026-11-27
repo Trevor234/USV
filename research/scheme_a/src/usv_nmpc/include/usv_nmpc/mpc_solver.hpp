@@ -86,6 +86,7 @@ struct MpcParams
   double dT_max = 80.0;
   // 模型
   HydroParams hydro;
+  double drag_ff_gain = 0.0;
 };
 
 /// 动力学 NMPC 求解器抽象接口。

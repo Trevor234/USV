@@ -26,7 +26,7 @@ namespace usv_nmpc
 {
 
 /// dynamic 生成的全局参数维数 (p_global)。
-inline constexpr int kDynamicPGlobal = 30;
+inline constexpr int kDynamicPGlobal = 31;
 /// kinematic 生成的全局参数维数。
 inline constexpr int kKinematicPGlobal = 8;
 
@@ -41,20 +41,22 @@ inline constexpr double kDynamicTMin = -25.0;
 inline constexpr double kDynamicTMax = 25.0;
 inline constexpr double kDynamicDTMax = 80.0;
 
-/// p_global 的 30 维布局 (与生成脚本 regenerate_acados_codegen.py 一致)：
-/// 19 水动力 + 6 Q + 2 R + 2 Rd + 1 Qf_scale。
+/// p_global 的 31 维布局 (与生成脚本 regenerate_acados_codegen.py 一致)：
+/// 19 水动力 + 6 Q + 2 R + 2 Rd + Qf_scale + drag_ff_gain。
 inline constexpr int kPGN_Hydro = 19;
 inline constexpr int kPGN_Q = 6;
 inline constexpr int kPGN_R = 2;
 inline constexpr int kPGN_Rd = 2;
 inline constexpr int kPGN_Qf = 1;
+inline constexpr int kPGN_DragFF = 1;
 inline constexpr int kPGOFF_Q = kPGN_Hydro;
 inline constexpr int kPGOFF_R = kPGOFF_Q + kPGN_Q;
 inline constexpr int kPGOFF_Rd = kPGOFF_R + kPGN_R;
 inline constexpr int kPGOFF_Qf = kPGOFF_Rd + kPGN_Rd;
+inline constexpr int kPGOFF_DragFF = kPGOFF_Qf + kPGN_Qf;
+static_assert(kPGOFF_DragFF + kPGN_DragFF == kDynamicPGlobal);
 
-/// 把水动力结构体写进 p_global 前 19 维。与 acados_backend.cpp 的 fill_hydro
-/// 逐项一致；两处都在时以本头为准（生成脚本的输出顺序冻结在测试里）。
+/// 按生成脚本的顺序把水动力结构体写进 p_global 前 19 维。
 template<class Hydro>
 inline void fill_hydro_p_global(double * pg, const Hydro & h)
 {

@@ -26,7 +26,7 @@ std::int64_t monotonic_now_ns()
   return static_cast<std::int64_t>(ts.tv_sec) * 1000000000 + ts.tv_nsec;
 }
 
-/// 30 维内容与 acados 生成码的参数顺序一致：19 水动力 + 6 Q + 2 R + 2 Rd + 1 Qf。
+/// 内容布局与 acados 生成码的 p_global 顺序一致。
 /// 这里复用 usv_nmpc 的权威打包函数，不重写偏移量。
 model_reference::Content content_of(const usv_mpc::MpcParams & params)
 {
@@ -39,6 +39,7 @@ model_reference::Content content_of(const usv_mpc::MpcParams & params)
   for (int i = 0; i < usv_nmpc::kPGN_Rd; ++i)
     content[usv_nmpc::kPGOFF_Rd + i] = params.Rd_diag(i);
   content[usv_nmpc::kPGOFF_Qf] = params.Qf_scale;
+  content[usv_nmpc::kPGOFF_DragFF] = params.drag_ff_gain;
   return content;
 }
 

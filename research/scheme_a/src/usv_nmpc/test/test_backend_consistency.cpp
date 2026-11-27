@@ -25,6 +25,8 @@
 
 #include <gtest/gtest.h>
 
+#include <cmath>
+#include <limits>
 #include <memory>
 #include <stdexcept>
 
@@ -133,4 +135,43 @@ TEST(BackendConsistency, CasadiRejectsNegativeCostWeight) {
   usv_mpc::MpcParams params;
   params.R_diag(0) = -1.0;
   EXPECT_THROW(usv_mpc::make_casadi_dynamic_mpc(params), std::invalid_argument);
+}
+
+TEST(BackendConsistency, RotatedPathWithAnisotropicWeightsAndDragFeedforward) {
+  usv_mpc::MpcParams params;
+  params.Q_diag.head<2>() << 12.0, 37.0;
+  params.R_diag << 0.3, 0.12;
+  params.drag_ff_gain = 1.0;
+  usv_mpc::AcadosBackend acados(params);
+  auto casadi = usv_mpc::make_casadi_dynamic_mpc(params);
+
+  const double heading = std::acos(-1.0) / 4.0;
+  constexpr double speed = 0.6;
+  const double drag = 0.5 * (-params.hydro.Xu - params.hydro.Xuu * speed) * speed;
+  const Eigen::Vector2d anchor = Eigen::Vector2d::Constant(drag);
+  acados.set_applied_control(anchor);
+  casadi->set_applied_control(anchor);
+  Eigen::MatrixXd ref = Eigen::MatrixXd::Zero(6, params.N + 1);
+  for (int k = 0; k <= params.N; ++k) {
+    const double distance = k * params.dt * speed;
+    ref.col(k) << distance * std::cos(heading), distance * std::sin(heading), heading, speed, 0, 0;
+  }
+  usv_mpc::Vector6d state = ref.col(0);
+  state(1) += 0.025;
+  const auto [u_acados, acados_info] = acados.solve(state, ref);
+  const auto [u_casadi, casadi_info] = casadi->solve(state, ref);
+  ASSERT_TRUE(acados_info.success) << acados_info.error;
+  ASSERT_TRUE(casadi_info.success) << casadi_info.error;
+  EXPECT_LT((u_acados - u_casadi).cwiseAbs().maxCoeff(), 0.03);
+}
+
+TEST(BackendConsistency, BothBackendsRejectInvalidDragFeedforwardGain) {
+  usv_mpc::MpcParams params;
+  for (double gain : {-0.01, 2.01, std::numeric_limits<double>::infinity(),
+      std::numeric_limits<double>::quiet_NaN()})
+  {
+    params.drag_ff_gain = gain;
+    EXPECT_THROW(usv_mpc::AcadosBackend{params}, std::invalid_argument);
+    EXPECT_THROW(usv_mpc::make_casadi_dynamic_mpc(params), std::invalid_argument);
+  }
 }

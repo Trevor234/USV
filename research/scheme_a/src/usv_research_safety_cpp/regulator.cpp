@@ -84,6 +84,9 @@ class Regulator final:public rclcpp::Node {
     if(mode_=="controlled_sim"){
       reference_options_.projection_mode=c_.value("reference_projection_mode",std::string("discrete_offset"));
       reference_options_.lead_s=c_.value("reference_lead_s",-1.0);
+      reference_monotonic_window_=c_.value("reference_monotonic_window",false);
+      reference_options_.search_window_back=c_.value("reference_window_back",5);
+      reference_options_.search_window_ahead=c_.value("reference_window_ahead",60);
     }
     legacy_run_=declare_parameter<std::string>("legacy_run_id","");
     // 方案 A：模型代由计划决定，不是由 regulator 自增。计划字节摘要必须与声明一致，
@@ -773,7 +776,10 @@ expected_worker_pid_=declare_parameter<int64_t>("worker_pid",0);
     }
     return true;
   }
-  void prepare_loop(){while(!prep_stop_){Preparation p;{std::unique_lock<std::mutex> l(prep_mutex_);prep_cv_.wait_for(l,std::chrono::milliseconds(100),[this]{return prep_stop_||pending_.has_value();});if(prep_stop_)break;if(!pending_)continue;p=*pending_;pending_.reset();}
+  void prepare_loop(){
+    uint64_t reference_task=0;
+    int reference_progress=-1;
+    while(!prep_stop_){Preparation p;{std::unique_lock<std::mutex> l(prep_mutex_);prep_cv_.wait_for(l,std::chrono::milliseconds(100),[this]{return prep_stop_||pending_.has_value();});if(prep_stop_)break;if(!pending_)continue;p=*pending_;pending_.reset();}
     if(preparation_barrier_->take()){
       auto start=p1::monotonic_ns();preparation_barrier_active_=true;
       sink_->add({{"type","diagnostic_preparation_barrier_enter"},{"target_tick",p.tick+1},{"start_ns",start},{"maximum_ms",preparation_barrier_->milliseconds()},{"physical_output",false}});
@@ -797,9 +803,13 @@ expected_worker_pid_=declare_parameter<int64_t>("worker_pid",0);
     if(!predict(s,target_sim,p.tick+1)){sink_->add({{"type","job_not_submitted"},{"target_tick",p.tick+1},{"reason","history_or_propagation"}});continue;}
     const int64_t prep_t1=p1::monotonic_ns();
     usv_mpc::ReferenceMetadata meta;
+    auto reference_options=reference_options_;
+    if(reference_monotonic_window_ && s.version.task==reference_task) {
+      reference_options.search_start_index=reference_progress;
+    }
     const auto build_reference=[&]{
       return usv_mpc::build_frozen_reference(s.state,*s.ref,20,.2,c_.at("reference_start_offset"),
-        c_.at("cruise_speed"),reference_options_,&meta);
+        c_.at("cruise_speed"),reference_options,&meta);
     };
     auto ref=build_reference();
     if(!ref.allFinite())continue;
@@ -845,6 +855,11 @@ expected_worker_pid_=declare_parameter<int64_t>("worker_pid",0);
     auto logged_job=p1::job_json(j);
     logged_job["reference_projection_mode"]=meta.projection_mode;
     logged_job["reference_lead_s"]=meta.lead_s;
+    if(reference_monotonic_window_) {
+      logged_job["reference_search_start_index"]=reference_options.search_start_index;
+      reference_task=s.version.task;
+      reference_progress=std::max(reference_options.search_start_index,meta.nearest_index);
+    }
     if(!sink_->add({{"type","job"},{"job",std::move(logged_job)},{"reference_mode",meta.reference_mode},{"profile_t0",meta.profile_t0},{"nearest_index",meta.nearest_index},{"start_index",meta.start_index},{"submit_commit_ns",submit_commit_ns},{"publish_start_ns",p1::monotonic_ns()},{"prep_timing_ms",{{"predict_ms",(prep_t1-prep_t0)/1e6},{"reference_ms",(prep_t2-prep_t1)/1e6},{"gp_rollout_ms",prep_timing.rollout_ms},{"gp_eval_ms",prep_timing.eval_ms},{"bind_total_ms",(prep_t3-prep_t2)/1e6},{"prepare_to_submit_ms",(submit_commit_ns-prep_t0)/1e6}}}}))continue;
     const auto publish_start=p1::monotonic_ns();try{job_pub_->publish(j);sink_->add({{"type","job_publish_result"},{"job_id",j.job_id},{"publish_start_ns",publish_start},{"publish_end_ns",p1::monotonic_ns()},{"success",true}});}catch(...){sink_->add({{"type","job_publish_result"},{"job_id",j.job_id},{"publish_start_ns",publish_start},{"publish_end_ns",p1::monotonic_ns()},{"success",false}});std::lock_guard<std::mutex> l(mutex_);unusable_locked("job_publication_failed",p1::monotonic_ns());}
   }}
@@ -1538,6 +1553,7 @@ expected_worker_pid_=declare_parameter<int64_t>("worker_pid",0);
   }
 
   usv_mpc::ReferenceOptions reference_options_;
+  bool reference_monotonic_window_=false;
   std::unique_ptr<p1_shipboard::Monitor> monitor_;std::unique_ptr<p1_dry_run::DryRunCoordinator> dry_run_nav_;std::shared_ptr<usv_mpc::ReferenceInput> dry_run_ref_;std::deque<p1::Job> dry_run_jobs_;std::uint64_t dry_run_tick_=1,dry_run_model_gen_=0;std::string last_dry_run_block_;std::int64_t last_dry_run_block_log_ns_=0;std::thread commission_thread_;std::mutex c_mutex_;std::atomic<bool> commission_stop_{false},commission_active_{false},dry_run_active_{false};std::atomic<int> commission_rc_{0};std::string commission_failure_,plan_sha_,plan_file_text_;rclcpp::Publisher<std_msgs::msg::String>::SharedPtr status_pub_;rclcpp::Subscription<mavros_msgs::msg::State>::SharedPtr c_state_;rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr c_odom_;rclcpp::Subscription<sensor_msgs::msg::Imu>::SharedPtr c_imu_;rclcpp::Subscription<nav_msgs::msg::Path>::SharedPtr c_path_;rclcpp::Subscription<std_msgs::msg::Float64MultiArray>::SharedPtr c_profile_;rclcpp::Subscription<std_msgs::msg::Bool>::SharedPtr c_stop_;
   p1::Json c_;usv_mpc::MpcParams params_;p1::Limits limits_;std::string run_,hash_,mode_,boot_,nominal_,legacy_run_,legacy_producer_,worker_instance_,path_fingerprint_,profile_fingerprint_,recording_observer_;int64_t expected_worker_pid_=0;
   std::unique_ptr<p1::WorkerLiveness> worker_liveness_;

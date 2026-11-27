@@ -132,11 +132,77 @@ def test_polyline_time_rejects_invalid_options(mode, lead):
                                projection_mode=mode, lead_s=lead)
 
 
+@pytest.fixture
+def figure_eight():
+    path = np.array([[-2, -2, 0], [-1, -1, 0], [0, 0, 0], [1, 1, 0], [2, 1, 0],
+                     [2, -1, 0], [1, -1, 0], [0, 0, 0], [-1, 1, 0], [-2, 1, 0], [-2, -2, 0]])
+    profile = np.zeros((len(path), 4))
+    profile[:, 0] = 0.6
+    profile[:, 3] = np.arange(len(path))
+    return path, profile
+
+
+@pytest.mark.parametrize("mode", ["discrete_offset", "polyline_time"])
+def test_reference_window_keeps_the_local_figure_eight_branch(figure_eight, mode):
+    path, profile = figure_eight
+    state = np.zeros(6)
+    opts = dict(N=1, dt=0.25, offset=1, projection_mode=mode, lead_s=0.0)
+    legacy = build_frozen_reference(state, path, profile, **opts)
+    global_ref, global_index = build_frozen_reference(
+        state, path, profile, **opts, search_start_index=-1, return_nearest=True,
+    )
+    local, nearest = build_frozen_reference(
+        state, path, profile, **opts, search_start_index=6,
+        search_window_back=0, search_window_ahead=2, return_nearest=True,
+    )
+    assert global_index == 2 and nearest == 7
+    assert global_ref.tobytes() == legacy.tobytes()
+    assert legacy[0, 1] == (0.25 if mode == "polyline_time" else 1.25)
+    assert local[0, 1] == -legacy[0, 1]
+
+
+def test_controller_retains_reference_progress_until_reset(figure_eight):
+    path, profile = figure_eight
+    solver = Mock()
+    solver.solve.return_value = np.zeros(2), 0.0
+    solver.get_prediction.return_value = np.zeros((6, 21)), np.zeros((2, 20))
+    controller = FusionController(
+        solver, projection_mode="polyline_time", lead_s=0.0, monotonic_window=True,
+        search_window_back=0, search_window_ahead=2,
+    )
+    state = np.zeros(6)
+    state[:2] = (1, -1)
+    controller.step(state, path, profile, np.zeros(2), np.zeros(2), 0.0)
+    state[:2] = 0
+    _, local = controller.step(state, path.copy(), profile, np.zeros(2), np.zeros(2), 0.0)
+    controller.reset_warmstart()
+    _, reset = controller.step(state, path, profile, np.zeros(2), np.zeros(2), 0.0)
+    assert local["reference"][0, 1] < 0
+    assert reset["reference"][0, 1] > 0
+
+
+def test_clone_rebuilds_the_logged_reference_window(figure_eight):
+    path, profile = figure_eight
+    state = np.zeros(6)
+    ref, nearest = build_frozen_reference(
+        state, path, profile, projection_mode="polyline_time", lead_s=0.0,
+        search_start_index=6, search_window_back=0, search_window_ahead=2, return_nearest=True,
+    )
+    job = {"job_id": 7, "target_tick": 12, "reference": ref.T.flatten(), "target_state": state}
+    evidence = {"nearest_index": nearest, "job": {"reference_search_start_index": 6}}
+    options = dict(monotonic_window=True, window_back=0, window_ahead=2)
+    assert gate_reference([{"job": job}], path, profile, 2, 0.6, "polyline_time", 0.0,
+                          {7: evidence}, **options)["passed"]
+    assert not gate_reference([{"job": job}], path, profile, 2, 0.6, "polyline_time", 0.0,
+                              **options)["passed"]
+
+
 def test_clone_gate_checks_logged_projection_and_uses_controlled_sim_weights(tmp_path):
     contract = {
         "schema": "p1-execution-contract-v2-sim", "qualification": "controlled_sim",
         "reference_projection_mode": "polyline_time", "reference_lead_s": 0.1,
         "Q": [35, 35, 60, 25, 1, 8], "R": [0.07, 0.08], "Rd": [0.6, 0.6], "Qf_scale": 9,
+        "drag_ff_gain": 1.0,
     }
     _write_json(tmp_path / "plan.json", {"activation_plan": [
         {"generation": 1, "content": "M0"}, {"generation": 2, "content": "M1"},
@@ -144,12 +210,12 @@ def test_clone_gate_checks_logged_projection_and_uses_controlled_sim_weights(tmp
     ]})
     contents = _generation_contents(contract, tmp_path)
     assert contents[1] == contents[3]
-    assert contents[2][19:] == contents[1][19:] == [35, 35, 60, 25, 1, 8, 0.07, 0.08, 0.6, 0.6, 9]
+    assert contents[2][19:] == contents[1][19:] == [35, 35, 60, 25, 1, 8, 0.07, 0.08, 0.6, 0.6, 9, 1]
     assert [i for i, (a, b) in enumerate(zip(contents[1], contents[2])) if a != b] == [0, 9, 13]
     assert [contents[2][i] for i in (0, 9, 13)] == [15.0, -2.4, -4.4]
     diagnostic = {**contract, "schema": "p1-execution-contract-v2"}
     assert _generation_contents(diagnostic, tmp_path)[1][19:] == [
-        20, 20, 50, 8, 1, 8, 0.05, 0.05, 0.2, 0.2, 8,
+        20, 20, 50, 8, 1, 8, 0.05, 0.05, 0.2, 0.2, 8, 0.0,
     ]
     assert _reference_options(diagnostic) == ("discrete_offset", None)
 
@@ -176,6 +242,8 @@ def _write_json(path: Path, document: dict) -> None:
 @pytest.mark.parametrize(("options", "mode", "lead"), [
     ({}, "discrete_offset", None),
     ({"reference_projection_mode": "polyline_time", "reference_lead_s": 0.1}, "polyline_time", 0.1),
+    ({"reference_monotonic_window": True, "reference_window_back": 0, "reference_window_ahead": 3},
+     "discrete_offset", None),
 ])
 def test_fusion_env_uses_contract_reference_and_nominal_hydro(tmp_path, monkeypatch, options, mode, lead):
     contract = tmp_path / "contract.json"
@@ -196,6 +264,9 @@ def test_fusion_env_uses_contract_reference_and_nominal_hydro(tmp_path, monkeypa
     assert env.lambda_pi == 0.005
     assert env.controller.projection_mode == mode
     assert env.controller.lead_s == lead
+    assert env.controller.monotonic_window == options.get("reference_monotonic_window", False)
+    assert env.controller.search_window_back == options.get("reference_window_back", 5)
+    assert env.controller.search_window_ahead == options.get("reference_window_ahead", 60)
     assert env.controller.hydro is env._base.base_hydro is env.model.params is env.base_hydro
     assert (env.cost_params.ff_xu, env.cost_params.ff_xuu) == (-3.0, -13.0)
 
@@ -210,6 +281,9 @@ def test_fusion_env_uses_contract_reference_and_nominal_hydro(tmp_path, monkeypa
     ("reference_lead_s", 2.1),
     ("reference_lead_s", math.nan),
     ("reference_lead_s", None),
+    ("reference_monotonic_window", 1),
+    ("reference_window_back", -1),
+    ("reference_window_ahead", 0),
 ])
 def test_fusion_env_rejects_invalid_contract_reference(tmp_path, monkeypatch, field, value):
     contract = tmp_path / "contract.json"

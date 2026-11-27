@@ -99,6 +99,32 @@ TEST(P1FullContract, ControlledSimValidatesOptionalReferenceSettings) {
   }
 }
 
+TEST(P1FullContract, ControlledSimValidatesDragAndMonotonicWindow) {
+  auto sim = p1::candidate_baseline();
+  sim["schema"] = "p1-execution-contract-v2-sim";
+  sim["qualification"] = "controlled_sim";
+  sim["controlled_sim_faults_enabled"] = false;
+  sim["drag_ff_gain"] = 2.0;
+  sim["reference_monotonic_window"] = true;
+  sim["reference_window_back"] = 0;
+  sim["reference_window_ahead"] = 1;
+  EXPECT_EQ(p1::validate_contract_fields(sim), p1::ContractProfile::ControlledSim);
+  const auto invalid = Json{
+    {"drag_ff_gain", {-0.1, 2.1, "1.0", true, std::numeric_limits<double>::infinity()}},
+    {"reference_monotonic_window", {0, "yes", nullptr}},
+    {"reference_window_back", {-1, 1.0, true, std::numeric_limits<uint64_t>::max()}},
+    {"reference_window_ahead", {0, -1, 1.5}},
+  };
+  for (const auto & [key, values] : invalid.items()) {
+    for (const auto & value : values) {
+      SCOPED_TRACE(key);
+      auto contract = sim;
+      contract[key] = value;
+      EXPECT_THROW(p1::validate_contract_fields(contract), std::runtime_error);
+    }
+  }
+}
+
 TEST(P1FullContract, FixedProfilesRejectProjectionAndWeightOverrides) {
   const auto fixtures = std::filesystem::path(__FILE__).parent_path() / "model";
   std::ifstream dry_run_file(fixtures / "contract_shipboard_dry_run.json");
@@ -119,5 +145,12 @@ TEST(P1FullContract, FixedProfilesRejectProjectionAndWeightOverrides) {
     contract = baseline;
     contract["Q"][0] = 35;
     EXPECT_THROW(p1::validate_contract_fields(contract), std::runtime_error);
+    const auto extras = Json{{"drag_ff_gain", 0.0}, {"reference_monotonic_window", false},
+      {"reference_window_back", 5}, {"reference_window_ahead", 60}};
+    for (const auto & [key, value] : extras.items()) {
+      contract = baseline;
+      contract[key] = value;
+      EXPECT_THROW(p1::validate_contract_fields(contract), std::runtime_error);
+    }
   }
 }

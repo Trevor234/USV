@@ -375,6 +375,7 @@ Content m0_content() {
   c[25] = 0.05; c[26] = 0.05;   // R
   c[27] = 0.2;  c[28] = 0.2;    // Rd
   c[29] = 8.0;                  // Qf_scale
+  c[30] = 0.0;                  // drag_ff_gain
   return c;
 }
 

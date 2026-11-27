@@ -174,6 +174,8 @@ if(BUILD_TESTING)
   ament_add_gtest(test_instance_isolation test/test_instance_isolation.cpp)
   target_include_directories(test_instance_isolation PRIVATE
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+    ${CMAKE_CURRENT_SOURCE_DIR}/acados_generated
+    ${ACADOS_INC_DIR}
   )
   target_link_libraries(test_instance_isolation usv_acados::backend)
   set_target_properties(test_instance_isolation PROPERTIES

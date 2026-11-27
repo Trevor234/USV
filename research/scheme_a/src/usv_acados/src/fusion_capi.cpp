@@ -41,7 +41,8 @@
 namespace
 {
 
-constexpr int kPGlobal = 30;
+constexpr int kLegacyPGlobal = 30;
+constexpr int kPGlobal = 31;
 constexpr int kN = 20;
 constexpr int kCols = kN + 1;
 constexpr double kDt = 0.2;
@@ -112,6 +113,13 @@ int p1_fusion_create(
   const double p_global[30], double lower, double upper, double max_delta,
   void ** out_handle)
 {
+  return p1_fusion_create_v2(p_global, kLegacyPGlobal, lower, upper, max_delta, out_handle);
+}
+
+int p1_fusion_create_v2(
+  const double * p_global, int p_global_len, double lower, double upper, double max_delta,
+  void ** out_handle)
+{
   if (out_handle == nullptr) {
     return fail("p1_fusion_create: out_handle is NULL");
   }
@@ -119,16 +127,21 @@ int p1_fusion_create(
   if (p_global == nullptr) {
     return fail("p1_fusion_create: p_global is NULL");
   }
+  if (p_global_len != kLegacyPGlobal && p_global_len != kPGlobal) {
+    return fail("p1_fusion_create_v2: p_global_len must be 30 or 31");
+  }
   if (!std::isfinite(lower) || !std::isfinite(upper) || !std::isfinite(max_delta) ||
     !(lower < upper) || !(max_delta > 0.0))
   {
     return fail("p1_fusion_create: 非法边界 (需要 lower<upper, max_delta>0)");
   }
   try {
-    Eigen::Map<const Eigen::VectorXd> p(p_global, kPGlobal);
-    if (!p.allFinite()) {
+    const Eigen::Map<const Eigen::VectorXd> input(p_global, p_global_len);
+    if (!input.allFinite()) {
       return fail("p1_fusion_create: p_global 含非有限值");
     }
+    Eigen::VectorXd p = Eigen::VectorXd::Zero(kPGlobal);
+    p.head(p_global_len) = input;
     *out_handle = new FusionHandle(p, lower, upper, max_delta);
     return 0;
   } catch (const std::exception & exc) {

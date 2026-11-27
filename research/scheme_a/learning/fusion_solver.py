@@ -48,27 +48,30 @@ class FusionSolver:
         lib_path: str | None = None,
     ) -> None:
         arr = np.ascontiguousarray(np.asarray(p_global, dtype=np.float64).reshape(-1))
-        if arr.size != 30:
-            raise ValueError(f"p_global 必须是 30 维，实际 {arr.size}")
+        if arr.size == 30:
+            arr = np.append(arr, 0.0)
+        elif arr.size != 31:
+            raise ValueError(f"p_global 必须是 30 或 31 维，实际 {arr.size}")
         if not np.all(np.isfinite(arr)):
             raise ValueError("p_global 含非有限值")
         self._lib = _load_lib(lib_path)
         self._handle = ctypes.c_void_p()
-        rc = self._lib.p1_fusion_create(
+        rc = self._lib.p1_fusion_create_v2(
             arr.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            arr.size,
             ctypes.c_double(float(lower)),
             ctypes.c_double(float(upper)),
             ctypes.c_double(float(max_delta)),
             ctypes.byref(self._handle),
         )
         if rc != 0 or not self._handle:
-            raise FusionSolverError(self._last_error(f"p1_fusion_create rc={rc}"))
+            raise FusionSolverError(self._last_error(f"p1_fusion_create_v2 rc={rc}"))
         self._closed = False
 
     # ------------------------------------------------------------------
     @classmethod
     def from_contract(cls, contract_path: Path, lib_path: str | None = None) -> "FusionSolver":
-        """按运行目录 contract.json 的 hydro + Q/R/Rd/Qf_scale 组装 30 维 p_global。"""
+        """Pack hydrodynamics, weights, and drag feedforward from contract.json."""
         doc = json.loads(Path(contract_path).read_text(encoding="utf-8"))
         hydro = doc.get("hydro")
         if not isinstance(hydro, dict):
@@ -83,9 +86,12 @@ class FusionSolver:
             raise ValueError(
                 f"{contract_path} 的 Q/R/Rd 维度不符：Q={len(q)} R={len(r)} Rd={len(rd)}（需要 6/2/2）"
             )
+        drag_ff_gain = float(doc.get("drag_ff_gain", 0.0))
+        if not math.isfinite(drag_ff_gain) or not 0.0 <= drag_ff_gain <= 2.0:
+            raise ValueError("drag_ff_gain must be finite and in [0, 2]")
         p_global = [float(hydro[k]) for k in HYDRO_KEYS] + [float(v) for v in q] + [
             float(v) for v in r
-        ] + [float(v) for v in rd] + [float(doc.get("Qf_scale", 1.0))]
+        ] + [float(v) for v in rd] + [float(doc.get("Qf_scale", 1.0)), drag_ff_gain]
         t_max = float(doc.get("command_max_n", 25.0))
         t_min = float(doc.get("command_min_n", -25.0))
         dt = float(doc.get("dt", DT))
@@ -241,9 +247,9 @@ def _load_lib(lib_path: str | None) -> ctypes.CDLL:
             f"加载 {path} 失败: {exc}；确认 acados 运行库在 LD_LIBRARY_PATH 上"
         ) from exc
 
-    lib.p1_fusion_create.restype = ctypes.c_int
-    lib.p1_fusion_create.argtypes = [
-        ctypes.POINTER(ctypes.c_double), ctypes.c_double, ctypes.c_double,
+    lib.p1_fusion_create_v2.restype = ctypes.c_int
+    lib.p1_fusion_create_v2.argtypes = [
+        ctypes.POINTER(ctypes.c_double), ctypes.c_int, ctypes.c_double, ctypes.c_double,
         ctypes.c_double, ctypes.POINTER(ctypes.c_void_p),
     ]
     lib.p1_fusion_destroy.restype = None

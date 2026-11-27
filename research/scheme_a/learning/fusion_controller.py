@@ -216,6 +216,19 @@ def sample_path_profile_at_time(
     return ProfileSample(float(x), float(y), float(psi), float(v), float(r), j)
 
 
+def reference_window_options(contract: dict) -> tuple[bool, int, int]:
+    enabled = contract.get("reference_monotonic_window", False)
+    back = contract.get("reference_window_back", 5)
+    ahead = contract.get("reference_window_ahead", 60)
+    if type(enabled) is not bool:
+        raise ValueError("reference_monotonic_window must be a boolean")
+    if type(back) is not int or not 0 <= back <= 2**31 - 1:
+        raise ValueError("reference_window_back must be a nonnegative 32-bit integer")
+    if type(ahead) is not int or not 1 <= ahead <= 2**31 - 1:
+        raise ValueError("reference_window_ahead must be a positive 32-bit integer")
+    return enabled, back, ahead
+
+
 def build_frozen_reference(
     state6: np.ndarray,
     path_xypsi: np.ndarray,
@@ -226,22 +239,29 @@ def build_frozen_reference(
     cruise: float = 0.6,
     projection_mode: str = "discrete_offset",
     lead_s: float | None = None,
-) -> np.ndarray:
+    search_start_index: int = -1,
+    search_window_back: int = 5,
+    search_window_ahead: int = 60,
+    return_nearest: bool = False,
+) -> np.ndarray | tuple[np.ndarray, int]:
     """返回 (6, N+1) 参考：行 = [x, y, psi, v, 0, r]。
 
     profile 与 path 等长时走 profile_time 分支（生产运行器的正常路径）；
     否则退回匀速弧长采样（与 C++ cruise_arc_fallback 一致）。
+    return_nearest=True 时同时返回最近路径点的索引，空路径为 -1。
     """
     if projection_mode not in ("discrete_offset", "polyline_time"):
         raise ValueError(f"unknown reference projection mode: {projection_mode!r}")
     lead = -1.0 if lead_s is None else float(lead_s)
     if not math.isfinite(lead) or (lead < 0.0 and lead != -1.0):
         raise ValueError("reference lead must be nonnegative or -1")
+    if search_window_back < 0 or search_window_ahead < 1:
+        raise ValueError("reference window requires back >= 0 and ahead >= 1")
 
     path = np.asarray(path_xypsi, dtype=np.float64)
     ref = np.zeros((6, N + 1), dtype=np.float64)
     if len(path) == 0:
-        return ref
+        return (ref, -1) if return_nearest else ref
     x0, y0 = float(state6[0]), float(state6[1])
     last = len(path) - 1
     request_projection = projection_mode == "polyline_time"
@@ -249,11 +269,16 @@ def build_frozen_reference(
     if request_projection and last == 0:
         synced = False
     project = request_projection and synced
+    first_allowed, last_allowed = 0, last
+    if search_start_index >= 0:
+        first_allowed = min(last, max(0, search_start_index - search_window_back))
+        last_allowed = min(last, search_start_index + search_window_ahead)
+    window = path[first_allowed:last_allowed + 1]
     if project:
-        distances = np.sum((path[:, :2] - (x0, y0)) ** 2, axis=1)
+        distances = np.sum((window[:, :2] - (x0, y0)) ** 2, axis=1)
     else:
-        distances = np.hypot(path[:, 0] - x0, path[:, 1] - y0)
-    nearest = int(np.argmin(distances))
+        distances = np.hypot(window[:, 0] - x0, window[:, 1] - y0)
+    nearest = first_allowed + int(np.argmin(distances))
     idx = min(nearest + max(1, int(offset)), last)
 
     if synced:
@@ -261,8 +286,12 @@ def build_frozen_reference(
         times, vs, rs = pr[:, 3], pr[:, 0], pr[:, 2]
         t0 = float(times[idx])
         if project:
-            idx, alpha = _project_adjacent_segments(path, nearest, x0, y0)
-            t_proj = float(times[idx]) + alpha * (float(times[idx + 1]) - float(times[idx]))
+            idx, alpha = _project_adjacent_segments(
+                path, nearest, x0, y0, first_allowed, last_allowed,
+            )
+            t_proj = float(times[idx])
+            if idx < last_allowed:
+                t_proj += alpha * (float(times[idx + 1]) - t_proj)
             t0 = t_proj + (lead if lead >= 0.0 else max(1, int(offset)) * dt)
         j = idx
         for k in range(N + 1):
@@ -272,7 +301,7 @@ def build_frozen_reference(
             j = s.j
         if request_projection:
             _unwrap_reference_heading(ref, float(state6[2]))
-        return ref
+        return (ref, nearest) if return_nearest else ref
 
     # cruise_arc_fallback
     arc = [0.0]
@@ -299,15 +328,16 @@ def build_frozen_reference(
         ref[3, k], ref[4, k], ref[5, k] = cruise, 0.0, 0.0
     if request_projection:
         _unwrap_reference_heading(ref, float(state6[2]))
-    return ref
+    return (ref, nearest) if return_nearest else ref
 
 
 def _project_adjacent_segments(
     path: np.ndarray, nearest: int, px: float, py: float,
+    first_allowed: int, last_allowed: int,
 ) -> tuple[int, float]:
-    first = max(0, nearest - 1)
-    best_i, best_alpha, best_d2 = first, 0.0, math.inf
-    for i in range(first, min(nearest, len(path) - 2) + 1):
+    first = max(first_allowed, nearest - 1)
+    best_i, best_alpha, best_d2 = nearest, 0.0, math.inf
+    for i in range(first, min(nearest, last_allowed - 1) + 1):
         ax, ay = map(float, path[i, :2])
         bx, by = map(float, path[i + 1, :2])
         dx, dy = bx - ax, by - ay
@@ -516,6 +546,9 @@ class FusionController:
         reference_offset: int = 2,
         projection_mode: str = "discrete_offset",
         lead_s: float | None = None,
+        monotonic_window: bool = False,
+        search_window_back: int = 5,
+        search_window_ahead: int = 60,
         symmetrize_z2: bool = False,
         smooth_ood: bool = False,
         smooth_ood_inner_ratio: float = 0.75,
@@ -534,6 +567,11 @@ class FusionController:
         self.reference_offset = int(reference_offset)
         self.projection_mode = projection_mode
         self.lead_s = lead_s
+        self.monotonic_window = monotonic_window
+        self.search_window_back = search_window_back
+        self.search_window_ahead = search_window_ahead
+        self._reference_progress = -1
+        self._progress_path: np.ndarray | None = None
         self.symmetrize_z2 = symmetrize_z2
         self.smooth_ood = smooth_ood
         self.smooth_ood_inner_ratio = smooth_ood_inner_ratio
@@ -592,11 +630,18 @@ class FusionController:
         prev_u: np.ndarray | None = None,
         tick_shift: int = 0,
     ) -> tuple[np.ndarray, dict[str, Any]]:
-        ref = build_frozen_reference(
+        if self.monotonic_window and not np.array_equal(path_xypsi, self._progress_path):
+            self._progress_path = np.array(path_xypsi, dtype=np.float64, copy=True)
+            self._reference_progress = -1
+        reference = build_frozen_reference(
             state6, path_xypsi, profile_rows,
             N=N_HORIZON, dt=DT, offset=self.reference_offset, cruise=self.cruise,
             projection_mode=self.projection_mode, lead_s=self.lead_s,
+            search_start_index=self._reference_progress,
+            search_window_back=self.search_window_back, search_window_ahead=self.search_window_ahead,
+            return_nearest=self.monotonic_window,
         )
+        ref, nearest = reference if self.monotonic_window else (reference, -1)
         anchor = np.asarray(anchors, dtype=np.float64).reshape(2)
         x_guess, u_guess, resid, ood_count = build_gp_rollout_guess(
             np.asarray(state6, dtype=np.float64), ref, anchor, self.hydro, self.gp,
@@ -626,6 +671,7 @@ class FusionController:
                 rti_passes = 2
         self._last_residuals = resid.copy()
         self._pending = {"x": x_guess, "u": u_guess, "u0": u0}
+        self._reference_progress = max(self._reference_progress, nearest)
         return u0, {
             "reference": ref,
             "rollout_x": x_guess,
@@ -647,6 +693,8 @@ class FusionController:
     def reset_warmstart(self) -> None:
         self.solver.reset_warmstart()
         self._pending = None
+        self._reference_progress = -1
+        self._progress_path = None
         self._last_residuals.fill(0.0)
         if self.dob is not None and self.dob.enabled:
             self.dob.reset()
