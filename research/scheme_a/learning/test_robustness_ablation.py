@@ -1,8 +1,8 @@
 """Unit and native integration tests for the paired robustness evaluator."""
 from __future__ import annotations
 
+from contextlib import nullcontext
 from dataclasses import asdict, replace
-from functools import partial
 import math
 from pathlib import Path
 from types import SimpleNamespace
@@ -19,6 +19,7 @@ from eval_robustness_ablation import (
     ExternalWrenchProfile, FusionSolver, FusionSolverError, HydroParams, NavigationNoiseModel,
     USVDynamicModel, forward_with_wrench,
 )
+from los_pid_controller import LosPidController
 
 V7_ARM = "gp_v7_v6_s4dr_l005_none"
 STATE_REFLECTION = np.array([1, -1, -1, 1, -1, -1])
@@ -190,6 +191,9 @@ def test_controller_cannot_see_ground_truth_state(monkeypatch):
         def __init__(self, solver, *, hydro, **_):
             assert hydro == nominal
 
+        def predict_delayed_state(self, x_obs, u_held, dt):
+            return USVDynamicModel(dt=dt, params=nominal).forward(x_obs, u_held)
+
         def step(self, state, path, profile, *, anchors, q_pi, lambda_pi, prev_x, prev_u, tick_shift):
             tick = len(targets)
             targets.append(state.copy())
@@ -318,9 +322,8 @@ def native_v7():
 ])
 def test_z2_mirror_symmetry_under_wrench(project_gp, native_v7, monkeypatch):
     if project_gp in ("native", "native-dob"):
-        monkeypatch.setattr(
-            robustness, "FusionController",
-            partial(robustness.FusionController, symmetrize_z2=True, smooth_ood=True),
+        monkeypatch.setitem(
+            ARMS, V7_ARM, replace(ARMS[V7_ARM], symmetrize_z2=True, smooth_ood=True),
         )
     elif project_gp:
         # Isolate the wrench, v7 proposal and native solver while retaining GP residuals.
@@ -397,3 +400,188 @@ def test_z2_gp_dob_rollout_feedback_is_exact_under_mirrored_turn_and_wrench():
     print(f"GP+DOB rollout feedback reflection: state {state_error:.17g}, "
           f"thrust {thrust_error:.17g}, residual {correction_error:.17g}")
     assert max(state_error, thrust_error, correction_error) < 1e-14
+
+
+@pytest.mark.parametrize("cruise_speed", [0.62, None])
+def test_los_pid_is_exactly_equivariant(cruise_speed):
+    path = np.array([[0, 0, 0], [1, 0, 0], [1, 0, 0], [2, 1, 0.8], [2, 2, 1.6]], dtype=float)
+    profile = np.array([[0.4, 0, 0], [0.6, 0, 0], [0.6, 0, 0], [0.8, 0, 0.7], [0.5, 0, 0.3]])
+    options = dict(d_thruster=0.25, dt=DT, thrust_limit=25.0, thrust_rate=80.0)
+    left = LosPidController(path, profile, cruise_speed, **options)
+    right = LosPidController(path * [1, -1, -1], profile * [1, -1, -1], cruise_speed, **options)
+    observations = [
+        [0, 0, 0, 0, 0, 0], [0.55, 0.2, 0.1, 0.3, 0.1, -0.15],
+        [1.7, 0.9, 0.75, 0.5, -0.2, 0.2], [1.1, 1.9, -0.5, 0.55, 0.1, -0.1],
+        [2, 2, 1.6, 0.55, 0.0, 0.1], [2.0, 2.5, math.pi / 2, 0.6, -0.1, 0.0],
+    ]
+    held = np.zeros(2)
+    for obs in map(np.array, observations):
+        before = left.s_proj
+        raw = left.step(obs, held)
+        np.testing.assert_array_equal(right.step(obs * STATE_REFLECTION, held[::-1]), raw[::-1])
+        assert left.s_proj == right.s_proj >= before
+        assert left.int_e_u == right.int_e_u
+        assert left.int_e_r == -right.int_e_r
+        held, _ = robustness.apply_thrust_limits(held, raw, 25.0, 80.0, DT)
+
+
+def test_los_pid_surge_yaw_allocation_and_anti_windup():
+    path = np.array([[0, 0, 0], [2, 0, 0]], dtype=float)
+    controller = LosPidController(
+        path, np.zeros((2, 4)), 0.5, d_thruster=0.25, dt=DT, thrust_limit=25.0, thrust_rate=80.0,
+        k_u=10.0, k_iu=5.0, k_r=4.0, k_ir=2.0, k_dr=0.0,
+    )
+    np.testing.assert_array_equal(controller.step(np.zeros(6), np.zeros(2)), [2.75, 2.75])
+    offset = np.array([0, 0.4, 0, 0.5, 0, 0.0])
+    raw = controller.step(offset, np.zeros(2))
+    assert raw[0] > raw[1]  # Port-positive cross-track error requests negative yaw.
+    assert sum(raw) == pytest.approx(0.5)
+    for _ in range(100):
+        controller.step(np.array([0, 0, 0, -10, 0, 10]), np.zeros(2))
+    assert controller.int_e_u == 0.5
+    assert abs(controller.int_e_r) < 1.0
+
+
+def test_los_pid_delayed_loop_only_reads_observations(monkeypatch):
+    ep = {"episode_name": "spy", "seed": 2110, "maneuver": "straight", "cruise_speed": 0.7}
+    wrench = ExternalWrenchProfile.from_preset("W2", ep["seed"])
+    plant_inputs, controller_inputs = [], []
+    noise = NavigationNoiseModel.from_preset("N2", ep["seed"], 4)
+
+    class SpyLos:
+        def __init__(self, path, profile, cruise, **kwargs):
+            assert len(path) == len(profile)
+            assert cruise == 0.7
+            assert kwargs["d_thruster"] == 0.25
+
+        def step(self, x_obs, u_held):
+            controller_inputs.append((x_obs.copy(), u_held.copy()))
+            return np.array([40.0, -40.0])
+
+    def plant_step(plant, truth, held, profile, t0_s):
+        assert profile is wrench
+        plant_inputs.append((truth.copy(), held.copy()))
+        return truth + np.array([0.1, 0.01, 0.0, 0.005, 0.0, 0.0])
+
+    def unexpected_solver(_):
+        pytest.fail("LOS control must not instantiate the NMPC solver")
+
+    monkeypatch.setattr(robustness, "LosPidController", SpyLos)
+    monkeypatch.setattr(robustness, "forward_with_wrench", plant_step)
+    monkeypatch.setattr(robustness.FusionSolver, "from_contract", unexpected_solver)
+    run = robustness.run_robustness_episode(
+        ep, "tuned_los_pid", "R5_combined_harsh", ticks=4, wrench=wrench, plant_profile="nominal",
+        keep_trajectory=True,
+    )
+    expected_thrust = np.array([[0, 0], [16, -16], [25, -25], [25, -25]])
+    np.testing.assert_array_equal(run["u_exec"], expected_thrust)
+    assert run["solver_ms_mean"] is None and run["solver_failures"] == 0
+    for tick, ((truth, executed), (obs, held)) in enumerate(zip(plant_inputs, controller_inputs, strict=True)):
+        assert not np.array_equal(obs, truth)
+        np.testing.assert_array_equal(obs, noise.corrupt(truth, tick))
+        np.testing.assert_array_equal(held, executed)
+
+
+@pytest.mark.parametrize("arm_name", ["dob_nmpc", "gp_dob_nmpc"])
+@pytest.mark.parametrize("mode", ["nominal", "negative_combination"])
+@pytest.mark.parametrize("filter_velocity", [True, False])
+def test_dob_uses_consecutive_observations_and_applied_commands(arm_name, mode, filter_velocity, monkeypatch):
+    ep = {"episode_name": "dob-loop", "seed": 2110, "maneuver": "right_turn", "cruise_speed": 0.7}
+    nominal = HydroParams(**robustness._read_json(CONTRACT)["hydro"])
+    gp = object()
+    arm = replace(ARMS[arm_name], dob_filter_velocity=filter_velocity)
+    plant_inputs, updates, predictions, observers = [], [], [], []
+    mock_residual = np.array([0.002, -0.001, 0.003]) if arm.gp else np.zeros(3)
+
+    class SpyDOB(WorldFrameDOB):
+        def __init__(self, hydro, config):
+            super().__init__(hydro, config)
+            assert hydro == nominal
+            assert (config.pole_force, config.pole_moment) == (arm.dob_pole_force, arm.dob_pole_moment)
+            assert config.filter_velocity_for_mpc is arm.dob_filter_velocity
+            observers.append(self)
+
+        def update(self, prev, control, curr, residual, dt):
+            updates.append((prev.copy(), control.copy(), curr.copy(), residual.copy()))
+            updated = super().update(prev, control, curr, residual, dt)
+            assert updated
+            return updated
+
+    class SpyController(FusionController):
+        def __init__(self, solver, **kwargs):
+            super().__init__(solver, **kwargs)
+            assert self.gp is (gp if arm.gp else None)
+            assert self.dob is observers[-1] and self.dob.updates == 0
+            assert self.symmetrize_z2 is arm.gp and self.smooth_ood is arm.gp
+            assert self.gp_rti_max_passes == arm.gp_rti_max_passes
+
+        def gp_step_residual(self, x, u):
+            return mock_residual + (0.01 * x[3:6] if arm.gp else 0.0)
+
+        def predict_delayed_state(self, obs, held, dt):
+            assert dt == DT and self.dob.updates == len(predictions)
+            eso_in = obs.copy()
+            if self.dob.has_velocity_estimate():
+                eso_in[3:6] = self.dob.filtered_velocity()
+            mpc_in = eso_in if filter_velocity else obs
+            predictions.append((mpc_in.copy(), eso_in, held.copy()))
+            return super().predict_delayed_state(obs, held, dt)
+
+        def step(self, state, *args, **kwargs):
+            obs, _, held = predictions[-1]
+            predicted = USVDynamicModel(dt=DT, params=nominal).forward(obs, held)
+            predicted[3:] += self.gp_step_residual(obs, held) + self.dob.stage_velocity_residual(obs[2], DT)
+            np.testing.assert_array_equal(state, predicted)
+            return np.array([40.0, 40.0]), {"solver_ms": 0.1}
+
+        def commit(self, executed_anchor):
+            pass
+
+    def plant_step(plant, truth, held, wrench, t0_s):
+        values = asdict(nominal)
+        if mode == "negative_combination":
+            values.update(mass=nominal.mass * 0.95, Xu=nominal.Xu * 0.90, Xuu=nominal.Xuu * 0.90,
+                          Nr=nominal.Nr * 0.90, Nrr=nominal.Nrr * 0.90)
+        assert plant.params == HydroParams(**values)
+        plant_inputs.append(truth.copy())
+        return forward_with_wrench(plant, truth, held, wrench, t0_s)
+
+    monkeypatch.setattr(robustness.FusionSolver, "from_contract", lambda _: nullcontext())
+    monkeypatch.setattr(robustness, "_pooled_gp", lambda _: gp)
+    monkeypatch.setattr(robustness, "FusionController", SpyController)
+    monkeypatch.setattr(robustness, "WorldFrameDOB", SpyDOB)
+    monkeypatch.setattr(robustness, "forward_with_wrench", plant_step)
+    for _ in range(2):
+        plant_inputs.clear()
+        updates.clear()
+        predictions.clear()
+        run = robustness.run_robustness_episode(
+            ep, arm_name, "R5_combined_harsh", ticks=4, plant_profile=mode, keep_trajectory=True, arm_override=arm,
+        )
+        assert run["success"] and run["plant_profile"] == mode
+        assert len(updates) == 3 and observers[-1].updates == 3
+        noise = NavigationNoiseModel.from_preset("N2", ep["seed"], 4)
+        for tick, (prev, control, curr, residual) in enumerate(updates):
+            np.testing.assert_array_equal(prev, noise.corrupt(plant_inputs[tick], tick))
+            np.testing.assert_array_equal(control, run["u_exec"][tick])
+            np.testing.assert_array_equal(curr, noise.corrupt(plant_inputs[tick + 1], tick + 1))
+            _, eso_in, held = predictions[tick]
+            np.testing.assert_array_equal(held, control)
+            np.testing.assert_array_equal(residual, mock_residual + (0.01 * eso_in[3:6] if arm.gp else 0.0))
+    assert observers[0] is not observers[1]
+
+
+@pytest.mark.parametrize("mode", ["nominal", "negative_combination"])
+def test_plant_profile_cli_records_applied_mode(mode, tmp_path):
+    assert robustness.main([
+        "--split", "calibration", "--out", str(tmp_path), "--plant-profile", mode, "--arms", "tuned_los_pid",
+        "--seeds", "0", "--workers", "1", "--smoke", "--ticks", "4",
+    ]) == 0
+    summary = robustness._read_json(tmp_path / "robustness_summary.json")
+    assert summary["metadata"]["plant_profile_mode"] == mode
+    scales = robustness.NEGATIVE_PLANT_SCALES if mode == "negative_combination" else {}
+    assert summary["metadata"]["plant_parameter_scales"] == scales
+    episode, = summary["runs"]
+    assert episode["plant_profile"] == mode
+    assert episode["plant_model_file"] is None
+    assert episode["success"]

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 from concurrent.futures import ProcessPoolExecutor
+from contextlib import nullcontext
 from dataclasses import asdict, dataclass, replace
 from functools import cache
 import hashlib
@@ -22,6 +23,7 @@ from eval_fusion_arms import SPLIT_MANIFEST, WORKTREE
 from eval_r2_calib import R2_GP_DIR
 from fusion_controller import FusionController, WorldFrameDOB, WorldFrameDOBConfig, load_pooled_gp
 from fusion_solver import DEFAULT_LIB_PATH, FusionSolver, FusionSolverError
+from los_pid_controller import LosPidController
 from maneuver_reference import generate_maneuver_path_and_profile
 from ppo_proposal_node import GATE_DEFAULTS, SCHEME_A_LOOKAHEAD, TICK_NS, ProposalEngine
 from usv_rl.dynamics import HydroParams, USVDynamicModel, wrap_angle
@@ -59,6 +61,8 @@ REGIMES = {
     "R4_combined_nominal": ("W1", "N1"),
     "R5_combined_harsh": ("W2", "N2"),
 }
+PLANT_PROFILES = ("manifest", "nominal", "negative_combination")
+NEGATIVE_PLANT_SCALES = {"mass": 0.95, "Xu": 0.90, "Xuu": 0.90, "Nr": 0.90, "Nrr": 0.90}
 
 
 @dataclass(frozen=True)
@@ -69,6 +73,15 @@ class Arm:
     lambda_pi: float = 0.0
     gate_mode: str = "none"
     lookahead: tuple[float, ...] = SCHEME_A_LOOKAHEAD
+    controller_type: str = "nmpc"
+    symmetrize_z2: bool = False
+    smooth_ood: bool = False
+    dob_enabled: bool = False
+    dob_pole_force: float = 0.85
+    dob_pole_moment: float = 0.85
+    dob_filter_velocity: bool = True
+    gp_rti_max_passes: int = 1
+    los_pid_params: tuple[tuple[str, float], ...] = ()
 
     @property
     def manifest(self) -> Path | None:
@@ -88,6 +101,28 @@ ARMS = {
     ),
     "gp_v7_v6_s4dr_l005_none": Arm("GP + v7 (none)", onnx=V7_ONNX, lambda_pi=0.005),
 }
+LEGACY_ARMS = tuple(ARMS)
+# Selected on the Phase A calibration split before running the final-test arms.
+CALIBRATED_WF_ESO = dict(dob_pole_force=0.80, dob_pole_moment=0.86, gp_rti_max_passes=1)
+ARMS.update({
+    "tuned_los_pid": Arm(
+        "Tuned LOS + PID", gp=False, controller_type="los_pid",
+        los_pid_params=(
+            ("lookahead_m", 0.95), ("k_psi", 1.8), ("r_d_max", 1.2),
+            ("k_u", 24.0), ("k_iu", 6.0), ("k_r", 8.0), ("k_ilos", 0.0),
+            ("k_ir", 2.0), ("k_dr", 0.15),
+        ),
+    ),
+    "dob_nmpc": Arm("DOB-NMPC", gp=False, dob_enabled=True, **CALIBRATED_WF_ESO),
+    "gp_z2_only": Arm("GP (Z2+smooth)", symmetrize_z2=True, smooth_ood=True),
+    "gp_dob_nmpc": Arm(
+        "GP + DOB-NMPC", symmetrize_z2=True, smooth_ood=True, dob_enabled=True, **CALIBRATED_WF_ESO,
+    ),
+    "gp_dob_v7_curv": Arm(
+        "GP + DOB + v7", symmetrize_z2=True, smooth_ood=True, dob_enabled=True,
+        onnx=V7_ONNX, lambda_pi=0.005, gate_mode="curv_err", **CALIBRATED_WF_ESO,
+    ),
+})
 
 
 def _paired_rng(kind: str, level: str, episode_seed: int) -> np.random.Generator:
@@ -234,6 +269,18 @@ def _read_json(path: Path) -> dict[str, Any]:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
+def _plant_hydro(ep: dict, nominal: HydroParams, mode: str) -> HydroParams:
+    if mode == "manifest":
+        return HydroParams(**_read_json(Path(ep["plant_model_file"]))["plant_actual"])
+    if mode == "nominal":
+        return nominal
+    if mode == "negative_combination":
+        return replace(nominal, **{
+            name: getattr(nominal, name) * scale for name, scale in NEGATIVE_PLANT_SCALES.items()
+        })
+    raise ValueError(f"unknown plant profile mode {mode!r}")
+
+
 @cache
 def _pooled_gp(path: Path):
     return load_pooled_gp(path)
@@ -315,19 +362,20 @@ def run_robustness_episode(
     wrench: ExternalWrenchProfile | None = None,
     dob_config: WorldFrameDOBConfig | None = None,
     keep_trajectory: bool = False,
+    plant_profile: str = "manifest",
+    arm_override: Arm | None = None,
 ) -> dict[str, Any]:
     """Run one delayed-control episode with isolated plant and observation paths."""
     if ticks < 1:
         raise ValueError("ticks must be positive")
-    arm = ARMS[arm_name]
+    arm = ARMS[arm_name] if arm_override is None else arm_override
     wrench_level, noise_level = REGIMES[regime_id]
     if wrench is None:
         wrench = ExternalWrenchProfile.from_preset(wrench_level, ep["seed"])
     noise = NavigationNoiseModel.from_preset(noise_level, ep["seed"], ticks)
     contract = _read_json(CONTRACT)
     nominal_hydro = HydroParams(**contract["hydro"])
-    actual_hydro = HydroParams(**_read_json(Path(ep["plant_model_file"]))["plant_actual"])
-    nominal_dyn = USVDynamicModel(dt=DT, params=nominal_hydro)
+    actual_hydro = _plant_hydro(ep, nominal_hydro, plant_profile)
     plant_dyn = USVDynamicModel(dt=DT, params=actual_hydro)
     path_xypsi, profile_rows = _reference(ep, ticks)
 
@@ -342,21 +390,35 @@ def run_robustness_episode(
     x_true = np.zeros(6)
     u_held = np.zeros(2)
     states_end, u_exec, solver_ms = [], [], []
-    active_ppo_ticks = solver_failures = 0
+    active_ppo_ticks = solver_failures = second_pass_ticks = 0
     first_solver_error = None
-    dob = WorldFrameDOB(nominal_hydro, dob_config) if dob_config and dob_config.enabled else None
-    dob_options = {"dob": dob} if dob is not None else {}
-    prev_obs = prev_executed = prev_gp_res = None
-    with FusionSolver.from_contract(CONTRACT) as solver:
-        controller = FusionController(
-            solver, gp=_pooled_gp(GP_POOLED) if arm.gp else None, hydro=nominal_hydro,
-            # The controller's horizon diagnostics use the callback for nominal residuals.
-            gp_predict=None if arm.gp else _zero_residual,
-            t_min=-THRUST_LIMIT, t_max=THRUST_LIMIT, dt_max=THRUST_RATE,
-            cruise=contract["cruise_speed"], reference_offset=contract["reference_start_offset"],
-            projection_mode=contract["reference_projection_mode"], lead_s=contract["reference_lead_s"],
-            **dob_options,
+    if dob_config is None and arm.dob_enabled:
+        dob_config = WorldFrameDOBConfig(
+            enabled=True, pole_force=arm.dob_pole_force, pole_moment=arm.dob_pole_moment,
+            filter_velocity_for_mpc=arm.dob_filter_velocity,
         )
+    dob = WorldFrameDOB(nominal_hydro, dob_config) if dob_config and dob_config.enabled else None
+    prev_obs = prev_executed = prev_gp_res = None
+    is_nmpc = arm.controller_type == "nmpc"
+    with (FusionSolver.from_contract(CONTRACT) if is_nmpc else nullcontext()) as solver:
+        if is_nmpc:
+            controller = FusionController(
+                solver, gp=_pooled_gp(GP_POOLED) if arm.gp else None, hydro=nominal_hydro,
+                # The controller's horizon diagnostics use the callback for nominal residuals.
+                gp_predict=None if arm.gp else _zero_residual,
+                t_min=-THRUST_LIMIT, t_max=THRUST_LIMIT, dt_max=THRUST_RATE,
+                cruise=contract["cruise_speed"], reference_offset=contract["reference_start_offset"],
+                projection_mode=contract["reference_projection_mode"], lead_s=contract["reference_lead_s"],
+                symmetrize_z2=arm.symmetrize_z2, smooth_ood=arm.smooth_ood,
+                dob=dob, gp_rti_max_passes=arm.gp_rti_max_passes,
+            )
+        elif arm.controller_type == "los_pid":
+            los_pid = LosPidController(
+                path_xypsi, profile_rows, ep["cruise_speed"], d_thruster=nominal_hydro.d_thruster,
+                dt=DT, thrust_limit=THRUST_LIMIT, thrust_rate=THRUST_RATE, **dict(arm.los_pid_params),
+            )
+        else:
+            raise ValueError(f"unknown controller type {arm.controller_type!r}")
         prev_x = prev_u = prev_cmd_tick = None
         for tick in range(ticks):
             sim_ns = tick * TICK_NS
@@ -377,39 +439,44 @@ def run_robustness_episode(
                     q_pi, lambda_pi = proposal.q_pi, arm.lambda_pi
                     active_ppo_ticks += 1
 
-            if dob is None:
-                target_state = nominal_dyn.forward(x_obs, u_held)
-            else:
-                if prev_obs is not None:
+            if is_nmpc:
+                if dob is not None and prev_obs is not None:
                     if not dob.update(prev_obs, prev_executed, x_obs, prev_gp_res, DT):
                         dob.reset()
-                target_state = controller.predict_delayed_state(x_obs, u_held)
-                prev_obs, prev_executed = x_obs, u_held
-                x_gp = controller.observer_state(x_obs)
-                if dob.has_velocity_estimate() and not dob.config.filter_velocity_for_mpc:
-                    x_gp[3:6] = dob.filtered_velocity()
-                prev_gp_res = controller.gp_step_residual(x_gp, u_held)
-            tick_shift = 0 if prev_cmd_tick is None else tick - prev_cmd_tick
-            try:
-                u_raw, diag = controller.step(
-                    target_state, path_xypsi, profile_rows, anchors=u_held, q_pi=q_pi,
-                    lambda_pi=lambda_pi, prev_x=prev_x, prev_u=prev_u, tick_shift=tick_shift,
-                )
-            except FusionSolverError as exc:
-                solver_failures += 1
-                if first_solver_error is None:
-                    first_solver_error = str(exc)
-                prev_x = prev_u = prev_cmd_tick = None
-                _update_native_solver(controller.reset_warmstart)
-                u_next, _ = apply_thrust_limits(u_held, np.zeros(2), THRUST_LIMIT, THRUST_RATE, DT)
-                _update_native_solver(solver.set_anchor, u_next)
+                target_state = controller.predict_delayed_state(x_obs, u_held, DT)
+                if dob is not None:
+                    prev_obs, prev_executed = x_obs, u_held
+                    x_gp = controller.observer_state(x_obs)
+                    # The ESO uses its filtered velocity even when the MPC opts out.
+                    if dob.has_velocity_estimate() and not dob.config.filter_velocity_for_mpc:
+                        x_gp[3:6] = dob.filtered_velocity()
+                    prev_gp_res = controller.gp_step_residual(x_gp, u_held)
+                tick_shift = 0 if prev_cmd_tick is None else tick - prev_cmd_tick
+                try:
+                    u_raw, diag = controller.step(
+                        target_state, path_xypsi, profile_rows, anchors=u_held, q_pi=q_pi,
+                        lambda_pi=lambda_pi, prev_x=prev_x, prev_u=prev_u, tick_shift=tick_shift,
+                    )
+                except FusionSolverError as exc:
+                    solver_failures += 1
+                    if first_solver_error is None:
+                        first_solver_error = str(exc)
+                    prev_x = prev_u = prev_cmd_tick = None
+                    _update_native_solver(controller.reset_warmstart)
+                    u_raw = np.zeros(2)
+                else:
+                    prev_x = diag.get("pred_x", diag.get("rollout_x"))
+                    prev_u = diag.get("pred_u", diag.get("rollout_u"))
+                    prev_cmd_tick = tick
+                    solver_ms.append(diag["solver_ms"])
+                    second_pass_ticks += diag.get("gp_rti_passes", 1) == 2
             else:
-                u_next, _ = apply_thrust_limits(u_held, u_raw, THRUST_LIMIT, THRUST_RATE, DT)
-                _update_native_solver(controller.commit, u_next)
-                prev_x = diag.get("pred_x", diag.get("rollout_x"))
-                prev_u = diag.get("pred_u", diag.get("rollout_u"))
-                prev_cmd_tick = tick
-                solver_ms.append(diag["solver_ms"])
+                u_raw = los_pid.step(x_obs, u_held)
+
+            u_next, _ = apply_thrust_limits(u_held, u_raw, THRUST_LIMIT, THRUST_RATE, DT)
+            if is_nmpc:
+                operation = controller.commit if prev_cmd_tick == tick else solver.set_anchor
+                _update_native_solver(operation, u_next)
 
             x_true = forward_with_wrench(plant_dyn, x_true, u_held, wrench, t0_s=tick * DT)
             states_end.append(x_true)
@@ -431,8 +498,9 @@ def run_robustness_episode(
         "seed_offset": ep.get("seed_offset", 0),
         "maneuver": ep["maneuver"],
         "cruise_speed": ep["cruise_speed"],
-        "plant_profile": ep.get("profile"),
-        "plant_model_file": ep["plant_model_file"],
+        "plant_profile": ep.get("profile") if plant_profile == "manifest" else plant_profile,
+        "plant_model_file": ep["plant_model_file"] if plant_profile == "manifest" else None,
+        "manifest_plant_profile": ep.get("profile"),
         "arm": arm_name,
         "regime": regime_id,
         "ticks": ticks,
@@ -443,6 +511,7 @@ def run_robustness_episode(
         "solver_ms_mean": float(np.mean(solver_ms)) if solver_ms else None,
         "solver_ms_max": float(max(solver_ms)) if solver_ms else None,
         "solver_failures": solver_failures,
+        "gp_rti_second_pass_ticks": second_pass_ticks,
         "first_solver_error": first_solver_error,
         "all_finite": all_finite,
         "success": all_finite and solver_failures == 0 and tracking["cross_track_max_m"] < CTE_SUCCESS_LIMIT,
@@ -452,10 +521,12 @@ def run_robustness_episode(
     return result
 
 
-def _run_task(task: tuple[dict[str, Any], str, str, int]) -> dict[str, Any]:
-    ep, arm_name, regime_id, ticks = task
+def _run_task(task: tuple[dict[str, Any], str, str, int, str, Arm | None]) -> dict[str, Any]:
+    ep, arm_name, regime_id, ticks, plant_profile, arm_override = task
     try:
-        return run_robustness_episode(ep, arm_name, regime_id, ticks=ticks)
+        return run_robustness_episode(
+            ep, arm_name, regime_id, ticks=ticks, plant_profile=plant_profile, arm_override=arm_override,
+        )
     except Exception as exc:
         raise RuntimeError(f"{regime_id}/{arm_name}/{ep['episode_name']} seed {ep['seed']}: {exc}") from exc
 
@@ -497,10 +568,17 @@ def _metadata(args, seeds: list[int], episodes: list[dict], arms: list[str]) -> 
         "script": _artifact(Path(__file__).resolve()),
         "contract": _artifact(CONTRACT),
         "split_manifest": _artifact(SPLIT_MANIFEST),
-        "solver_library": _artifact(Path(DEFAULT_LIB_PATH)),
-        "plants": {path: _artifact(Path(path)) for path in sorted({ep["plant_model_file"] for ep in episodes})},
+        "plants": {},
         "policies": {},
     }
+    if args.plant_profile == "manifest":
+        artifacts["plants"] = {
+            path: _artifact(Path(path)) for path in sorted({ep["plant_model_file"] for ep in episodes})
+        }
+    if any(ARMS[name].controller_type == "nmpc" for name in arms):
+        artifacts["solver_library"] = _artifact(Path(DEFAULT_LIB_PATH))
+    if "tuned_los_pid" in arms:
+        artifacts["los_pid_controller"] = _artifact(Path(__file__).with_name("los_pid_controller.py").resolve())
     if any(ARMS[name].gp for name in arms):
         artifacts["gp_snapshot"] = _artifact(GP_POOLED)
     policies = {}
@@ -513,6 +591,8 @@ def _metadata(args, seeds: list[int], episodes: list[dict], arms: list[str]) -> 
 
     return {
         "split": args.split, "seed_offsets": seeds, "seed_stride": 10000,
+        "plant_profile_mode": args.plant_profile,
+        "plant_parameter_scales": dict(NEGATIVE_PLANT_SCALES) if args.plant_profile == "negative_combination" else {},
         "ticks": args.ticks, "dt_s": DT, "rk4_substeps": 4, "episodes_per_arm_regime": len(episodes),
         "workers_requested": args.workers, "smoke": args.smoke,
         "thrust_limit_n": THRUST_LIMIT, "thrust_rate_limit_n_s": THRUST_RATE,
@@ -607,6 +687,7 @@ def _render_report(doc: dict[str, Any]) -> str:
         "Entries are means of episode-level metrics unless labeled as totals. "
         "The thrust-squared integral measures control effort. PPO activity counts valid proposals. "
         "Solve times measure the native solver under this run's worker load.",
+        f"Plant profile mode was `{meta['plant_profile_mode']}`.",
         _md_table(["Regime", "Wrench", "Navigation noise"], [
             [regime, doc["regimes"][regime]["wrench"], doc["regimes"][regime]["noise"]]
             for regime in doc["summary"]
@@ -725,14 +806,15 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--split", default="final_test")
     parser.add_argument("--seeds", default="0,1,2", help="comma-separated seed offsets")
     parser.add_argument("--regimes", help="comma-separated regime IDs or all (default)")
-    parser.add_argument("--arms", default="all", help="comma-separated arm IDs or all")
+    parser.add_argument("--arms", help="comma-separated arm IDs or all (default: original five arms)")
+    parser.add_argument("--plant-profile", choices=PLANT_PROFILES, default="manifest")
     parser.add_argument("--workers", default=12, type=int)
     parser.add_argument("--smoke", action="store_true", help="one matched episode; defaults to R0 only")
     parser.add_argument("--ticks", default=DEFAULT_TICKS, type=int)
     args = parser.parse_args(argv)
     try:
         regimes = _selection(args.regimes or ("R0_clean" if args.smoke else "all"), REGIMES)
-        arms = _selection(args.arms, ARMS)
+        arms = list(LEGACY_ARMS) if args.arms is None else _selection(args.arms, ARMS)
         seeds = [int(value) for value in args.seeds.split(",")]
         if len(set(seeds)) != len(seeds):
             raise ValueError("seed offsets must be unique")
@@ -753,14 +835,21 @@ def main(argv: list[str] | None = None) -> int:
         {**base, "seed": int(base["seed"]) + 10000 * offset, "seed_offset": offset}
         for offset in seeds for base in base_episodes
     ]
-    tasks = [(ep, arm, regime, args.ticks) for regime in regimes for arm in arms for ep in episodes]
+    tasks = [
+        (ep, arm, regime, args.ticks, args.plant_profile, None)
+        for regime in regimes for arm in arms for ep in episodes
+    ]
     metadata = _metadata(args, seeds, episodes, arms)
     for variable in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS"):
         os.environ[variable] = "1"
     workers = min(args.workers, len(tasks))
     print(f"Evaluating {len(tasks)} runs ({len(episodes)} paired episodes, {workers} workers)", flush=True)
+    runs = []
     with ProcessPoolExecutor(max_workers=workers, mp_context=multiprocessing.get_context("spawn")) as pool:
-        runs = list(pool.map(_run_task, tasks))
+        for run in pool.map(_run_task, tasks):
+            runs.append(run)
+            if len(runs) % (len(episodes) * len(arms)) == 0:
+                print(f"Completed {run['regime']} ({len(runs)}/{len(tasks)} runs)", flush=True)
 
     result = _summarize(metadata, regimes, arms, runs)
     args.out.mkdir(parents=True, exist_ok=True)

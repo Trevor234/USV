@@ -344,7 +344,7 @@ TEST(GpSnapshotTest, ZeroFallbackStillRollsOutHeadingRotatedDob)
       p1_gp_snap::canonical_nominal_hydro_sha256(hydro));
   p1_dob::WorldFrameDobConfig config;
   config.enabled = true;
-  config.alpha_force = config.alpha_moment = 1.0;
+  config.pole_force = config.pole_moment = 0.1;
   config.max_force_n = config.max_innov_force_n = 60.0;
   p1_dob::WorldFrameDob dob(hydro, config);
   usv_mpc::Vector6d x0;
