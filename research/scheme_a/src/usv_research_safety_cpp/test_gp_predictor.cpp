@@ -305,8 +305,12 @@ TEST(GpPredictor, ReflectionAveragesRawPredictionsAndPreservesParity)
       {
         const double parity = c == 0 ? 1.0 : -1.0;
         EXPECT_NEAR(p.raw_mean[c], 0.5 * (raw.raw_mean[c] + parity * raw_mirror.raw_mean[c]), 1e-15);
-        EXPECT_NEAR(p.std[c], 0.5 * (raw.std[c] + raw_mirror.std[c]), 1e-15);
-        EXPECT_NEAR(p.latent_std[c], 0.5 * (raw.latent_std[c] + raw_mirror.latent_std[c]), 1e-15);
+        const double total_var = 0.5 * (
+            raw.std[c] * raw.std[c] + raw_mirror.std[c] * raw_mirror.std[c]);
+        const double latent_var = 0.5 * (
+            raw.latent_std[c] * raw.latent_std[c] + raw_mirror.latent_std[c] * raw_mirror.latent_std[c]);
+        EXPECT_NEAR(p.std[c], std::sqrt(total_var), 1e-15);
+        EXPECT_NEAR(p.latent_std[c], std::sqrt(latent_var), 1e-15);
         EXPECT_EQ(p.raw_mean[c], parity * reflected.raw_mean[c]);
         EXPECT_EQ(p.mean[c], parity * reflected.mean[c]);
         EXPECT_EQ(p.std[c], reflected.std[c]);

@@ -24,6 +24,7 @@
 #include "usv_research_interfaces/msg/plant_receipt.hpp"
 #include "usv_research_interfaces/msg/plant_hold_close.hpp"
 #include "p1_receipt_anchor.hpp"
+#include "p1_smooth_gate.hpp"
 #include "plant/p1_plant_model_loader.hpp"
 #include "usv_nmpc/p1_input_core.hpp"
 #include "protocol.hpp"
@@ -154,6 +155,20 @@ class Regulator final:public rclcpp::Node {
      }
      ppo_enabled_=declare_parameter<bool>("ppo_enabled",false);
      ppo_lambda_pi_=declare_parameter<double>("ppo_lambda_pi",0.0);
+     auto & gate = ppo_smooth_gate_;
+     gate.enabled = declare_parameter<bool>("ppo_smooth_gate", gate.enabled);
+     gate.kappa_lo = declare_parameter<double>("ppo_gate_kappa_lo", gate.kappa_lo);
+     gate.kappa_hi = declare_parameter<double>("ppo_gate_kappa_hi", gate.kappa_hi);
+     gate.cte_lo = declare_parameter<double>("ppo_gate_cte_lo", gate.cte_lo);
+     gate.cte_hi = declare_parameter<double>("ppo_gate_cte_hi", gate.cte_hi);
+     gate.psi_lo = declare_parameter<double>("ppo_gate_psi_lo", gate.psi_lo);
+     gate.psi_hi = declare_parameter<double>("ppo_gate_psi_hi", gate.psi_hi);
+     gate.gp_std_lo = declare_parameter<double>("ppo_gate_gp_std_lo", gate.gp_std_lo);
+     gate.gp_std_hi = declare_parameter<double>("ppo_gate_gp_std_hi", gate.gp_std_hi);
+     gate.gp_min_scale = declare_parameter<double>("ppo_gate_gp_min_scale", gate.gp_min_scale);
+     gate.near_stages = declare_parameter<int64_t>("ppo_gate_near_stages", gate.near_stages);
+     if (gate.enabled && !p1_smooth_gate::valid_config(gate))
+       throw std::runtime_error("invalid PPO smooth gate configuration");
      if(!std::isfinite(ppo_lambda_pi_)||ppo_lambda_pi_<0.0)
        throw std::runtime_error("ppo_lambda_pi must be finite and >= 0");
      ppo_expected_policy_sha_=declare_parameter<std::string>("ppo_expected_policy_sha256","");
@@ -711,7 +726,12 @@ expected_worker_pid_=declare_parameter<int64_t>("worker_pid",0);
     proposals_.push_back(ProposalEntry{m, p1::monotonic_ns()});
     while(proposals_.size()>8)proposals_.pop_front();
   }
-  struct PrepTiming { double rollout_ms = 0.0; double eval_ms = 0.0; };
+  struct PrepTiming {
+    double rollout_ms = 0.0;
+    double eval_ms = 0.0;
+    double ppo_gate_weight = 0.0;
+    double gp_stage0_std_rms = 0.0;
+  };
   bool bind_gp_and_ppo(
       p1::Job & j, uint64_t target_tick, int64_t target_sim, int64_t now_ns,
       const usv_mpc::Vector6d & x0, const Eigen::MatrixXd & ref,
@@ -732,7 +752,11 @@ expected_worker_pid_=declare_parameter<int64_t>("worker_pid",0);
         prev_x,prev_u,tick_shift,traj_x,traj_u,oracle_ptr,&gp_eval,gp_options_,dob);
     const int64_t t_r1 = p1::monotonic_ns();
     // The rollout timing includes residual evaluation.
-    if(timing){timing->rollout_ms=(t_r1-t_r0)/1e6;timing->eval_ms=0.0;}
+    if(timing){
+      timing->rollout_ms=(t_r1-t_r0)/1e6;
+      timing->eval_ms=0.0;
+      timing->gp_stage0_std_rms=gp_eval.stage0_std_rms;
+    }
     if(oracle_spec_.enabled){
       j.gp_snapshot_id="oracle_exact";
       j.gp_snapshot_sha256=oracle_actual_sha_;
@@ -769,7 +793,10 @@ expected_worker_pid_=declare_parameter<int64_t>("worker_pid",0);
     if(rej.empty()){
       j.ppo_proposal_used=true;
       j.ppo_q_pi=p.q_pi;
-      j.ppo_lambda_pi=ppo_lambda_pi_;
+      const double weight = ppo_smooth_gate_.enabled ?
+        p1_smooth_gate::compute_smooth_gate_weight(x0, ref, gp_eval.stage0_std_rms, ppo_smooth_gate_) : 1.0;
+      j.ppo_lambda_pi=ppo_lambda_pi_ * weight;
+      if (timing) timing->ppo_gate_weight = weight;
       j.ppo_reject_reason="ok";
     }else{
       j.ppo_reject_reason=rej.substr(0,64);
@@ -854,6 +881,10 @@ expected_worker_pid_=declare_parameter<int64_t>("worker_pid",0);
     // Submission commits share the invalidation mutex; DDS remains outside it.
     // A previously committed publication may finish after a terminal observation.
     auto logged_job=p1::job_json(j);
+    if (ppo_smooth_gate_.enabled) {
+      logged_job["ppo_gate_weight"] = prep_timing.ppo_gate_weight;
+      logged_job["gp_stage0_std_rms"] = prep_timing.gp_stage0_std_rms;
+    }
     logged_job["reference_projection_mode"]=meta.projection_mode;
     logged_job["reference_lead_s"]=meta.lead_s;
     if(s.dob) {
@@ -1573,6 +1604,7 @@ expected_worker_pid_=declare_parameter<int64_t>("worker_pid",0);
   std::uint64_t dob_reset_generation_ = 0;
   const p1_gp::GpResidualModel zero_gp_{};
   p1_gp::GpPredictOptions gp_options_{};
+  p1_smooth_gate::SmoothGateConfig ppo_smooth_gate_{};
   p1::ResourceLimits resources_;model_reference::Registry registry_;model_reference::Grid grid_;model_reference::Options model_options_{};p1_gp_snap::GpSnapshotRegistry gp_registry_{};std::string nominal_hydro_sha_,oracle_plant_file_,oracle_actual_sha_;p1_gp_snap::OracleHydroSpec oracle_spec_{};bool gp_allow_ood_fallback_zero_=true;bool align_tick_to_plant_origin_=false;int64_t tick_phase_offset_ns_=10000000LL;bool ppo_enabled_=false;double ppo_lambda_pi_=0.0;std::string ppo_expected_policy_sha_,ppo_expected_obs_contract_;int64_t ppo_max_age_ns_=450000000LL;std::deque<ProposalEntry> proposals_;Eigen::MatrixXd last_cand_x_,last_cand_u_;uint64_t last_cand_tick_=0;RunVersion version_;p1::Anchor anchor_;p1::Admission admission_;std::shared_ptr<const p1::Candidate> candidate_;std::deque<p1::Job> jobs_;std::deque<usv_mpc::HeldInputEvent> history_;std::deque<p1::PublicationEvent> publication_history_;uint64_t legacy_sequence_=0;std::shared_ptr<const usv_mpc::ReferenceInput> ref_;usv_mpc::Vector6d state_=usv_mpc::Vector6d::Zero();
   uint64_t current_tick_=0,job_id_=0,decision_seq_=0,odom_received_=0,imu_received_=0,odom_seq_=0,imu_seq_=0,path_seq_=0,profile_seq_=0,worker_active_=0,last_controlled_receipt_seq_=0;int64_t worker_active_since_=0,odom_stamp_=0,imu_stamp_=0,odom_receive_=0,imu_receive_=0,clock_receive_=0,sim_=0,last_clock_advance_=0,last_accepted_=0;bool mixed_=false;std::atomic<bool> paused_{false},rtf_valid_{false};double rtf_=0;p1::ClockWindow clock_window_;std::deque<Declared> declared_history_;
   rclcpp::Publisher<p1::Job>::SharedPtr job_pub_;rclcpp::Publisher<usv_research_interfaces::msg::PlantCommand>::SharedPtr plant_pub_;uint64_t plant_sequence_=0;rclcpp::Subscription<usv_research_interfaces::msg::PlantReceipt>::SharedPtr receipt_sub_;rclcpp::Subscription<usv_research_interfaces::msg::PlantHoldClose>::SharedPtr hold_close_sub_;p1_receipt::ReceiptAnchor receipts_{};std::string plant_producer_;bool command_pending_=false;uint64_t pending_execution_before_=0;uint64_t pending_sequence_=0;rclcpp::Publisher<p1::Decision>::SharedPtr decision_pub_;rclcpp::Publisher<std_msgs::msg::Float64>::SharedPtr left_,right_;

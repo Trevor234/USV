@@ -119,6 +119,9 @@ if(BUILD_TESTING)
  target_include_directories(test_p1_world_dob PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
  target_link_libraries(test_p1_world_dob usv_nmpc::mpc_core_lib Eigen3::Eigen)
 
+ ament_add_gtest(test_p1_smooth_gate test_p1_smooth_gate.cpp SKIP_LINKING_MAIN_LIBRARIES)
+ target_link_libraries(test_p1_smooth_gate p1_model_runtime)
+
  ament_add_gtest(test_p1_gp_snapshot test_p1_gp_snapshot.cpp src/gp_predictor.cpp src/p1_gp_snapshot.cpp)
  target_include_directories(test_p1_gp_snapshot PRIVATE . ${CMAKE_CURRENT_SOURCE_DIR}/src)
  target_link_libraries(test_p1_gp_snapshot usv_nmpc::mpc_core_lib Eigen3::Eigen OpenSSL::Crypto nlohmann_json::nlohmann_json)

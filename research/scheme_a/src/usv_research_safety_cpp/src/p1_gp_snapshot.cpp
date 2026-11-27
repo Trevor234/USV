@@ -547,9 +547,16 @@ void build_gp_rollout_guess(
     Eigen::Vector3d residual = Eigen::Vector3d::Zero();
     if (!use_oracle)
     {
+      gp_options.compute_variance = k == 0 && out_eval != nullptr && !model.is_zero_fallback();
       const auto pred = model.predict(
           {x(3), x(4), x(5), u_cand(0), u_cand(1)}, gp_options);
-      if (out_eval != nullptr) record_gp_stage(*out_eval, k, pred);
+      if (out_eval != nullptr) {
+        record_gp_stage(*out_eval, k, pred);
+        if (gp_options.compute_variance) {
+          const auto & s = pred.latent_std;
+          out_eval->stage0_std_rms = std::sqrt((s[0] * s[0] + s[1] * s[1] + s[2] * s[2]) / 3.0);
+        }
+      }
       residual = Eigen::Map<const Eigen::Vector3d>(pred.mean.data());
     }
     else if (oracle_nom_dyn)

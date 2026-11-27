@@ -148,12 +148,13 @@ class SparseChannelGP:
 
     def predict(
         self, Z_std: np.ndarray, *, squared_differences: np.ndarray | None = None,
+        compute_variance: bool = True,
     ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         """Return (mean_phys, total_var_phys, latent_var_phys)."""
         if self.y_std_scale <= 1e-11:
             n = Z_std.shape[0]
             z = np.zeros(n, dtype=np.float64)
-            v = np.full(n, 1e-24, dtype=np.float64)
+            v = np.full(n, 1e-24, dtype=np.float64) if compute_variance else z
             return z, v, v
         if squared_differences is None:
             k_star = _ard_rbf_kernel(self.Z_m_std, Z_std, self.signal_std, self.lengthscales)
@@ -165,6 +166,9 @@ class SparseChannelGP:
             # Accumulate in inducing-point order, as in C++. The yaw kernel terms
             # in frozen snapshots can nearly cancel, amplifying reduction differences.
             mu_phys = np.cumsum(k_star * self.alpha_mu_phys[:, None], axis=0)[-1]
+        if not compute_variance:
+            zero = np.zeros_like(mu_phys)
+            return mu_phys, zero, zero
         v = self.L_m_inv @ k_star  # (M, Q)
         w = self.L_B_inv @ v       # (M, Q)
         var_lat_std = np.maximum(
@@ -475,28 +479,29 @@ class MultiChannelSparseGP:
         Z = np.asarray(Z, dtype=np.float64)
         return (Z - self.x_mean[None, :]) / self.x_std[None, :]
 
-    def _predict_raw(self, Z: np.ndarray, *, direct_distances: bool):
+    def _predict_raw(self, Z: np.ndarray, *, direct_distances: bool, compute_variance: bool):
         Q = Z.shape[0]
         Z_std = self.standardize(Z)
 
         mean = np.zeros((Q, OUTPUT_DIM), dtype=np.float64)
-        std = np.zeros((Q, OUTPUT_DIM), dtype=np.float64)
-        latent_std = np.zeros((Q, OUTPUT_DIM), dtype=np.float64)
+        variance = np.zeros((Q, OUTPUT_DIM), dtype=np.float64)
+        latent_variance = np.zeros_like(variance)
         min_std_dist = np.full(Q, np.inf, dtype=np.float64)
 
         for c, ch in enumerate(self.channels):
             differences2 = (Z_std[:, None, :] - ch.Z_m_std[None, :, :]) ** 2
             mu_c, var_tot_c, var_lat_c = ch.predict(
                 Z_std, squared_differences=differences2 if direct_distances else None,
+                compute_variance=compute_variance,
             )
             mean[:, c] = mu_c
-            std[:, c] = np.sqrt(np.maximum(var_tot_c, 0.0))
-            latent_std[:, c] = np.sqrt(np.maximum(var_lat_c, 0.0))
+            variance[:, c] = var_tot_c
+            latent_variance[:, c] = var_lat_c
             d2 = np.sum(differences2, axis=2)
             d_c = np.sqrt(np.min(d2, axis=1))
             min_std_dist = np.minimum(min_std_dist, d_c)
 
-        return mean, std, latent_std, min_std_dist
+        return mean, variance, latent_variance, min_std_dist
 
     def _box_overshoot(self, Z: np.ndarray, margin: np.ndarray) -> np.ndarray:
         excess = np.maximum(self.feature_min - Z, Z - self.feature_max)
@@ -514,6 +519,7 @@ class MultiChannelSparseGP:
         Z: np.ndarray,
         *,
         apply_clip: bool = True,
+        compute_variance: bool = True,
         ood_fallback_zero: bool = True,
         symmetrize_z2: bool = False,
         smooth_ood: bool = False,
@@ -530,7 +536,9 @@ class MultiChannelSparseGP:
             if np.any(invalid):
                 Z = np.where(invalid[:, None], self.x_mean, Z)
 
-        mean, std, latent_std, min_std_dist = self._predict_raw(Z, direct_distances=enhanced)
+        mean, variance, latent_variance, min_std_dist = self._predict_raw(
+            Z, direct_distances=enhanced, compute_variance=compute_variance,
+        )
         margin = 0.25 * (self.feature_max - self.feature_min)
 
         def box_measure(points):
@@ -542,15 +550,18 @@ class MultiChannelSparseGP:
         box = box_measure(Z)
         if symmetrize_z2:
             mirror = np.ascontiguousarray(Z[:, [0, 1, 2, 4, 3]] * [1.0, -1.0, -1.0, 1.0, 1.0])
-            mirror_mean, mirror_std, mirror_latent_std, mirror_dist = self._predict_raw(
-                mirror, direct_distances=True,
+            mirror_mean, mirror_var, mirror_latent_var, mirror_dist = self._predict_raw(
+                mirror, direct_distances=True, compute_variance=compute_variance,
             )
             mean = 0.5 * (mean + mirror_mean * [1.0, -1.0, -1.0])
-            std = 0.5 * (std + mirror_std)
-            latent_std = 0.5 * (latent_std + mirror_latent_std)
+            if compute_variance:
+                variance = 0.5 * (variance + mirror_var)
+                latent_variance = 0.5 * (latent_variance + mirror_latent_var)
             min_std_dist = np.minimum(min_std_dist, mirror_dist)
             box = np.minimum(box, box_measure(mirror))
         raw_mean = mean.copy()
+        std = np.sqrt(np.maximum(variance, 0.0))
+        latent_std = np.sqrt(np.maximum(latent_variance, 0.0))
 
         threshold = self.ood_max_nearest_std_dist
         if smooth_ood:

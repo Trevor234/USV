@@ -49,6 +49,7 @@ from maneuver_reference import (  # noqa: E402
     _smooth_step,
     generate_maneuver_path_and_profile,
 )
+from fusion_controller import SmoothGateConfig  # noqa: E402
 from ppo_proposal_node import (  # noqa: E402
     DEFAULT_MANIFEST_PATH,
     DEFAULT_MODEL_PATH,
@@ -450,6 +451,15 @@ def production_diff(before: dict, after: dict) -> list[str]:
     return changed
 
 
+PPO_SMOOTH_GATE_DEFAULTS = {
+    name: value for name, value in vars(SmoothGateConfig()).items() if name != "enabled"
+}
+
+
+def ppo_smooth_gate_params(args: argparse.Namespace) -> dict:
+    return {f"ppo_gate_{name}": getattr(args, f"ppo_gate_{name}") for name in PPO_SMOOTH_GATE_DEFAULTS}
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser()
     p.add_argument("--scenario", required=True, choices=sorted(SCENARIOS))
@@ -494,6 +504,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--gp-schedule", default=None)
     p.add_argument("--gp-schedule-sha256", default="")
     p.add_argument("--ppo-proposal", action="store_true")
+    p.add_argument("--ppo-predict-1tick", action="store_true")
+    p.add_argument("--ppo-smooth-gate", action="store_true")
+    for name, default in PPO_SMOOTH_GATE_DEFAULTS.items():
+        p.add_argument("--ppo-gate-" + name.replace("_", "-"), type=type(default), default=default)
     p.add_argument("--ppo-model", default=str(DEFAULT_MODEL_PATH))
     p.add_argument("--ppo-manifest", default=str(DEFAULT_MANIFEST_PATH))
     p.add_argument("--ppo-lookahead", default="",
@@ -938,6 +952,8 @@ class Runner:
             ppo_man = json.loads(Path(args.ppo_manifest).read_text(encoding="utf-8"))
             regulator_params_extra["ppo_enabled"] = True
             regulator_params_extra["ppo_lambda_pi"] = float(args.lambda_pi)
+            if args.ppo_smooth_gate:
+                regulator_params_extra.update(ppo_smooth_gate=True, **ppo_smooth_gate_params(args))
             regulator_params_extra["ppo_expected_policy_sha256"] = str(ppo_man["onnx_sha256"])
             ppo_script = Path(__file__).resolve().parents[3] / "learning" / "ppo_proposal_node.py"
             if not ppo_script.is_file():
@@ -964,6 +980,8 @@ class Runner:
                     "--rate-hz", "20.0",
                     "--log-file", str(ppo_jsonl),
                 ] + (["--lookahead", args.ppo_lookahead] if args.ppo_lookahead else [])
+                + (["--predict-1tick", "--contract", str(self.out / "contract.json")]
+                   if args.ppo_predict_1tick else [])
                 + gate_cli_args(self.ppo_gate),
                 env=ppo_env,
                 stdin=subprocess.DEVNULL,
@@ -1606,6 +1624,10 @@ def main() -> int:
         options["align_tick_phase"] = True
     if args.dob_enabled or args.gp_symmetrize_z2 or args.gp_smooth_ood:
         options["fusion_options"] = regulator_fusion_options(args)
+    if args.ppo_proposal and args.ppo_predict_1tick:
+        options["ppo_predict_1tick"] = True
+    if args.ppo_proposal and args.ppo_smooth_gate:
+        options["ppo_smooth_gate"] = ppo_smooth_gate_params(args)
     run_id = args.run_id or hashlib.sha256(json.dumps(
         [args.scenario, plan_sha, contract_sha, manifest_sha, options],
         sort_keys=True).encode()).hexdigest()[:24]
@@ -1811,6 +1833,12 @@ def main() -> int:
             "lookahead": ([float(x) for x in args.ppo_lookahead.split(",")]
                           if args.ppo_lookahead else []),
         }
+        if args.ppo_predict_1tick:
+            document["ppo_proposal"]["predict_1tick"] = True
+        if args.ppo_smooth_gate:
+            document["ppo_proposal"]["smooth_gate"] = {
+                "enabled": True, **{name: getattr(args, f"ppo_gate_{name}") for name in PPO_SMOOTH_GATE_DEFAULTS},
+            }
         if runner.ppo_gate:
             document["ppo_proposal"]["gate"] = runner.ppo_gate
     (out / "run.json").write_text(

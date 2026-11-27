@@ -95,6 +95,7 @@ struct StageResidualEvalResult
   std::string digest;
   bool ood_detected = false;
   std::uint32_t ood_stage_count = 0;
+  double stage0_std_rms = 0.0;  // Latent GP posterior, before OOD or DOB.
 };
 
 /// Research-only exact physics residual specification for R1 Oracle upper-bound

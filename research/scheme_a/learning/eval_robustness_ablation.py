@@ -22,7 +22,8 @@ from diagnose_gp_regression import paired_wilcoxon_and_bootstrap
 from eval_fusion_arms import SPLIT_MANIFEST, WORKTREE
 from eval_r2_calib import R2_GP_DIR
 from fusion_controller import (
-    FusionController, WorldFrameDOB, WorldFrameDOBConfig, load_pooled_gp, reference_window_options,
+    FusionController, SmoothGateConfig, WorldFrameDOB, WorldFrameDOBConfig, load_pooled_gp,
+    reference_window_options,
 )
 from fusion_solver import DEFAULT_LIB_PATH, FusionSolver, FusionSolverError
 from los_pid_controller import LosPidController
@@ -84,6 +85,9 @@ class Arm:
     dob_filter_velocity: bool = True
     gp_rti_max_passes: int = 1
     los_pid_params: tuple[tuple[str, float], ...] = ()
+    ppo_predict_1tick: bool = False
+    ppo_smooth_gate: bool = False
+    ppo_smooth_gate_config: SmoothGateConfig | None = None
 
     @property
     def manifest(self) -> Path | None:
@@ -386,11 +390,18 @@ def run_robustness_episode(
     engine = None
     if arm.onnx is not None:
         gate = {**GATE_DEFAULTS, "gate_mode": arm.gate_mode}
+        if arm.ppo_predict_1tick:
+            gate.update(predict_1tick=True, dt_s=contract["dt"], hydro_params=asdict(nominal_hydro))
         engine = ProposalEngine(
             onnx_path=arm.onnx, manifest_path=arm.manifest, lookahead=arm.lookahead, **gate,
         )
         engine.on_reference(path_xypsi, profile_rows)
 
+    smooth_gate_kwargs = {}
+    if arm.ppo_smooth_gate:
+        smooth_gate_kwargs["smooth_gate"] = replace(
+            arm.ppo_smooth_gate_config or SmoothGateConfig(), enabled=True,
+        )
     x_true = np.zeros(6)
     u_held = np.zeros(2)
     states_end, u_exec, solver_ms = [], [], []
@@ -430,13 +441,21 @@ def run_robustness_episode(
         prev_x = prev_u = prev_cmd_tick = None
         for tick in range(ticks):
             sim_ns = tick * TICK_NS
-            x_obs = noise.corrupt(x_true, tick)
+            x_obs = (x_true.copy() if arm.ppo_predict_1tick and noise_level == "N0"
+                     else noise.corrupt(x_true, tick))
             q_pi, lambda_pi = (0.0, 0.0), 0.0
             if engine is not None:
                 engine.on_clock(sim_ns)
                 engine.on_odom(sim_ns, x_obs)
-                if tick:
-                    # u_held starts at sim_ns. The receipt closes the preceding hold.
+                if arm.ppo_predict_1tick:
+                    # The phase-aligned policy previews the hold starting at this sample.
+                    engine.on_plant_receipt(
+                        schema_version="p1-plant-receipt-v3", disposition="ok", execution_index=tick + 1,
+                        state_sample_sim_ns=sim_ns, planned_window_end_sim_ns=sim_ns + TICK_NS,
+                        thrust_n=u_held, clock_epoch=0,
+                    )
+                elif tick:
+                    # Legacy proposals observe the preceding executed hold at the boundary.
                     engine.on_plant_receipt(
                         schema_version="p1-plant-receipt-v3", disposition="ok", execution_index=tick,
                         state_sample_sim_ns=sim_ns - TICK_NS, planned_window_end_sim_ns=sim_ns,
@@ -454,16 +473,13 @@ def run_robustness_episode(
                 target_state = controller.predict_delayed_state(x_obs, u_held, DT)
                 if dob is not None:
                     prev_obs, prev_executed = x_obs, u_held
-                    x_gp = controller.observer_state(x_obs)
-                    # The ESO uses its filtered velocity even when the MPC opts out.
-                    if dob.has_velocity_estimate() and not dob.config.filter_velocity_for_mpc:
-                        x_gp[3:6] = dob.filtered_velocity()
-                    prev_gp_res = controller.gp_step_residual(x_gp, u_held)
+                    prev_gp_res = controller.observer_gp_residual(x_obs, u_held)
                 tick_shift = 0 if prev_cmd_tick is None else tick - prev_cmd_tick
                 try:
                     u_raw, diag = controller.step(
                         target_state, path_xypsi, profile_rows, anchors=u_held, q_pi=q_pi,
                         lambda_pi=lambda_pi, prev_x=prev_x, prev_u=prev_u, tick_shift=tick_shift,
+                        **smooth_gate_kwargs,
                     )
                 except FusionSolverError as exc:
                     solver_failures += 1

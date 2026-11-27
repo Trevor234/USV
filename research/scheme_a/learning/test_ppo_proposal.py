@@ -344,3 +344,83 @@ def test_ppo_proposal_node_live_ros2_pubsub(tmp_path: Path) -> None:
         rc = proc.wait(timeout=5)
         assert rc in (0, -15)
     assert log_path.is_file() and log_path.stat().st_size > 0
+
+
+def test_nominal_rk4_matches_training_dynamics() -> None:
+    from dataclasses import asdict, replace
+
+    from ppo_proposal_node import NOMINAL_HYDRO, forward_nominal_rk4
+    from usv_rl.dynamics import HydroParams, USVDynamicModel
+
+    contract_path = (Path(__file__).resolve().parents[1] / "src/usv_research_safety_cpp"
+                     / "model/contract_controlled_sim_energy_v2.json")
+    contract = json.loads(contract_path.read_text())
+    assert NOMINAL_HYDRO == contract["hydro"]
+    hydro = HydroParams(**contract["hydro"])
+    rng = np.random.default_rng(937)
+    max_diff = 0.0
+    for dt, params in ((contract["dt"], hydro), (0.15, replace(hydro, mass=15.0, Yr_dot=-0.3))):
+        training = USVDynamicModel(dt=dt, params=params)
+        for _ in range(128):
+            state = rng.uniform([-10, -10, -7, -1.5, -0.5, -1.0], [10, 10, 7, 1.5, 0.5, 1.0])
+            control = rng.uniform(-25.0, 25.0, 2)
+            pred = forward_nominal_rk4(state, control, dt, None if params is hydro else asdict(params))
+            max_diff = max(max_diff, float(np.max(np.abs(pred - training.forward(state, control)))))
+    print(f"Nominal RK4 max absolute difference: {max_diff:.17g}")
+    assert max_diff <= 1e-14
+
+
+def test_smooth_policy_advances_from_nominal_preview_in_low_demand() -> None:
+    from ppo_proposal_node import forward_nominal_rk4
+
+    eng = ProposalEngine(predict_1tick=True, gate_mode="smooth_c1")
+    t = np.arange(100) * 0.2
+    path = np.column_stack([0.6 * t, np.zeros((len(t), 2))])
+    prof = np.column_stack([np.full_like(t, 0.6), np.zeros((len(t), 2)), t])
+    eng.on_reference(path, prof)
+    eng._session = Mock(wraps=eng._session)
+    eng._gate_low_demand = Mock(side_effect=AssertionError("smooth_c1 must infer without a hard gate"))
+    thrust = np.array([5.0, 5.0])
+    for tick in range(5):
+        now = tick * 200_000_000
+        state = np.array([0.05 + 0.12 * tick, 0.0, 0.0, 0.6, 0.0, 0.0])
+        eng.on_clock(now)
+        eng.on_odom(now, state)
+        eng.on_plant_receipt(
+            schema_version="p1-plant-receipt-v3", disposition="ok", execution_index=tick + 1,
+            state_sample_sim_ns=now, planned_window_end_sim_ns=now + 200_000_000,
+            thrust_n=thrust, clock_epoch=0,
+        )
+        proposal = eng.evaluate()
+        assert proposal.valid and proposal.reason == "ok"
+        assert np.any(np.asarray(proposal.q_pi) != 0.0)
+        assert eng._prog_idx == tick + 1
+        inference_obs = eng._session.run.call_args.args[1]["obs"][0]
+        expected = compose_observation_scheme_a(
+            forward_nominal_rk4(state, thrust), *path.T, prof[:, 2], prof[:, 0], prof[:, 2],
+            path[:, 0], tick + 1, thrust,
+        )
+        np.testing.assert_array_equal(inference_obs, expected)
+    assert eng._session.run.call_count == 5
+
+
+def test_proposal_log_flushes_first_twentieth_and_close(tmp_path: Path) -> None:
+    from ppo_proposal_node import BufferedProposalLog
+
+    eng = ProposalEngine()
+    path = tmp_path / "proposals.jsonl"
+    log = BufferedProposalLog(path)
+    try:
+        log.write(eng.evaluate())
+        assert len(path.read_text().splitlines()) == 1
+        for _ in range(18):
+            log.write(eng.evaluate())
+            assert len(path.read_text().splitlines()) == 1
+        log.write(eng.evaluate())
+        assert len(path.read_text().splitlines()) == 20
+        log.write(eng.evaluate())
+        assert len(path.read_text().splitlines()) == 20
+    finally:
+        log.close()
+    assert [json.loads(line)["sequence"] for line in path.read_text().splitlines()] == list(range(1, 22))
+    log.close()

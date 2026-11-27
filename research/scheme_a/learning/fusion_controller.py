@@ -37,6 +37,73 @@ def _clip(v: float, lo: float, hi: float) -> float:
 
 
 @dataclass(frozen=True)
+class SmoothGateConfig:
+    enabled: bool = False
+    kappa_lo: float = 0.02
+    kappa_hi: float = 0.08
+    cte_lo: float = 0.015
+    cte_hi: float = 0.06
+    psi_lo: float = 0.02
+    psi_hi: float = 0.10
+    gp_std_lo: float = 0.04
+    gp_std_hi: float = 0.12
+    gp_min_scale: float = 0.0
+    near_stages: int = 5
+
+    def __post_init__(self) -> None:
+        if not self.enabled:
+            return
+        bounds = ((self.kappa_lo, self.kappa_hi), (self.cte_lo, self.cte_hi),
+                  (self.psi_lo, self.psi_hi), (self.gp_std_lo, self.gp_std_hi))
+        if (not all(_valid_smoothstep_bounds(lo, hi) for lo, hi in bounds)
+                or not 0.0 <= self.gp_min_scale <= 1.0
+                or type(self.near_stages) is not int or self.near_stages < 0):
+            raise ValueError("invalid PPO smooth gate configuration")
+
+
+def _valid_smoothstep_bounds(lo: float, hi: float) -> bool:
+    return math.isfinite(lo) and math.isfinite(hi) and 0.0 <= lo < hi
+
+
+def smoothstep_c1(x: float, lo: float, hi: float) -> float:
+    if not math.isfinite(x) or not _valid_smoothstep_bounds(lo, hi):
+        raise ValueError("invalid smoothstep input or bounds")
+    if x <= lo:
+        return 0.0
+    if x >= hi:
+        return 1.0
+    t = (x - lo) / (hi - lo)
+    return t * t * (3.0 - 2.0 * t)
+
+
+def compute_smooth_gate_weight(
+    x0: np.ndarray, ref: np.ndarray, stage0_std_rms: float, cfg: SmoothGateConfig,
+) -> float:
+    if not cfg.enabled:
+        return 1.0
+    if np.shape(x0) != (6,) or ref.ndim != 2 or ref.shape[0] != 6 or ref.shape[1] == 0:
+        raise ValueError("invalid PPO smooth gate state or reference shape")
+    kappa_near = 0.0
+    for k in range(min(cfg.near_stages, ref.shape[1] - 1) + 1):
+        speed, yaw_rate = float(ref[3, k]), float(ref[5, k])
+        if not math.isfinite(speed) or not math.isfinite(yaw_rate):
+            raise ValueError("nonfinite PPO smooth gate reference")
+        kappa_near = max(kappa_near, abs(yaw_rate) / max(abs(speed), 0.1))
+    dx, dy = float(x0[0] - ref[0, 0]), float(x0[1] - ref[1, 0])
+    psi_ref = float(ref[2, 0])
+    e_ct = abs(-math.sin(psi_ref) * dx + math.cos(psi_ref) * dy)
+    e_psi = abs(wrap_angle(float(x0[2]) - psi_ref))
+    g_kappa = smoothstep_c1(kappa_near, cfg.kappa_lo, cfg.kappa_hi)
+    g_cte = smoothstep_c1(e_ct, cfg.cte_lo, cfg.cte_hi)
+    g_psi = smoothstep_c1(e_psi, cfg.psi_lo, cfg.psi_hi)
+    g_geom = 1.0 - (1.0 - g_kappa) * (1.0 - g_cte) * (1.0 - g_psi)
+    g_conf = 1.0 - (1.0 - cfg.gp_min_scale) * smoothstep_c1(
+        stage0_std_rms, cfg.gp_std_lo, cfg.gp_std_hi,
+    )
+    return g_geom * g_conf
+
+
+@dataclass(frozen=True)
 class WorldFrameDOBConfig:
     enabled: bool = False
     pole_force: float = 0.85
@@ -393,13 +460,18 @@ def build_gp_rollout_guess(
     smooth_ood: bool = False,
     smooth_ood_inner_ratio: float = 0.75,
     dob: WorldFrameDOB | None = None,
-) -> tuple[np.ndarray, np.ndarray] | tuple[np.ndarray, np.ndarray, np.ndarray, int]:
+    return_stage0_std: bool = False,
+) -> (tuple[np.ndarray, np.ndarray] | tuple[np.ndarray, np.ndarray, np.ndarray, int]
+      | tuple[np.ndarray, np.ndarray, np.ndarray, int, float]):
     """Return the rollout, including the nominal preview used by Python callers without a GP."""
     from usv_rl.dynamics import USVDynamicModel
 
     out_x = np.zeros((6, N_HORIZON + 1), dtype=np.float64)
     out_u = np.zeros((2, N_HORIZON), dtype=np.float64)
     residuals = np.zeros((3, N_HORIZON + 1), dtype=np.float64) if return_eval else None
+    if return_stage0_std and not return_eval:
+        raise ValueError("stage-0 uncertainty requires rollout evaluation")
+    stage0_std_rms = 0.0
     ood_count = 0
     use_shifted_u = False
     if (
@@ -437,11 +509,14 @@ def build_gp_rollout_guess(
             u_cand[ch] = _clip(u_cand[ch], t_min, t_max)
         out_u[:, k] = u_cand
         x_next = np.asarray(dyn.forward(x, u_cand), dtype=np.float64)
-        mean, ood = _predict_gp_stage(
+        mean, ood, std_rms = _predict_gp_stage(
             gp, gp_predict, [x[3], x[4], x[5], u_cand[0], u_cand[1]], with_ood=return_eval,
             symmetrize_z2=symmetrize_z2, smooth_ood=smooth_ood,
             smooth_ood_inner_ratio=smooth_ood_inner_ratio,
+            compute_variance=return_stage0_std and k == 0,
         )
+        if k == 0:
+            stage0_std_rms = std_rms
         if dob is not None and dob.enabled:
             mean = _add_dob_residual(gp, mean, dob, float(x[2]), dt)
         if residuals is not None:
@@ -453,6 +528,8 @@ def build_gp_rollout_guess(
         x = x_next
         out_x[:, k + 1] = x
         u_prev = u_cand
+    if return_stage0_std:
+        return out_x, out_u, residuals, ood_count, stage0_std_rms
     if residuals is not None:
         return out_x, out_u, residuals, ood_count
     return out_x, out_u
@@ -461,24 +538,27 @@ def build_gp_rollout_guess(
 def _predict_gp_stage(
     gp, gp_predict, z: list[float], *, with_ood: bool = False,
     symmetrize_z2: bool = False, smooth_ood: bool = False, smooth_ood_inner_ratio: float = 0.75,
-) -> tuple[np.ndarray, int]:
+    compute_variance: bool = False,
+) -> tuple[np.ndarray, int, float]:
     if gp_predict is not None:
-        return np.asarray(gp_predict(z), dtype=np.float64).reshape(3), 0
+        return np.asarray(gp_predict(z), dtype=np.float64).reshape(3), 0, 0.0
     if gp is None:
-        return np.zeros(3), 0
+        return np.zeros(3), 0, 0.0
+    from gp_model import MultiChannelSparseGP
+
     features = np.asarray(z, dtype=np.float64).reshape(1, 5)
+    options = {"compute_variance": compute_variance} if isinstance(gp, MultiChannelSparseGP) else {}
     if symmetrize_z2 or smooth_ood:
-        pred = gp.predict(
-            features, symmetrize_z2=symmetrize_z2, smooth_ood=smooth_ood,
-            smooth_ood_inner_ratio=smooth_ood_inner_ratio,
-        )
-    else:
-        pred = gp.predict(features)
+        options.update(symmetrize_z2=symmetrize_z2, smooth_ood=smooth_ood,
+                       smooth_ood_inner_ratio=smooth_ood_inner_ratio)
+    pred = gp.predict(features, **options)
     mean = np.asarray(pred["mean"], dtype=np.float64).reshape(3)
-    if with_ood:
-        flags = np.asarray(pred["ood"]).reshape(-1)
-        return mean, int(flags[0]) if flags.size else 0
-    return mean, 0
+    std_rms = 0.0
+    if compute_variance and "latent_std" in pred:
+        a, b, c = map(float, np.asarray(pred["latent_std"]).reshape(3))
+        std_rms = math.sqrt((a * a + b * b + c * c) / 3.0)
+    flags = np.asarray(pred["ood"]).reshape(-1) if with_ood else ()
+    return mean, int(flags[0]) if len(flags) else 0, std_rms
 
 
 def _add_dob_residual(
@@ -504,7 +584,7 @@ def evaluate_gp_horizon_with_ood(
         return res, ood
     for k in range(N_HORIZON):
         z = [x[3, k], x[4, k], x[5, k], u[0, k], u[1, k]]
-        res[:, k], stage_ood = _predict_gp_stage(
+        res[:, k], stage_ood, _ = _predict_gp_stage(
             gp, gp_predict, z, with_ood=True, symmetrize_z2=symmetrize_z2, smooth_ood=smooth_ood,
             smooth_ood_inner_ratio=smooth_ood_inner_ratio,
         )
@@ -525,7 +605,7 @@ def evaluate_gp_horizon(
     if gp is None and gp_predict is None and (dob is None or not dob.enabled):
         return res
     for k in range(N_HORIZON):
-        res[:, k], _ = _predict_gp_stage(
+        res[:, k], _, _ = _predict_gp_stage(
             gp, gp_predict, [x[3, k], x[4, k], x[5, k], u[0, k], u[1, k]],
             symmetrize_z2=symmetrize_z2, smooth_ood=smooth_ood,
             smooth_ood_inner_ratio=smooth_ood_inner_ratio,
@@ -595,7 +675,7 @@ class FusionController:
 
     def gp_step_residual(self, x: np.ndarray, u: np.ndarray) -> np.ndarray:
         """GP-only correction for one nominal tick at the supplied state and held command."""
-        mean, _ = _predict_gp_stage(
+        mean, _, _ = _predict_gp_stage(
             self.gp, self.gp_predict, [x[3], x[4], x[5], u[0], u[1]],
             symmetrize_z2=self.symmetrize_z2, smooth_ood=self.smooth_ood,
             smooth_ood_inner_ratio=self.smooth_ood_inner_ratio,
@@ -608,6 +688,14 @@ class FusionController:
                 and self.dob.has_velocity_estimate()):
             x_in[3:6] = self.dob.filtered_velocity()
         return x_in
+
+    def observer_gp_residual(self, x_obs: np.ndarray, u_held: np.ndarray) -> np.ndarray:
+        """GP correction for the ESO's current velocity estimate and executed thrust."""
+        x_gp = self.observer_state(x_obs)
+        if (self.dob is not None and self.dob.has_velocity_estimate()
+                and not self.dob.config.filter_velocity_for_mpc):
+            x_gp[3:6] = self.dob.filtered_velocity()
+        return self.gp_step_residual(x_gp, u_held)
 
     def predict_delayed_state(
         self, x_obs: np.ndarray, u_held: np.ndarray, dt: float = DT,
@@ -639,6 +727,7 @@ class FusionController:
         prev_x: np.ndarray | None = None,
         prev_u: np.ndarray | None = None,
         tick_shift: int = 0,
+        smooth_gate: SmoothGateConfig | None = None,
     ) -> tuple[np.ndarray, dict[str, Any]]:
         if self.monotonic_window and not np.array_equal(path_xypsi, self._progress_path):
             self._progress_path = np.array(path_xypsi, dtype=np.float64, copy=True)
@@ -653,15 +742,18 @@ class FusionController:
         )
         ref, nearest = reference if self.monotonic_window else (reference, -1)
         anchor = np.asarray(anchors, dtype=np.float64).reshape(2)
-        x_guess, u_guess, resid, ood_count = build_gp_rollout_guess(
+        x_guess, u_guess, resid, ood_count, stage0_std_rms = build_gp_rollout_guess(
             np.asarray(state6, dtype=np.float64), ref, anchor, self.hydro, self.gp,
             prev_x=prev_x, prev_u=prev_u, tick_shift=int(tick_shift),
             dt=DT, t_min=self.t_min, t_max=self.t_max, dt_max=self.dt_max,
-            gp_predict=self.gp_predict, return_eval=True, dob=self.dob,
+            gp_predict=self.gp_predict, return_eval=True, dob=self.dob, return_stage0_std=True,
             symmetrize_z2=self.symmetrize_z2, smooth_ood=self.smooth_ood,
             smooth_ood_inner_ratio=self.smooth_ood_inner_ratio,
         )
-        u0, solve_ms = self.solver.solve(state6, ref, resid, q_pi, lambda_pi)
+        gate_weight = (1.0 if smooth_gate is None else
+                       compute_smooth_gate_weight(state6, ref, stage0_std_rms, smooth_gate))
+        effective_lambda_pi = lambda_pi * gate_weight
+        u0, solve_ms = self.solver.solve(state6, ref, resid, q_pi, effective_lambda_pi)
         pred_x, pred_u = self.solver.get_prediction()
         rti_passes = 1
         local_approx_diff = 0.0
@@ -674,7 +766,7 @@ class FusionController:
             local_approx_diff = float(np.max(np.abs(resid_2[:, :N_HORIZON] - resid[:, :N_HORIZON])))
             if local_approx_diff > self.gp_rti_relinearize_tol:
                 self.solver.relinearize_candidate()
-                u0, solve_ms_2 = self.solver.solve(state6, ref, resid_2, q_pi, lambda_pi)
+                u0, solve_ms_2 = self.solver.solve(state6, ref, resid_2, q_pi, effective_lambda_pi)
                 pred_x, pred_u = self.solver.get_prediction()
                 resid, ood_count = resid_2, ood_2
                 solve_ms += solve_ms_2
@@ -691,6 +783,9 @@ class FusionController:
             "residuals": resid,
             "solver_ms": solve_ms,
             "gp_ood_stage_count": ood_count,
+            "gp_stage0_std_rms": stage0_std_rms,
+            "smooth_gate_weight": gate_weight,
+            "lambda_pi_effective": effective_lambda_pi,
             "gp_rti_passes": rti_passes,
             "gp_local_approx_diff": local_approx_diff,
         }

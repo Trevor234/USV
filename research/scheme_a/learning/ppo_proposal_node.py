@@ -36,7 +36,7 @@ LOOKAHEAD_MAX_M = 20.0
 PROGRESS_WINDOW = 8
 PROGRESS_GATE_M = 1.0
 TICK_NS = 200_000_000
-GATE_MODES = ("none", "curv_err", "curv_err_cmcap")
+GATE_MODES = ("none", "curv_err", "curv_err_cmcap", "smooth_c1")
 GATE_DEFAULTS = {
     "gate_mode": "none",
     "gate_min_kappa": 0.05,
@@ -64,6 +64,125 @@ def gate_cli_args(gate: dict[str, Any], prefix: str = "") -> list[str]:
 
 def wrap_angle(angle: float) -> float:
     return math.atan2(math.sin(angle), math.cos(angle))
+
+
+# Nominal hydrodynamics from the Energy v2 contract. Keep this ROS entry point
+# independent of the training environment and its Python packages.
+NOMINAL_HYDRO = {
+    "Iz": 2.13,
+    "Nr": -3.105,
+    "Nr_dot": -3.41,
+    "Nrr": -0.71,
+    "Nv": 0.0,
+    "Nv_dot": -0.1817725,
+    "Nvv": 0.0,
+    "Xu": -2.272063,
+    "Xu_dot": -2.0,
+    "Xuu": -11.571784,
+    "Yr": 0.0,
+    "Yr_dot": -0.1817725,
+    "Yrr": 0.0,
+    "Yv": -2.629019,
+    "Yv_dot": -8.0,
+    "Yvv": -0.05,
+    "d_thruster": 0.25,
+    "mass": 14.2,
+    "xg": 0.12,
+}
+
+
+def forward_nominal_rk4(
+    state: np.ndarray, control: np.ndarray, dt: float = 0.2,
+    hydro: dict[str, float] | None = None,
+) -> np.ndarray:
+    """Mirror the four-substep USVDynamicModel integration."""
+    p = NOMINAL_HYDRO if hydro is None else hydro
+
+    def ode(x: np.ndarray) -> np.ndarray:
+        psi_s = x[2]
+        u_s, v_s, r_s = x[3], x[4], x[5]
+        TL, TR = control[0], control[1]
+
+        m11 = p["mass"] - p["Xu_dot"]
+        m22 = p["mass"] - p["Yv_dot"]
+        m23 = p["mass"] * p["xg"] - p["Yr_dot"]
+        m32 = p["mass"] * p["xg"] - p["Nv_dot"]
+        m33 = p["Iz"] - p["Nr_dot"]
+
+        c13 = -m22 * v_s - m23 * r_s
+        c23 = m11 * u_s
+
+        d00 = -p["Xu"] - p["Xuu"] * abs(u_s)
+        d11 = -p["Yv"] - p["Yvv"] * abs(v_s)
+        d12 = -p["Yr"] - p["Yrr"] * abs(r_s)
+        d21 = -p["Nv"] - p["Nvv"] * abs(v_s)
+        d22 = -p["Nr"] - p["Nrr"] * abs(r_s)
+
+        tau_x = TL + TR
+        tau_n = p["d_thruster"] * (TR - TL)
+
+        cos_psi = math.cos(psi_s)
+        sin_psi = math.sin(psi_s)
+
+        rhs_x = tau_x - c13 * r_s - d00 * u_s
+        rhs_y = -c23 * r_s - (d11 * v_s + d12 * r_s)
+        rhs_n = tau_n + c13 * u_s + c23 * v_s - (d21 * v_s + d22 * r_s)
+
+        det2 = m22 * m33 - m23 * m32
+        nu_dot_u = rhs_x / m11
+        nu_dot_v = (m33 * rhs_y - m23 * rhs_n) / det2
+        nu_dot_r = (-m32 * rhs_y + m22 * rhs_n) / det2
+
+        return np.array(
+            [
+                cos_psi * u_s - sin_psi * v_s,
+                sin_psi * u_s + cos_psi * v_s,
+                r_s,
+                nu_dot_u,
+                nu_dot_v,
+                nu_dot_r,
+            ],
+            dtype=np.float64,
+        )
+
+    x = np.asarray(state, dtype=np.float64).copy()
+    h = dt / 4
+    for _ in range(4):
+        k1 = ode(x)
+        k2 = ode(x + 0.5 * h * k1)
+        k3 = ode(x + 0.5 * h * k2)
+        k4 = ode(x + h * k3)
+        x = x + (h / 6.0) * (k1 + 2.0 * k2 + 2.0 * k3 + k4)
+    x[2] = wrap_angle(x[2])
+    return x
+
+
+class BufferedProposalLog:
+    def __init__(self, path: Path, flush_interval: int = 20) -> None:
+        if flush_interval < 1:
+            raise ValueError("flush_interval must be positive")
+        self._handle = path.open("a", encoding="utf-8")
+        self._flush_interval = flush_interval
+        self._line_count = 0
+        self._pending: list[str] = []
+
+    def write(self, proposal: ProposalOutput) -> None:
+        self._pending.append(json.dumps(proposal.__dict__, sort_keys=True) + "\n")
+        self._line_count += 1
+        if self._line_count == 1 or self._line_count % self._flush_interval == 0:
+            self._flush()
+
+    def _flush(self) -> None:
+        self._handle.writelines(self._pending)
+        self._handle.flush()
+        self._pending.clear()
+
+    def close(self) -> None:
+        if not self._handle.closed:
+            try:
+                self._flush()
+            finally:
+                self._handle.close()
 
 
 def parse_lookahead(text: str) -> tuple[float, ...]:
@@ -108,6 +227,12 @@ def advance_progress(
     if gate_m > 0.0 and float(d2[k]) > gate_m * gate_m:
         return prev_idx
     return int(idxs[k])
+
+
+def reference_arcs_and_curvature(xs, ys, vs, rs) -> tuple[np.ndarray, np.ndarray]:
+    ds = np.hypot(np.diff(xs), np.diff(ys))
+    arcs = np.concatenate([[0.0], np.cumsum(ds)])
+    return arcs, np.divide(rs, np.maximum(np.abs(vs), 0.1))
 
 
 def compose_observation_scheme_a(
@@ -199,6 +324,9 @@ class ProposalEngine:
         gate_u_lag_allow: float = GATE_DEFAULTS["gate_u_lag_allow"],
         gate_ff_xu: float = -2.272063,
         gate_ff_xuu: float = -11.571784,
+        predict_1tick: bool = False,
+        dt_s: float = 0.2,
+        hydro_params: dict[str, float] | None = None,
     ) -> None:
         import onnxruntime as ort
 
@@ -211,6 +339,13 @@ class ProposalEngine:
         if gate_mode not in GATE_MODES:
             raise ValueError(f"unsupported gate_mode: {gate_mode!r}")
         self.gate_mode = gate_mode
+        self.predict_1tick = predict_1tick
+        self.dt_s = float(dt_s)
+        self.hydro_params = {**NOMINAL_HYDRO, **(hydro_params or {})}
+        if self.predict_1tick and (not math.isfinite(self.dt_s) or self.dt_s < 1e-9
+                                   or not all(math.isfinite(self.hydro_params[key])
+                                              for key in NOMINAL_HYDRO)):
+            raise ValueError("invalid nominal tick or hydro parameters")
         self.gate_min_kappa = float(gate_min_kappa)
         self.gate_min_cte = float(gate_min_cte)
         self.gate_min_psi = float(gate_min_psi)
@@ -308,9 +443,7 @@ class ProposalEngine:
         if same_profile:
             return
 
-        ds = np.hypot(np.diff(xs), np.diff(ys))
-        ss = np.concatenate([[0.0], np.cumsum(ds)])
-        kappas = np.divide(rs, np.maximum(np.abs(vs), 0.1))
+        ss, kappas = reference_arcs_and_curvature(xs, ys, vs, rs)
         self._ref_xs, self._ref_ys, self._ref_psis = xs, ys, psis
         self._ref_kappas, self._ref_vs, self._ref_rs = kappas, vs, rs
         self._ref_ss, self._ref_ts = ss, ts
@@ -419,13 +552,16 @@ class ProposalEngine:
         if self._ref_xs is None or self._ref_ss is None:
             return invalid("reference_missing")
 
+        prev_q = self.confirmed_prev_thrust(self._odom_sim_ns)
+        state_eval = self._odom_state
+        if self.predict_1tick:
+            state_eval = forward_nominal_rk4(state_eval, prev_q, self.dt_s, self.hydro_params)
         self._prog_idx = advance_progress(
-            self._ref_xs, self._ref_ys, float(self._odom_state[0]), float(self._odom_state[1]),
+            self._ref_xs, self._ref_ys, float(state_eval[0]), float(state_eval[1]),
             self._prog_idx, window=PROGRESS_WINDOW, gate_m=PROGRESS_GATE_M,
         )
-        prev_q = self.confirmed_prev_thrust(self._odom_sim_ns)
         obs = compose_observation_scheme_a(
-            self._odom_state,
+            state_eval,
             self._ref_xs,
             self._ref_ys,
             self._ref_psis,
@@ -439,7 +575,7 @@ class ProposalEngine:
         )
         if not np.all(np.isfinite(obs)):
             return invalid("nonfinite_obs")
-        if self.gate_mode != "none" and self._gate_low_demand():
+        if self.gate_mode in ("curv_err", "curv_err_cmcap") and self._gate_low_demand():
             return invalid("gate_low_demand")
 
         t0 = time.perf_counter()
@@ -463,7 +599,8 @@ class ProposalEngine:
                     q0, q1 = cap - dm, cap + dm
         q0 = float(np.clip(q0, lo, hi))
         q1 = float(np.clip(q1, lo, hi))
-        target_tick = int((now_sim // TICK_NS) + 1)
+        tick_ns = round(self.dt_s * 1e9) if self.predict_1tick else TICK_NS
+        target_tick = now_sim // tick_ns + 1
         return ProposalOutput(
             schema_version=PROPOSAL_SCHEMA,
             run_id=self.run_id,
@@ -492,6 +629,9 @@ def run_ros_node(argv: list[str] | None = None) -> int:
     parser.add_argument("--rate-hz", type=float, default=20.0)
     parser.add_argument("--topic-out", default="/p1/control_proposal")
     parser.add_argument("--log-file", default="")
+    parser.add_argument("--flush-interval", type=int, default=20)
+    parser.add_argument("--predict-1tick", action="store_true")
+    parser.add_argument("--contract", type=Path)
     parser.add_argument("--lookahead", default="",
                         help="8 个逗号分隔的前瞻弧长偏移（m）；空 = DEFAULT_LOOKAHEAD")
     parser.add_argument("--allow-lookahead-mismatch", action="store_true",
@@ -500,6 +640,7 @@ def run_ros_node(argv: list[str] | None = None) -> int:
     parser.add_argument("--gate-ff-xu", type=float, default=-2.272063)
     parser.add_argument("--gate-ff-xuu", type=float, default=-11.571784)
     args, ros_args = parser.parse_known_args(argv)
+    contract = json.loads(args.contract.read_text(encoding="utf-8")) if args.contract else {}
 
     try:
         requested_lookahead = parse_lookahead(args.lookahead) if args.lookahead else DEFAULT_LOOKAHEAD
@@ -539,6 +680,9 @@ def run_ros_node(argv: list[str] | None = None) -> int:
                 lookahead=requested_lookahead,
                 gate_ff_xu=args.gate_ff_xu,
                 gate_ff_xuu=args.gate_ff_xuu,
+                predict_1tick=args.predict_1tick,
+                dt_s=contract.get("dt", 0.2),
+                hydro_params=contract.get("hydro"),
                 **{name: getattr(args, name) for name in GATE_DEFAULTS},
             )
             self._path_xypsi: np.ndarray | None = None
@@ -561,7 +705,7 @@ def run_ros_node(argv: list[str] | None = None) -> int:
             self.sub_rec = self.create_subscription(PlantReceipt, "/p1/plant_receipt", self._on_receipt, latched_qos)
             self.sub_hc = self.create_subscription(PlantHoldClose, "/p1/plant_hold_close", self._on_hold_close, latched_qos)
             self.timer = self.create_timer(1.0 / max(1.0, args.rate_hz), self._on_timer)
-            self._log_handle = open(args.log_file, "a", encoding="utf-8") if args.log_file else None
+            self._log = BufferedProposalLog(Path(args.log_file), args.flush_interval) if args.log_file else None
 
         def _on_clock(self, msg: Clock) -> None:
             self.engine.on_clock(int(msg.clock.sec) * 1_000_000_000 + int(msg.clock.nanosec))
@@ -633,14 +777,12 @@ def run_ros_node(argv: list[str] | None = None) -> int:
             msg.valid = prop.valid
             msg.reason = prop.reason
             self.pub.publish(msg)
-            if self._log_handle is not None:
-                self._log_handle.write(json.dumps(prop.__dict__, sort_keys=True) + "\n")
-                self._log_handle.flush()
+            if self._log is not None:
+                self._log.write(prop)
 
         def close(self) -> None:
-            if self._log_handle is not None:
-                self._log_handle.close()
-                self._log_handle = None
+            if self._log is not None:
+                self._log.close()
 
     rclpy.init(args=ros_args)
     node = PpoProposalRosNode()

@@ -531,8 +531,9 @@ GpPrediction GpResidualModel::predict(
     {
       for (std::size_t c = 0; c < kOutputDim; ++c)
       {
-        out.std[c] = 0.5 * (out.std[c] + reflected.std[c]);
-        out.latent_std[c] = 0.5 * (out.latent_std[c] + reflected.latent_std[c]);
+        const auto rms = [](double a, double b) {return std::sqrt(0.5 * (a * a + b * b));};
+        out.std[c] = rms(out.std[c], reflected.std[c]);
+        out.latent_std[c] = rms(out.latent_std[c], reflected.latent_std[c]);
       }
     }
     out.nearest_std_dist = std::min(out.nearest_std_dist, reflected.nearest_std_dist);
