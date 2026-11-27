@@ -352,6 +352,7 @@ def run_robustness_episode(
             cruise=contract["cruise_speed"], reference_offset=contract["reference_start_offset"],
             projection_mode=contract["reference_projection_mode"], lead_s=contract["reference_lead_s"],
         )
+        prev_x = prev_u = prev_cmd_tick = None
         for tick in range(ticks):
             sim_ns = tick * TICK_NS
             x_obs = noise.corrupt(x_true, tick)
@@ -372,23 +373,26 @@ def run_robustness_episode(
                     active_ppo_ticks += 1
 
             target_state = nominal_dyn.forward(x_obs, u_held)
+            tick_shift = 0 if prev_cmd_tick is None else tick - prev_cmd_tick
             try:
-                # Rebuild the GP's PD rollout from the current reference each tick.
-                # Shifting the pre-solve guess repeats its tail. Commit keeps the native warmstart.
                 u_raw, diag = controller.step(
                     target_state, path_xypsi, profile_rows, anchors=u_held, q_pi=q_pi,
-                    lambda_pi=lambda_pi, prev_x=None, prev_u=None, tick_shift=0,
+                    lambda_pi=lambda_pi, prev_x=prev_x, prev_u=prev_u, tick_shift=tick_shift,
                 )
             except FusionSolverError as exc:
                 solver_failures += 1
                 if first_solver_error is None:
                     first_solver_error = str(exc)
+                prev_x = prev_u = prev_cmd_tick = None
                 _update_native_solver(controller.reset_warmstart)
                 u_next, _ = apply_thrust_limits(u_held, np.zeros(2), THRUST_LIMIT, THRUST_RATE, DT)
                 _update_native_solver(solver.set_anchor, u_next)
             else:
                 u_next, _ = apply_thrust_limits(u_held, u_raw, THRUST_LIMIT, THRUST_RATE, DT)
                 _update_native_solver(controller.commit, u_next)
+                prev_x = diag.get("pred_x", diag.get("rollout_x"))
+                prev_u = diag.get("pred_u", diag.get("rollout_u"))
+                prev_cmd_tick = tick
                 solver_ms.append(diag["solver_ms"])
 
             x_true = forward_with_wrench(plant_dyn, x_true, u_held, wrench, t0_s=tick * DT)

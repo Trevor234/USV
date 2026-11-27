@@ -119,6 +119,7 @@ StageResidualEvalResult evaluate_gp_horizon(
 /// Build a physically consistent 6x21 / 2x20 trajectory guess for GP evaluation,
 /// either by shifting a nearby previous accepted MPC trajectory or rolling out
 /// nominal Fossen RK4 + GP under a slew-clamped feedback guess.
+/// If out_eval is provided, also collect the horizon residuals, digest and OOD flags.
 void build_gp_rollout_guess(
     const usv_mpc::Vector6d & x0,
     const Eigen::MatrixXd & ref,
@@ -135,6 +136,7 @@ void build_gp_rollout_guess(
     int tick_shift,
     Eigen::MatrixXd & out_x,
     Eigen::MatrixXd & out_u,
-    const OracleHydroSpec * oracle = nullptr);
+    const OracleHydroSpec * oracle = nullptr,
+    StageResidualEvalResult * out_eval = nullptr);
 
 }  // namespace p1_gp_snap

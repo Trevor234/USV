@@ -34,10 +34,14 @@
 #include <gtest/gtest.h>
 
 #include <cmath>
+#include <cstring>
+#include <limits>
+#include <memory>
 #include <stdexcept>
 #include <vector>
 
 #include "usv_acados/acados_backend.hpp"
+#include "usv_acados/fusion_capi.h"
 
 namespace
 {
@@ -115,6 +119,75 @@ Eigen::MatrixXd StraightReference(int rows, int N, double dt, double speed)
 }
 
 }  // namespace
+
+TEST(FusionCapi, PredictionMatchesEveryCandidateStageAndInvalidatesOnResetOrFailure)
+{
+  const auto problem = DynamicProblem();
+  void * raw_handle = nullptr;
+  ASSERT_EQ(p1_fusion_create(problem.p_global.data(), -25.0, 25.0, 16.0, &raw_handle), 0);
+  const std::unique_ptr<void, decltype(& p1_fusion_destroy)> handle(raw_handle, p1_fusion_destroy);
+  const auto * prediction_handle = static_cast<const FusionHandle *>(handle.get());
+  Eigen::Matrix<double, 6, 21, Eigen::RowMajor> x;
+  Eigen::Matrix<double, 2, 20, Eigen::RowMajor> u;
+  char error[128]{};
+  const auto get_prediction = [&]() {
+      return p1_fusion_get_prediction(prediction_handle, x.data(), u.data(), error, sizeof(error));
+    };
+  EXPECT_NE(p1_fusion_get_prediction(nullptr, x.data(), u.data(), error, sizeof(error)), 0);
+  EXPECT_NE(std::strstr(error, "handle is NULL"), nullptr);
+  EXPECT_NE(
+    p1_fusion_get_prediction(prediction_handle, nullptr, u.data(), error, sizeof(error)), 0);
+  EXPECT_NE(std::strstr(error, "output pointer is NULL"), nullptr);
+  EXPECT_NE(
+    p1_fusion_get_prediction(prediction_handle, x.data(), nullptr, error, sizeof(error)), 0);
+  EXPECT_NE(std::strstr(error, "output pointer is NULL"), nullptr);
+  EXPECT_NE(get_prediction(), 0);
+  EXPECT_NE(std::strstr(error, "no valid prediction"), nullptr);
+
+  Eigen::VectorXd state(6);
+  state << 0.1, -0.2, 0.05, 0.3, -0.02, 0.01;
+  const Eigen::Matrix<double, 6, 21, Eigen::RowMajor> ref = StraightReference(6, 20, 0.2, 0.6);
+  Eigen::Matrix<double, 3, 21, Eigen::RowMajor> residuals;
+  residuals.setZero();
+  residuals.row(0).head<20>().setConstant(0.001);
+  const Eigen::Vector2d q(3.0, 6.0);
+  const Eigen::Vector2d anchor(0.5, 1.0);
+  Eigen::Vector2d u0;
+  p1_fusion_set_anchor(handle.get(), anchor.data());
+  ASSERT_EQ(
+    p1_fusion_solve(handle.get(), state.data(), ref.data(), residuals.data(), q.data(), 0.005,
+      u0.data(), nullptr), 0) << p1_fusion_last_error();
+  ASSERT_EQ(get_prediction(), 0) << error;
+  EXPECT_TRUE(x.allFinite());
+  EXPECT_TRUE(u.allFinite());
+  EXPECT_TRUE(x.col(0).isApprox(state, 1e-12));
+  EXPECT_EQ(u.col(0), u0);
+
+  usv_acados::AcadosBackend backend(usv_acados::Model::Dynamic, problem);
+  backend.set_anchor(anchor);
+  const auto & candidate = backend.solve(state, Eigen::MatrixXd(ref), Eigen::MatrixXd(residuals),
+    q, 0.005);
+  ASSERT_TRUE(candidate.finite);
+  EXPECT_LE((x - candidate.X_aug.topRows<6>()).cwiseAbs().maxCoeff(), 1e-12);
+  EXPECT_LE((u - candidate.U).cwiseAbs().maxCoeff(), 1e-12);
+
+  p1_fusion_accept(handle.get(), u0.data());
+  ASSERT_EQ(get_prediction(), 0) << error;
+  EXPECT_EQ(u.col(0), u0);
+  p1_fusion_reset_warmstart(handle.get());
+  EXPECT_NE(get_prediction(), 0);
+  EXPECT_NE(std::strstr(error, "no valid prediction"), nullptr);
+
+  ASSERT_EQ(
+    p1_fusion_solve(handle.get(), state.data(), ref.data(), residuals.data(), q.data(), 0.005,
+      u0.data(), nullptr), 0) << p1_fusion_last_error();
+  state(0) = std::numeric_limits<double>::quiet_NaN();
+  EXPECT_NE(
+    p1_fusion_solve(handle.get(), state.data(), ref.data(), residuals.data(), q.data(), 0.005,
+      u0.data(), nullptr), 0);
+  EXPECT_NE(get_prediction(), 0);
+  EXPECT_NE(std::strstr(error, "no valid prediction"), nullptr);
+}
 
 TEST(AcadosInstanceIsolation, DimensionsFollowModel)
 {

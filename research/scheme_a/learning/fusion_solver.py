@@ -137,6 +137,25 @@ class FusionSolver:
             raise FusionSolverError(self._last_error(f"p1_fusion_solve rc={rc}"))
         return np.array([out_u0[0], out_u0[1]], dtype=np.float64), float(out_ms.value)
 
+    def get_prediction(self) -> tuple[np.ndarray, np.ndarray]:
+        """Return row-major physical states (6, 21) and controls (2, 20)."""
+        if self._closed:
+            raise FusionSolverError("solver 已关闭")
+        pred_x = np.empty((6, OBS_COLS), dtype=np.float64)
+        pred_u = np.empty((2, N), dtype=np.float64)
+        error = ctypes.create_string_buffer(256)
+        rc = self._lib.p1_fusion_get_prediction(
+            self._handle,
+            pred_x.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            pred_u.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            error,
+            len(error),
+        )
+        if rc != 0:
+            message = error.value.decode("utf-8", "replace")
+            raise FusionSolverError(message or f"p1_fusion_get_prediction rc={rc}")
+        return pred_x, pred_u
+
     def set_anchor(self, anchor) -> None:
         """设定上一拍实际下发控制（生产顺序：reset → set_anchor → solve）。"""
         a = np.ascontiguousarray(np.asarray(anchor, dtype=np.float64).reshape(-1))
@@ -228,6 +247,11 @@ def _load_lib(lib_path: str | None) -> ctypes.CDLL:
         ctypes.c_double,                   # lambda_pi
         ctypes.POINTER(ctypes.c_double),   # out_u0
         ctypes.POINTER(ctypes.c_double),   # out_solve_ms
+    ]
+    lib.p1_fusion_get_prediction.restype = ctypes.c_int
+    lib.p1_fusion_get_prediction.argtypes = [
+        ctypes.c_void_p, ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double),
+        ctypes.POINTER(ctypes.c_char), ctypes.c_int,
     ]
     lib.p1_fusion_set_anchor.restype = None
     lib.p1_fusion_set_anchor.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_double)]

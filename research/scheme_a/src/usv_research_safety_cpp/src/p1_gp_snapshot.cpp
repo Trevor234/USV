@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstring>
 #include <fstream>
+#include <optional>
 #include <regex>
 #include <sstream>
 #include <stdexcept>
@@ -354,6 +355,31 @@ const GpScheduleEntry * GpSnapshotRegistry::find(std::uint64_t generation) const
   return nullptr;
 }
 
+namespace
+{
+
+void record_gp_stage(StageResidualEvalResult & out, int k, const p1_gp::GpPrediction & pred)
+{
+  std::copy(pred.mean.begin(), pred.mean.end(), out.residuals.begin() + kResidualDims * k);
+  if (pred.ood)
+  {
+    out.ood_detected = true;
+    ++out.ood_stage_count;
+  }
+}
+
+void record_oracle_stage(
+    StageResidualEvalResult & out, int k,
+    const usv_mpc::Vector6d & next_nom, const usv_mpc::Vector6d & next_act)
+{
+  for (int c = 0; c < kResidualDims; ++c)
+  {
+    out.residuals[static_cast<std::size_t>(kResidualDims * k + c)] = next_act(3 + c) - next_nom(3 + c);
+  }
+}
+
+}  // namespace
+
 StageResidualEvalResult evaluate_gp_horizon(
     const p1_gp::GpResidualModel & model,
     const Eigen::MatrixXd & traj_x,
@@ -362,7 +388,6 @@ StageResidualEvalResult evaluate_gp_horizon(
     const OracleHydroSpec * oracle)
 {
   StageResidualEvalResult out;
-  out.residuals.fill(0.0);
   if (traj_x.rows() != 6 || traj_x.cols() != kHorizonSteps + 1 ||
       traj_u.rows() != 2 || traj_u.cols() != kHorizonSteps)
   {
@@ -376,12 +401,7 @@ StageResidualEvalResult evaluate_gp_horizon(
     {
       const usv_mpc::Vector6d xk = traj_x.col(k);
       const Eigen::Vector2d uk = traj_u.col(k);
-      const usv_mpc::Vector6d next_nom = nom_dyn.forward(xk, uk);
-      const usv_mpc::Vector6d next_act = act_dyn.forward(xk, uk);
-      for (int c = 0; c < kResidualDims; ++c)
-      {
-        out.residuals[static_cast<std::size_t>(3 * k + c)] = next_act(3 + c) - next_nom(3 + c);
-      }
+      record_oracle_stage(out, k, nom_dyn.forward(xk, uk), act_dyn.forward(xk, uk));
     }
   }
   else if (!model.is_zero_fallback())
@@ -392,21 +412,10 @@ StageResidualEvalResult evaluate_gp_horizon(
           traj_x(3, k), traj_x(4, k), traj_x(5, k), traj_u(0, k), traj_u(1, k)};
       const auto pred = model.predict(z, /*apply_clip=*/true, ood_fallback_zero,
                                       /*compute_variance=*/false);
-      for (int c = 0; c < kResidualDims; ++c)
-      {
-        out.residuals[static_cast<std::size_t>(3 * k + c)] = pred.mean[static_cast<std::size_t>(c)];
-      }
-      if (pred.ood)
-      {
-        out.ood_detected = true;
-        out.ood_stage_count += 1;
-      }
+      record_gp_stage(out, k, pred);
     }
   }
-  // Explicitly clear terminal slot k=20 (never consumed by dynamics).
-  out.residuals[60] = 0.0;
-  out.residuals[61] = 0.0;
-  out.residuals[62] = 0.0;
+  // The value-initialized terminal slot k=20 is never written.
   out.digest = compute_stage_residuals_digest(out.residuals);
   return out;
 }
@@ -427,17 +436,26 @@ void build_gp_rollout_guess(
     int tick_shift,
     Eigen::MatrixXd & out_x,
     Eigen::MatrixXd & out_u,
-    const OracleHydroSpec * oracle)
+    const OracleHydroSpec * oracle,
+    StageResidualEvalResult * out_eval)
 {
   out_x.resize(6, kHorizonSteps + 1);
   out_u.resize(2, kHorizonSteps);
 
+  if (out_eval != nullptr)
+  {
+    *out_eval = StageResidualEvalResult{};
+  }
   const bool use_oracle = (oracle != nullptr && oracle->enabled);
   if (model.is_zero_fallback() && !use_oracle)
   {
     out_x.setZero();
     out_x.col(0) = x0;
     out_u.setZero();
+    if (out_eval != nullptr)
+    {
+      out_eval->digest = compute_stage_residuals_digest(out_eval->residuals);
+    }
     return;
   }
 
@@ -454,6 +472,16 @@ void build_gp_rollout_guess(
 
   const double dT_step = dt_max * dt;
   usv_mpc::USVDynamicModel dyn(dt, 4, use_oracle ? oracle->actual : hydro);
+  std::optional<usv_mpc::USVDynamicModel> oracle_nom_dyn;
+  std::optional<usv_mpc::USVDynamicModel> oracle_act_dyn;
+  if (use_oracle && out_eval != nullptr)
+  {
+    oracle_nom_dyn.emplace(oracle->dt, oracle->rk4_substeps, oracle->nominal);
+    if (oracle->dt != dt || oracle->rk4_substeps != 4)
+    {
+      oracle_act_dyn.emplace(oracle->dt, oracle->rk4_substeps, oracle->actual);
+    }
+  }
   usv_mpc::Vector6d x = x0;
   Eigen::Vector2d u_prev = anchor;
   out_x.col(0) = x;
@@ -489,13 +517,27 @@ void build_gp_rollout_guess(
       const auto pred = model.predict(
           {x(3), x(4), x(5), u_cand(0), u_cand(1)}, /*apply_clip=*/true,
           ood_fallback_zero, /*compute_variance=*/false);
+      if (out_eval != nullptr)
+      {
+        record_gp_stage(*out_eval, k, pred);
+      }
       x_next(3) += pred.mean[0];
       x_next(4) += pred.mean[1];
       x_next(5) += pred.mean[2];
     }
+    else if (oracle_nom_dyn)
+    {
+      const usv_mpc::Vector6d next_act =
+          oracle_act_dyn ? oracle_act_dyn->forward(x, u_cand) : x_next;
+      record_oracle_stage(*out_eval, k, oracle_nom_dyn->forward(x, u_cand), next_act);
+    }
     x = x_next;
     out_x.col(k + 1) = x;
     u_prev = u_cand;
+  }
+  if (out_eval != nullptr)
+  {
+    out_eval->digest = compute_stage_residuals_digest(out_eval->residuals);
   }
 }
 

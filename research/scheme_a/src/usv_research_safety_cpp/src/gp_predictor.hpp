@@ -24,6 +24,7 @@ struct GpChannelModel
   double noise_std = 0.0;
   double y_std_scale = 0.0;
   std::array<double, 5> lengthscales{1.0, 1.0, 1.0, 1.0, 1.0};
+  std::array<double, 5> inv_lengthscales_sq{1.0, 1.0, 1.0, 1.0, 1.0};
   std::vector<std::array<double, 5>> Z_m_std;
   std::vector<double> alpha_mu_phys;
   std::vector<double> L_m_inv;  // M x M row-major
@@ -55,6 +56,7 @@ public:
       const std::string & path,
       const std::string & expected_nominal_hash = "");
 
+  // With compute_variance=false, std and latent_std are both zero.
   GpPrediction predict(
       const std::array<double, 5> & z,
       bool apply_clip = true,

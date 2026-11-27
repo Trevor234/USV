@@ -71,7 +71,8 @@ private:
   EVP_MD_CTX * ctx_{nullptr};
 };
 
-std::string make_signed_snapshot_json(const std::string & id_override = "unit_test_gp")
+std::string make_signed_snapshot_json(
+    const std::string & id_override = "unit_test_gp", double y_std_scale = 0.04)
 {
   const nlohmann::json zm = {{-0.5, 0.0, 0.0, -0.5, -0.5}, {0.5, 0.1, -0.1, 0.5, 0.5}};
   const nlohmann::json ls = {1.2, 1.5, 1.0, 2.0, 2.0};
@@ -85,7 +86,7 @@ std::string make_signed_snapshot_json(const std::string & id_override = "unit_te
       {"signal_std", 0.5},
       {"lengthscales", ls},
       {"noise_std", 0.05},
-      {"y_std_scale", 0.04},
+      {"y_std_scale", y_std_scale},
       {"elbo", 10.0},
       {"Z_m_std", zm},
       {"alpha_mu_phys", am},
@@ -155,7 +156,7 @@ std::string make_signed_snapshot_json(const std::string & id_override = "unit_te
     h.u32(2);
     h.f64(0.5);
     h.f64(0.05);
-    h.f64(0.04);
+    h.f64(y_std_scale);
     for (const auto & v : ls) h.f64(v.get<double>());
     for (const auto & pt : zm)
       for (const auto & v : pt) h.f64(v.get<double>());
@@ -193,6 +194,34 @@ TEST(GpPredictor, ParsesValidSnapshotPredictsAndEnforcesOodClip)
   EXPECT_DOUBLE_EQ(p_ood.mean[0], 0.0);
   EXPECT_DOUBLE_EQ(p_ood.mean[1], 0.0);
   EXPECT_DOUBLE_EQ(p_ood.mean[2], 0.0);
+}
+
+TEST(GpPredictor, MeanOnlyPreservesPredictionAndOodWithoutVariance)
+{
+  for (const double scale : {0.04, 0.0})
+  {
+    const auto model = p1_gp::GpResidualModel::from_json_string(
+        make_signed_snapshot_json("mean_only", scale));
+    const std::array<double, 5> queries[] = {
+        {0.6, 0.0, 0.0, 6.0, 6.0}, {5.0, 2.0, 2.0, 40.0, -40.0}};
+    for (const auto & z : queries)
+    {
+      const auto full = model.predict(z);
+      const auto mean_only = model.predict(z, true, true, false);
+      EXPECT_EQ(mean_only.mean, full.mean);
+      EXPECT_EQ(mean_only.raw_mean, full.raw_mean);
+      EXPECT_EQ(mean_only.ood, full.ood);
+      EXPECT_EQ(mean_only.clipped, full.clipped);
+      EXPECT_EQ(mean_only.fallback_zero, full.fallback_zero);
+      EXPECT_DOUBLE_EQ(mean_only.nearest_std_dist, full.nearest_std_dist);
+      for (std::size_t c = 0; c < mean_only.std.size(); ++c)
+      {
+        EXPECT_GT(full.std[c], 0.0);
+        EXPECT_DOUBLE_EQ(mean_only.std[c], 0.0);
+        EXPECT_DOUBLE_EQ(mean_only.latent_std[c], 0.0);
+      }
+    }
+  }
 }
 
 TEST(GpPredictor, RejectsTamperedDigestAndMismatchedNominalHash)

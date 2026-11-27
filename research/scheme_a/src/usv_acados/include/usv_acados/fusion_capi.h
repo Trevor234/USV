@@ -58,6 +58,18 @@ int p1_fusion_solve(
   const double * res_3x21_rowmajor, const double q_pi[2], double lambda_pi,
   double out_u0[2], double * out_solve_ms);
 
+typedef struct FusionHandle FusionHandle;
+
+/// Copy the most recent successful solve's physical states (6x21) and controls (2x20).
+/// Like the solve inputs, both buffers are row-major: X(i,k) is at i*21+k,
+/// and U(i,k) is at i*20+k. Accepting a candidate leaves this prediction intact.
+/// Returns nonzero for null pointers or an unavailable prediction, including
+/// after a reset or failed solve. On failure, outputs are untouched and a
+/// diagnostic is written if error_buf is non-null and error_buf_len is positive.
+int p1_fusion_get_prediction(
+  const FusionHandle * handle, double * out_x_6x21, double * out_u_2x20,
+  char * error_buf, int error_buf_len);
+
 /// 设定上一拍实际下发控制（= AcadosBackend::set_anchor）。必须在 reset 之后调用：
 /// reset_warmstart 会清零 anchor，生产路径的顺序是 reset → set_anchor → solve。
 void p1_fusion_set_anchor(void * handle, const double anchor[2]);

@@ -208,12 +208,15 @@ def build_gp_rollout_guess(
     t_max: float = 25.0,
     dt_max: float = 80.0,
     gp_predict=None,
-) -> tuple[np.ndarray, np.ndarray]:
-    """返回 (x(6,21), u(2,20))，与 build_gp_rollout_guess 逐位一致。"""
+    return_eval: bool = False,
+) -> tuple[np.ndarray, np.ndarray] | tuple[np.ndarray, np.ndarray, np.ndarray, int]:
+    """Return x(6,21), u(2,20) and optionally residuals(3,21) and the OOD stage count."""
     from usv_rl.dynamics import USVDynamicModel
 
     out_x = np.zeros((6, N_HORIZON + 1), dtype=np.float64)
     out_u = np.zeros((2, N_HORIZON), dtype=np.float64)
+    residuals = np.zeros((3, N_HORIZON + 1), dtype=np.float64) if return_eval else None
+    ood_count = 0
     use_shifted_u = False
     if (
         prev_x is not None and prev_u is not None
@@ -250,23 +253,34 @@ def build_gp_rollout_guess(
             u_cand[ch] = _clip(u_cand[ch], t_min, t_max)
         out_u[:, k] = u_cand
         x_next = np.asarray(dyn.forward(x, u_cand), dtype=np.float64)
-        mean = _gp_mean(gp, gp_predict, [x[3], x[4], x[5], u_cand[0], u_cand[1]])
+        mean, ood = _predict_gp_stage(
+            gp, gp_predict, [x[3], x[4], x[5], u_cand[0], u_cand[1]], with_ood=return_eval,
+        )
+        if residuals is not None:
+            residuals[:, k] = mean
+            ood_count += ood
         x_next[3] += mean[0]
         x_next[4] += mean[1]
         x_next[5] += mean[2]
         x = x_next
         out_x[:, k + 1] = x
         u_prev = u_cand
+    if residuals is not None:
+        return out_x, out_u, residuals, ood_count
     return out_x, out_u
 
 
-def _gp_mean(gp, gp_predict, z: list[float]) -> np.ndarray:
+def _predict_gp_stage(gp, gp_predict, z: list[float], *, with_ood: bool = False) -> tuple[np.ndarray, int]:
     if gp_predict is not None:
-        return np.asarray(gp_predict(z), dtype=np.float64).reshape(3)
+        return np.asarray(gp_predict(z), dtype=np.float64).reshape(3), 0
     if gp is None:
-        return np.zeros(3)
+        return np.zeros(3), 0
     pred = gp.predict(np.asarray(z, dtype=np.float64).reshape(1, 5))
-    return np.asarray(pred["mean"], dtype=np.float64).reshape(3)
+    mean = np.asarray(pred["mean"], dtype=np.float64).reshape(3)
+    if with_ood:
+        flags = np.asarray(pred["ood"]).reshape(-1)
+        return mean, int(flags[0]) if flags.size else 0
+    return mean, 0
 
 
 def evaluate_gp_horizon_with_ood(gp, x: np.ndarray, u: np.ndarray, gp_predict=None):
@@ -275,13 +289,8 @@ def evaluate_gp_horizon_with_ood(gp, x: np.ndarray, u: np.ndarray, gp_predict=No
     ood = 0
     for k in range(N_HORIZON):
         z = [x[3, k], x[4, k], x[5, k], u[0, k], u[1, k]]
-        if gp_predict is not None:
-            res[:, k] = np.asarray(gp_predict(z), dtype=np.float64).reshape(3)
-        else:
-            pred = gp.predict(np.asarray(z, dtype=np.float64).reshape(1, 5))
-            res[:, k] = np.asarray(pred["mean"], dtype=np.float64).reshape(3)
-            flags = np.asarray(pred["ood"]).reshape(-1)
-            ood += int(flags[0]) if flags.size else 0
+        res[:, k], stage_ood = _predict_gp_stage(gp, gp_predict, z, with_ood=True)
+        ood += stage_ood
     res[:, N_HORIZON] = 0.0
     return res, ood
 
@@ -290,7 +299,7 @@ def evaluate_gp_horizon(gp, x: np.ndarray, u: np.ndarray, gp_predict=None) -> np
     """返回 (3, N+1) 残差；末列显式清零（终端阶段不参与动力学）。"""
     res = np.zeros((3, N_HORIZON + 1), dtype=np.float64)
     for k in range(N_HORIZON):
-        res[:, k] = _gp_mean(gp, gp_predict, [x[3, k], x[4, k], x[5, k], u[0, k], u[1, k]])
+        res[:, k], _ = _predict_gp_stage(gp, gp_predict, [x[3, k], x[4, k], x[5, k], u[0, k], u[1, k]])
     res[:, N_HORIZON] = 0.0
     return res
 
@@ -348,21 +357,21 @@ class FusionController:
             projection_mode=self.projection_mode, lead_s=self.lead_s,
         )
         anchor = np.asarray(anchors, dtype=np.float64).reshape(2)
-        x_guess, u_guess = build_gp_rollout_guess(
+        x_guess, u_guess, resid, ood_count = build_gp_rollout_guess(
             np.asarray(state6, dtype=np.float64), ref, anchor, self.hydro, self.gp,
             prev_x=prev_x, prev_u=prev_u, tick_shift=int(tick_shift),
             dt=DT, t_min=self.t_min, t_max=self.t_max, dt_max=self.dt_max,
-            gp_predict=self.gp_predict,
-        )
-        resid, ood_count = evaluate_gp_horizon_with_ood(
-            self.gp, x_guess, u_guess, gp_predict=self.gp_predict
+            gp_predict=self.gp_predict, return_eval=True,
         )
         u0, solve_ms = self.solver.solve(state6, ref, resid, q_pi, lambda_pi)
+        pred_x, pred_u = self.solver.get_prediction()
         self._pending = {"x": x_guess, "u": u_guess, "u0": u0}
         return u0, {
             "reference": ref,
             "rollout_x": x_guess,
             "rollout_u": u_guess,
+            "pred_x": pred_x,
+            "pred_u": pred_u,
             "residuals": resid,
             "solver_ms": solve_ms,
             "gp_ood_stage_count": ood_count,

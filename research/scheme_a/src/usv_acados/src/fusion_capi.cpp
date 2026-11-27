@@ -31,7 +31,7 @@
 #include <Eigen/Dense>
 
 #include <cmath>
-#include <cstring>
+#include <cstdio>
 #include <exception>
 #include <new>
 #include <string>
@@ -49,13 +49,22 @@ constexpr double kDt = 0.2;
 /// 线程内最近错误（研究/训练侧单线程调用；不是跨线程错误通道）。
 thread_local std::string g_last_error;
 
+using PredictionX = Eigen::Matrix<double, 6, kCols, Eigen::RowMajor>;
+using PredictionU = Eigen::Matrix<double, 2, kN, Eigen::RowMajor>;
+
+}  // namespace
+
 struct FusionHandle
 {
   usv_acados::AcadosBackend backend;
   Eigen::MatrixXd reference;
   Eigen::MatrixXd residuals;
+  PredictionX prediction_x;
+  PredictionU prediction_u;
+  bool prediction_valid = false;
 
-  FusionHandle(const Eigen::VectorXd & p_global, double lower, double upper,
+  FusionHandle(
+    const Eigen::VectorXd & p_global, double lower, double upper,
     double max_delta)
   : backend(usv_acados::Model::Dynamic, make_problem(p_global, lower, upper, max_delta)),
     reference(Eigen::MatrixXd::Zero(6, kCols)),
@@ -76,6 +85,9 @@ struct FusionHandle
     return problem;
   }
 };
+
+namespace
+{
 
 int fail(const std::string & message)
 {
@@ -140,6 +152,7 @@ int p1_fusion_solve(
   if (self == nullptr) {
     return fail("p1_fusion_solve: handle is NULL");
   }
+  self->prediction_valid = false;
   if (state6 == nullptr || ref_6x21_rowmajor == nullptr ||
     res_3x21_rowmajor == nullptr || q_pi == nullptr || out_u0 == nullptr)
   {
@@ -162,6 +175,9 @@ int p1_fusion_solve(
       return fail("p1_fusion_solve: 求解器未产出有限候选, status=" +
         std::to_string(candidate.status));
     }
+    self->prediction_x = candidate.X_aug.topRows<6>();
+    self->prediction_u = candidate.U;
+    self->prediction_valid = true;
     out_u0[0] = candidate.U(0, 0);
     out_u0[1] = candidate.U(1, 0);
     if (out_solve_ms != nullptr) {
@@ -173,6 +189,31 @@ int p1_fusion_solve(
   } catch (...) {
     return fail("p1_fusion_solve: 未知异常");
   }
+}
+
+int p1_fusion_get_prediction(
+  const FusionHandle * handle, double * out_x_6x21, double * out_u_2x20,
+  char * error_buf, int error_buf_len)
+{
+  const char * error = nullptr;
+  if (handle == nullptr) {
+    error = "p1_fusion_get_prediction: handle is NULL";
+  } else if (out_x_6x21 == nullptr || out_u_2x20 == nullptr) {
+    error = "p1_fusion_get_prediction: output pointer is NULL";
+  } else if (!handle->prediction_valid) {
+    error = "p1_fusion_get_prediction: no valid prediction cached";
+  }
+  if (error_buf != nullptr && error_buf_len > 0) {
+    std::snprintf(error_buf, static_cast<std::size_t>(error_buf_len), "%s", error ? error : "");
+  }
+  if (error != nullptr) {
+    return 1;
+  }
+  Eigen::Map<PredictionX> x(out_x_6x21);
+  Eigen::Map<PredictionU> u(out_u_2x20);
+  x = handle->prediction_x;
+  u = handle->prediction_u;
+  return 0;
 }
 
 void p1_fusion_set_anchor(void * handle, const double anchor[2])
@@ -221,6 +262,7 @@ void p1_fusion_reset_warmstart(void * handle)
     g_last_error = "p1_fusion_reset_warmstart: handle is NULL";
     return;
   }
+  self->prediction_valid = false;
   try {
     self->backend.reset_warmstart();
   } catch (const std::exception & exc) {

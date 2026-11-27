@@ -591,17 +591,16 @@ expected_worker_pid_=declare_parameter<int64_t>("worker_pid",0);
     const auto gp_sel=gp_registry_.resolve(target_tick);
     if(!gp_sel){if(gp_block_reason)*gp_block_reason="gp_plan_resolve:"+gp_sel.reason;return false;}
     Eigen::MatrixXd traj_x,traj_u;
+    p1_gp_snap::StageResidualEvalResult gp_eval;
     const auto * oracle_ptr = oracle_spec_.enabled ? &oracle_spec_ : nullptr;
     const int64_t t_r0 = p1::monotonic_ns();
     p1_gp_snap::build_gp_rollout_guess(
         x0,ref,anchor,params_.hydro,params_.dt,params_.T_min,params_.T_max,
         params_.dT_max,gp_sel.entry->model,gp_allow_ood_fallback_zero_,
-        prev_x,prev_u,tick_shift,traj_x,traj_u,oracle_ptr);
+        prev_x,prev_u,tick_shift,traj_x,traj_u,oracle_ptr,&gp_eval);
     const int64_t t_r1 = p1::monotonic_ns();
-    const auto gp_eval=p1_gp_snap::evaluate_gp_horizon(
-        gp_sel.entry->model,traj_x,traj_u,gp_allow_ood_fallback_zero_,oracle_ptr);
-    const int64_t t_r2 = p1::monotonic_ns();
-    if(timing){timing->rollout_ms=(t_r1-t_r0)/1e6;timing->eval_ms=(t_r2-t_r1)/1e6;}
+    // The rollout timing includes residual evaluation.
+    if(timing){timing->rollout_ms=(t_r1-t_r0)/1e6;timing->eval_ms=0.0;}
     if(oracle_spec_.enabled){
       j.gp_snapshot_id="oracle_exact";
       j.gp_snapshot_sha256=oracle_actual_sha_;

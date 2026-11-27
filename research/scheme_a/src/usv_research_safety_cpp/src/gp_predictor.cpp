@@ -271,9 +271,12 @@ GpResidualModel GpResidualModel::from_json_string(
       throw std::runtime_error("GP scales must be >= 0");
     }
     ch.lengthscales = parse_vec5(jc.at("lengthscales"), "lengthscales");
-    for (double l : ch.lengthscales)
+    for (std::size_t d = 0; d < kInputDim; ++d)
     {
+      const double l = ch.lengthscales[d];
       if (l <= 0.0) throw std::runtime_error("GP lengthscale must be > 0");
+      const double effective_l = std::max(l, 1e-6);
+      ch.inv_lengthscales_sq[d] = 1.0 / (effective_l * effective_l);
     }
 
     const auto & zm = jc.at("Z_m_std");
@@ -401,8 +404,11 @@ GpPrediction GpResidualModel::predict(
     {
       out.raw_mean[c] = 0.0;
       out.mean[c] = 0.0;
-      out.latent_std[c] = 1e-12;
-      out.std[c] = 1e-12;
+      if (compute_variance)
+      {
+        out.latent_std[c] = 1e-12;
+        out.std[c] = 1e-12;
+      }
       for (std::size_t m = 0; m < ch.M; ++m)
       {
         double d2 = 0.0;
@@ -429,8 +435,7 @@ GpPrediction GpResidualModel::predict(
         const double dz = z_std[d] - ch.Z_m_std[m][d];
         const double dz2 = dz * dz;
         std_d2 += dz2;
-        const double l = std::max(ch.lengthscales[d], 1e-6);
-        ard_d2 += dz2 / (l * l);
+        ard_d2 += dz2 * ch.inv_lengthscales_sq[d];
       }
       if (std_d2 < min_std_dist_sq) min_std_dist_sq = std_d2;
       const double kv = sf2 * std::exp(-0.5 * ard_d2);

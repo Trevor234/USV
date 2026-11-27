@@ -180,6 +180,7 @@ def test_controller_cannot_see_ground_truth_state(monkeypatch):
             solver_updates.append(("set_anchor", tuple(anchor)))
 
     rollout_x, rollout_u = np.zeros((6, 21)), np.zeros((2, 20))
+    pred_x, pred_u = np.ones((6, 21)), np.ones((2, 20))
 
     class SpyController:
         def __init__(self, solver, *, hydro, **_):
@@ -189,7 +190,12 @@ def test_controller_cannot_see_ground_truth_state(monkeypatch):
             tick = len(targets)
             targets.append(state.copy())
             np.testing.assert_array_equal(anchors, command_sequence[tick])
-            assert prev_x is None and prev_u is None and tick_shift == 0
+            if tick in (0, 3):
+                assert prev_x is None and prev_u is None and tick_shift == 0
+            elif tick == 1:
+                assert prev_x is pred_x and prev_u is pred_u and tick_shift == 1
+            else:
+                assert prev_x is rollout_x and prev_u is rollout_u and tick_shift == 1
             if tick == 1:
                 assert q_pi == (0.0, 0.0) and lambda_pi == 0.0
             else:
@@ -197,7 +203,12 @@ def test_controller_cannot_see_ground_truth_state(monkeypatch):
             if tick == 2:
                 # The fallback can only bring the held thrusts 16 N closer to zero.
                 raise FusionSolverError("injected solve failure")
-            return raw[tick], {"rollout_x": rollout_x, "rollout_u": rollout_u, "solver_ms": 1.0}
+            diag = {"solver_ms": 1.0}
+            if tick < 2:
+                diag.update(rollout_x=rollout_x, rollout_u=rollout_u)
+            if tick == 0:
+                diag.update(pred_x=pred_x, pred_u=pred_u)
+            return raw[tick], diag
 
         def commit(self, applied):
             solver_updates.append(("commit", tuple(applied)))

@@ -181,8 +181,10 @@ class FusionTrackingEnv(gym.Env):
             reward -= qpi_pen
         base.prev_thrust = applied
 
-        self._prev_x = np.asarray(diag["rollout_x"], dtype=np.float64).copy()
-        self._prev_u = np.asarray(diag["rollout_u"], dtype=np.float64).copy()
+        prev_x = diag.get("pred_x", diag.get("rollout_x"))
+        prev_u = diag.get("pred_u", diag.get("rollout_u"))
+        self._prev_x = np.array(prev_x, dtype=np.float64) if prev_x is not None else None
+        self._prev_u = np.array(prev_u, dtype=np.float64) if prev_u is not None else None
         self._prev_cmd_tick = tick
         self._last_solver_ms = float(diag.get("solver_ms", 0.0))
         self._last_q_pi = np.asarray(q_pi, dtype=np.float64).copy()
@@ -193,9 +195,10 @@ class FusionTrackingEnv(gym.Env):
         try:
             self.controller.commit(applied)
         except Exception:
-            self.controller.reset_warmstart()
             self._prev_x = None
             self._prev_u = None
+            self._prev_cmd_tick = None
+            self.controller.reset_warmstart()
 
         info = base._info(ds_prog, reason=reason)
         info["applied_thrust"] = applied.copy()

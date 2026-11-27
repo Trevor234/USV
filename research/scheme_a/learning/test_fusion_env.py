@@ -1,10 +1,15 @@
 import json
+from pathlib import Path
 from unittest.mock import Mock
 
 import numpy as np
 import pytest
 
 import fusion_env
+from fusion_controller import FusionController, build_gp_rollout_guess, evaluate_gp_horizon_with_ood
+from fusion_solver import DEFAULT_LIB_PATH, FusionSolverError
+from gp_model import MultiChannelSparseGP, SparseChannelGP
+from usv_rl.dynamics import HydroParams
 
 
 @pytest.fixture
@@ -78,3 +83,124 @@ def test_quadratic_penalty_uses_rate_limited_applied_thrust(fusion_factory, acti
     finally:
         baseline.close()
         penalized.close()
+
+
+@pytest.fixture
+def residual_gp():
+    channel = SparseChannelGP(
+        M=1, Z_m_std=np.zeros((1, 5)), signal_std=0.5, lengthscales=np.ones(5),
+        noise_std=0.05, y_std_scale=0.04, alpha_mu_phys=np.array([0.01]),
+        L_m_inv=np.array([[2.0]]), L_B_inv=np.array([[0.8]]), elbo=0.0,
+    )
+    bounds = np.array([1.5, 0.5, 0.5, 25.0, 25.0])
+    return MultiChannelSparseGP(
+        snapshot_id="fusion_test", nominal_model_hash="test", x_mean=np.zeros(5),
+        x_std=np.array([0.5, 0.2, 0.3, 5.0, 5.0]), feature_min=-bounds,
+        feature_max=bounds, feature_q01=-bounds, feature_q99=bounds,
+        ood_max_nearest_std_dist=2.0, residual_clip_bounds=np.tile([-0.35, 0.35], (3, 1)),
+        channels=[channel] * 3, offline_metrics={},
+    )
+
+
+@pytest.mark.parametrize("use_callback", [False, True])
+def test_controller_evaluates_gp_once_per_stage(residual_gp, use_callback):
+    gp = Mock(wraps=residual_gp)
+    gp_predict = None
+    if use_callback:
+        gp_predict = Mock(side_effect=lambda z: residual_gp.predict(np.asarray(z))["mean"])
+    predict_spy = gp_predict if use_callback else gp.predict
+    hydro = HydroParams()
+    state = np.zeros(6)
+    anchor = np.zeros(2)
+    path = np.column_stack([np.linspace(0.0, 10.0, 41), np.zeros((41, 2))])
+    prev_x = np.zeros((6, 21))
+    prev_u = np.full((2, 20), 1.0)
+    prev_u[:, 5:] = 20.0
+    shifted = {"prev_x": prev_x, "prev_u": prev_u, "tick_shift": 1}
+    solver = Mock()
+    solver.solve.return_value = (np.array([0.5, 1.0]), 0.25)
+    solver.get_prediction.return_value = (prev_x, prev_u)
+    controller = FusionController(solver, gp=gp, hydro=hydro, gp_predict=gp_predict)
+
+    _, diag = controller.step(state, path, None, anchor, np.zeros(2), 0.0, **shifted)
+    assert predict_spy.call_count == 20
+    assert diag["pred_x"] is prev_x and diag["pred_u"] is prev_u
+    predict_spy.reset_mock()
+    x, u, res, count = build_gp_rollout_guess(
+        state, diag["reference"], anchor, hydro, gp, gp_predict=gp_predict, return_eval=True,
+        **shifted,
+    )
+    assert predict_spy.call_count == 20
+    ref_x, ref_u = build_gp_rollout_guess(
+        state, diag["reference"], anchor, hydro, gp, gp_predict=gp_predict, **shifted,
+    )
+    expected, ood = evaluate_gp_horizon_with_ood(gp, ref_x, ref_u, gp_predict=gp_predict)
+    if use_callback:
+        assert ood == 0
+    else:
+        assert 0 < ood < 20
+    assert diag["gp_ood_stage_count"] == count == ood
+    for actual, wanted in [
+        (x, ref_x), (u, ref_u), (res, expected),
+        (diag["rollout_x"], ref_x), (diag["rollout_u"], ref_u), (diag["residuals"], expected),
+        (solver.solve.call_args.args[2], expected),
+    ]:
+        np.testing.assert_allclose(actual, wanted, atol=1e-14, rtol=0)
+    np.testing.assert_array_equal(res[:, -1], 0.0)
+
+
+def test_native_predictions_drive_shifted_rollout_across_env_steps(tmp_path, monkeypatch, residual_gp):
+    lib = Path(DEFAULT_LIB_PATH)
+    if not lib.is_file():
+        pytest.skip(f"Build the native FusionSolver library at {lib}")
+    contract = (
+        Path(fusion_env.__file__).resolve().parents[1] / "src" / "usv_research_safety_cpp"
+        / "model" / "contract_controlled_sim_energy.json"
+    )
+    snapshot = tmp_path / "gp.json"
+    residual_gp.save(snapshot)
+    env = fusion_env.FusionTrackingEnv(
+        contract_path=contract, gp_snapshot=snapshot, solver_lib=str(lib), path_type="straight",
+        dt=0.2, d_t_max=80.0, reward_scale=0.2,
+    )
+    try:
+        env.reset(seed=42)
+        with pytest.raises(FusionSolverError, match="no valid prediction"):
+            env.solver.get_prediction()
+        step = env.controller.step
+        previous = None
+
+        def check_step(state, path, profile, anchor, q_pi, lambda_pi, **kwargs):
+            nonlocal previous
+            u0, diag = step(state, path, profile, anchor, q_pi, lambda_pi, **kwargs)
+            pred_x, pred_u = env.solver.get_prediction()
+            assert pred_x.shape == (6, 21) and pred_u.shape == (2, 20)
+            assert np.isfinite(pred_x).all() and np.isfinite(pred_u).all()
+            np.testing.assert_array_equal(diag["pred_x"], pred_x)
+            np.testing.assert_array_equal(diag["pred_u"], pred_u)
+            # The native solver enforces the stage-zero state to numerical tolerance.
+            np.testing.assert_allclose(pred_x[:, 0], state, atol=1e-9, rtol=0)
+            np.testing.assert_array_equal(pred_u[:, 0], u0)
+            if previous is None:
+                assert kwargs == {"prev_x": None, "prev_u": None, "tick_shift": 0}
+            else:
+                assert kwargs["tick_shift"] == 1
+                np.testing.assert_array_equal(kwargs["prev_x"], previous[0])
+                np.testing.assert_array_equal(kwargs["prev_u"], previous[1])
+                u = anchor
+                for k, shifted_u in enumerate(previous[1][:, [*range(1, 20), 19]].T):
+                    u = np.clip(np.clip(shifted_u, u - 16.0, u + 16.0), -25.0, 25.0)
+                    np.testing.assert_allclose(diag["rollout_u"][:, k], u, atol=1e-14, rtol=0)
+            previous = pred_x, pred_u
+            return u0, diag
+
+        monkeypatch.setattr(env.controller, "step", check_step)
+        for _ in range(4):
+            env.step(np.array([0.4, -0.2]))
+        env.reset(seed=42)
+        previous = None
+        with pytest.raises(FusionSolverError, match="no valid prediction"):
+            env.solver.get_prediction()
+        env.step(np.array([0.4, -0.2]))
+    finally:
+        env.close()

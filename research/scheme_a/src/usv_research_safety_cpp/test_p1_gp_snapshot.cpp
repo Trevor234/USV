@@ -67,8 +67,7 @@ private:
   EVP_MD_CTX * ctx_{nullptr};
 };
 
-std::string write_signed_snapshot_file(
-    const std::string & path,
+nlohmann::json make_signed_snapshot(
     const std::string & id,
     const std::string & nom_sha,
     double am0)
@@ -165,11 +164,17 @@ std::string write_signed_snapshot_file(
     for (const auto & r : lb)
       for (const auto & v : r) h.f64(v.get<double>());
   }
-  const std::string sha = h.finalize();
-  body["snapshot_sha256"] = sha;
+  body["snapshot_sha256"] = h.finalize();
+  return body;
+}
+
+std::string write_signed_snapshot_file(
+    const std::string & path, const std::string & id, const std::string & nom_sha, double am0)
+{
+  const auto body = make_signed_snapshot(id, nom_sha, am0);
   std::ofstream ofs(path);
   ofs << body.dump();
-  return sha;
+  return body.at("snapshot_sha256").get<std::string>();
 }
 
 usv_mpc::HydroParams contract_hydro()
@@ -265,6 +270,62 @@ TEST(GpSnapshotTest, FiniteScheduleSwitchZeroGp1Gp2Zero)
   EXPECT_DOUBLE_EQ(eval_gp.residuals[61], 0.0);
   EXPECT_DOUBLE_EQ(eval_gp.residuals[62], 0.0);
   EXPECT_EQ(eval_gp.digest, p1_gp_snap::compute_stage_residuals_digest(eval_gp.residuals));
+}
+
+TEST(GpSnapshotTest, RolloutCollectsTheSameResidualsAsStandaloneEvaluation)
+{
+  const auto hydro = contract_hydro();
+  const auto nom_sha = p1_gp_snap::canonical_nominal_hydro_sha256(hydro, 0.2, 4);
+  const auto gp = p1_gp::GpResidualModel::from_json_string(
+      make_signed_snapshot("single_pass", nom_sha, 0.05).dump(), nom_sha);
+  const auto zero = p1_gp::GpResidualModel::zero_fallback(nom_sha);
+  usv_mpc::Vector6d x0 = usv_mpc::Vector6d::Zero();
+  x0(3) = 0.6;
+  Eigen::MatrixXd ref = Eigen::MatrixXd::Zero(6, 21);
+  ref.row(3).setConstant(0.6);
+  const Eigen::Vector2d anchor = Eigen::Vector2d::Constant(6.0);
+  const Eigen::MatrixXd prev_x = x0.replicate(1, 21);
+  Eigen::MatrixXd prev_u = Eigen::MatrixXd::Constant(2, 20, 24.0);
+  prev_u.leftCols(4).setConstant(6.0);
+
+  p1_gp_snap::StageResidualEvalResult single_pass;
+  const auto compare = [&](const p1_gp::GpResidualModel & model, int shift, bool fallback,
+      const p1_gp_snap::OracleHydroSpec * oracle) {
+    Eigen::MatrixXd x, u, single_x, single_u;
+    p1_gp_snap::build_gp_rollout_guess(
+        x0, ref, anchor, hydro, 0.2, -25.0, 25.0, 80.0, model, fallback,
+        &prev_x, &prev_u, shift, x, u, oracle);
+    const auto eval = p1_gp_snap::evaluate_gp_horizon(model, x, u, fallback, oracle);
+    p1_gp_snap::build_gp_rollout_guess(
+        x0, ref, anchor, hydro, 0.2, -25.0, 25.0, 80.0, model, fallback,
+        &prev_x, &prev_u, shift, single_x, single_u, oracle, &single_pass);
+    EXPECT_LE((single_x - x).cwiseAbs().maxCoeff(), 1e-15);
+    EXPECT_LE((single_u - u).cwiseAbs().maxCoeff(), 1e-15);
+    for (std::size_t i = 0; i < eval.residuals.size(); ++i)
+    {
+      EXPECT_NEAR(single_pass.residuals[i], eval.residuals[i], 1e-15) << i;
+    }
+    EXPECT_EQ(single_pass.digest, eval.digest);
+    EXPECT_EQ(single_pass.ood_detected, eval.ood_detected);
+    EXPECT_EQ(single_pass.ood_stage_count, eval.ood_stage_count);
+  };
+
+  compare(gp, 0, true, nullptr);
+  EXPECT_GT(std::abs(single_pass.residuals[0]), 0.0);
+  compare(gp, 1, true, nullptr);
+  EXPECT_GT(single_pass.ood_stage_count, 0u);
+  compare(gp, 1, false, nullptr);
+  EXPECT_GT(single_pass.ood_stage_count, 0u);
+  compare(zero, 0, true, nullptr);
+  EXPECT_EQ(single_pass.ood_stage_count, 0u);
+  EXPECT_DOUBLE_EQ(single_pass.residuals[0], 0.0);
+
+  p1_gp_snap::OracleHydroSpec oracle{true, hydro, hydro, 0.2, 4};
+  oracle.actual.mass *= 1.2;
+  compare(zero, 1, true, &oracle);
+  EXPECT_GT(std::abs(single_pass.residuals[0]), 0.0);
+  oracle.rk4_substeps = 2;
+  compare(zero, 1, true, &oracle);
 }
 
 TEST(GpSnapshotTest, RejectsMismatchedNominalHashExpectedShaAndOverlap)
