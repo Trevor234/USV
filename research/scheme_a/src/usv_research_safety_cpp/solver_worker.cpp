@@ -126,6 +126,9 @@ public:
     gp_schedule_file_ = declare_parameter<std::string>("gp_schedule_file", "");
     gp_schedule_sha_ = declare_parameter<std::string>("gp_schedule_sha256", "");
     gp_allow_ood_fallback_zero_ = declare_parameter<bool>("gp_allow_ood_fallback_zero", true);
+    gp_options_.symmetrize_z2 = declare_parameter<bool>("gp_symmetrize_z2", false);
+    gp_options_.smooth_ood = declare_parameter<bool>("gp_smooth_ood", false);
+    gp_options_.smooth_ood_inner_ratio = declare_parameter<double>("gp_smooth_ood_inner_ratio", 0.75);
     oracle_plant_file_ = declare_parameter<std::string>("oracle_plant_file", "");
     nominal_hydro_sha_ = p1_gp_snap::canonical_nominal_hydro_sha256(params_.hydro, params_.dt, 4);
     if (!oracle_plant_file_.empty())
@@ -811,7 +814,8 @@ private:
           const int64_t t_gp_post_start = p1::monotonic_ns();
           const auto post_gp = p1_gp_snap::evaluate_gp_horizon(
               gp_entry->model, answer.second.X_pred, answer.second.U_pred,
-              gp_allow_ood_fallback_zero_, oracle_spec_.enabled ? &oracle_spec_ : nullptr);
+              gp_allow_ood_fallback_zero_, oracle_spec_.enabled ? &oracle_spec_ : nullptr,
+              gp_options_);
           gp_post_ms = static_cast<double>(p1::monotonic_ns() - t_gp_post_start) / 1e6;
           result.gp_post_solve_residuals = post_gp.residuals;
           double max_diff = 0.0;
@@ -1037,6 +1041,7 @@ private:
   std::string plan_file_, plan_sha_;
   std::string gp_snapshot_file_, gp_snapshot_sha_, gp_schedule_file_, gp_schedule_sha_, nominal_hydro_sha_;
   bool gp_allow_ood_fallback_zero_ = true;
+  p1_gp::GpPredictOptions gp_options_{};
   p1_gp_snap::GpSnapshotRegistry gp_registry_{};
   std::string oracle_plant_file_, oracle_actual_sha_;
   p1_gp_snap::OracleHydroSpec oracle_spec_{};

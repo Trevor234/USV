@@ -209,6 +209,10 @@ def build_gp_rollout_guess(
     dt_max: float = 80.0,
     gp_predict=None,
     return_eval: bool = False,
+    *,
+    symmetrize_z2: bool = False,
+    smooth_ood: bool = False,
+    smooth_ood_inner_ratio: float = 0.75,
 ) -> tuple[np.ndarray, np.ndarray] | tuple[np.ndarray, np.ndarray, np.ndarray, int]:
     """Return x(6,21), u(2,20) and optionally residuals(3,21) and the OOD stage count."""
     from usv_rl.dynamics import USVDynamicModel
@@ -255,6 +259,8 @@ def build_gp_rollout_guess(
         x_next = np.asarray(dyn.forward(x, u_cand), dtype=np.float64)
         mean, ood = _predict_gp_stage(
             gp, gp_predict, [x[3], x[4], x[5], u_cand[0], u_cand[1]], with_ood=return_eval,
+            symmetrize_z2=symmetrize_z2, smooth_ood=smooth_ood,
+            smooth_ood_inner_ratio=smooth_ood_inner_ratio,
         )
         if residuals is not None:
             residuals[:, k] = mean
@@ -270,12 +276,22 @@ def build_gp_rollout_guess(
     return out_x, out_u
 
 
-def _predict_gp_stage(gp, gp_predict, z: list[float], *, with_ood: bool = False) -> tuple[np.ndarray, int]:
+def _predict_gp_stage(
+    gp, gp_predict, z: list[float], *, with_ood: bool = False,
+    symmetrize_z2: bool = False, smooth_ood: bool = False, smooth_ood_inner_ratio: float = 0.75,
+) -> tuple[np.ndarray, int]:
     if gp_predict is not None:
         return np.asarray(gp_predict(z), dtype=np.float64).reshape(3), 0
     if gp is None:
         return np.zeros(3), 0
-    pred = gp.predict(np.asarray(z, dtype=np.float64).reshape(1, 5))
+    features = np.asarray(z, dtype=np.float64).reshape(1, 5)
+    if symmetrize_z2 or smooth_ood:
+        pred = gp.predict(
+            features, symmetrize_z2=symmetrize_z2, smooth_ood=smooth_ood,
+            smooth_ood_inner_ratio=smooth_ood_inner_ratio,
+        )
+    else:
+        pred = gp.predict(features)
     mean = np.asarray(pred["mean"], dtype=np.float64).reshape(3)
     if with_ood:
         flags = np.asarray(pred["ood"]).reshape(-1)
@@ -283,23 +299,36 @@ def _predict_gp_stage(gp, gp_predict, z: list[float], *, with_ood: bool = False)
     return mean, 0
 
 
-def evaluate_gp_horizon_with_ood(gp, x: np.ndarray, u: np.ndarray, gp_predict=None):
+def evaluate_gp_horizon_with_ood(
+    gp, x: np.ndarray, u: np.ndarray, gp_predict=None, *,
+    symmetrize_z2: bool = False, smooth_ood: bool = False, smooth_ood_inner_ratio: float = 0.75,
+) -> tuple[np.ndarray, int]:
     """返回 (residuals(3,N+1), ood_stage_count)。训练环境需要 OOD 作为诊断指标。"""
     res = np.zeros((3, N_HORIZON + 1), dtype=np.float64)
     ood = 0
     for k in range(N_HORIZON):
         z = [x[3, k], x[4, k], x[5, k], u[0, k], u[1, k]]
-        res[:, k], stage_ood = _predict_gp_stage(gp, gp_predict, z, with_ood=True)
+        res[:, k], stage_ood = _predict_gp_stage(
+            gp, gp_predict, z, with_ood=True, symmetrize_z2=symmetrize_z2, smooth_ood=smooth_ood,
+            smooth_ood_inner_ratio=smooth_ood_inner_ratio,
+        )
         ood += stage_ood
     res[:, N_HORIZON] = 0.0
     return res, ood
 
 
-def evaluate_gp_horizon(gp, x: np.ndarray, u: np.ndarray, gp_predict=None) -> np.ndarray:
+def evaluate_gp_horizon(
+    gp, x: np.ndarray, u: np.ndarray, gp_predict=None, *,
+    symmetrize_z2: bool = False, smooth_ood: bool = False, smooth_ood_inner_ratio: float = 0.75,
+) -> np.ndarray:
     """返回 (3, N+1) 残差；末列显式清零（终端阶段不参与动力学）。"""
     res = np.zeros((3, N_HORIZON + 1), dtype=np.float64)
     for k in range(N_HORIZON):
-        res[:, k], _ = _predict_gp_stage(gp, gp_predict, [x[3, k], x[4, k], x[5, k], u[0, k], u[1, k]])
+        res[:, k], _ = _predict_gp_stage(
+            gp, gp_predict, [x[3, k], x[4, k], x[5, k], u[0, k], u[1, k]],
+            symmetrize_z2=symmetrize_z2, smooth_ood=smooth_ood,
+            smooth_ood_inner_ratio=smooth_ood_inner_ratio,
+        )
     res[:, N_HORIZON] = 0.0
     return res
 
@@ -324,6 +353,9 @@ class FusionController:
         reference_offset: int = 2,
         projection_mode: str = "discrete_offset",
         lead_s: float | None = None,
+        symmetrize_z2: bool = False,
+        smooth_ood: bool = False,
+        smooth_ood_inner_ratio: float = 0.75,
     ) -> None:
         self.solver = solver
         self.gp = gp
@@ -336,6 +368,9 @@ class FusionController:
         self.reference_offset = int(reference_offset)
         self.projection_mode = projection_mode
         self.lead_s = lead_s
+        self.symmetrize_z2 = symmetrize_z2
+        self.smooth_ood = smooth_ood
+        self.smooth_ood_inner_ratio = smooth_ood_inner_ratio
         self._pending: dict[str, Any] | None = None
 
     def step(
@@ -362,6 +397,8 @@ class FusionController:
             prev_x=prev_x, prev_u=prev_u, tick_shift=int(tick_shift),
             dt=DT, t_min=self.t_min, t_max=self.t_max, dt_max=self.dt_max,
             gp_predict=self.gp_predict, return_eval=True,
+            symmetrize_z2=self.symmetrize_z2, smooth_ood=self.smooth_ood,
+            smooth_ood_inner_ratio=self.smooth_ood_inner_ratio,
         )
         u0, solve_ms = self.solver.solve(state6, ref, resid, q_pi, lambda_pi)
         pred_x, pred_u = self.solver.get_prediction()

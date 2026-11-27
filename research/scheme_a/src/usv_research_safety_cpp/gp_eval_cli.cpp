@@ -30,6 +30,14 @@ int main(int argc, char ** argv)
   nlohmann::json qdoc;
   qifs >> qdoc;
   const auto model = p1_gp::GpResidualModel::from_json_file(snap_path);
+  const auto config = qdoc.value("options", nlohmann::json::object());
+  p1_gp::GpPredictOptions options;
+  options.apply_clip = config.value("apply_clip", options.apply_clip);
+  options.ood_fallback_zero = config.value("ood_fallback_zero", options.ood_fallback_zero);
+  options.compute_variance = config.value("compute_variance", options.compute_variance);
+  options.symmetrize_z2 = config.value("symmetrize_z2", options.symmetrize_z2);
+  options.smooth_ood = config.value("smooth_ood", options.smooth_ood);
+  options.smooth_ood_inner_ratio = config.value("smooth_ood_inner_ratio", options.smooth_ood_inner_ratio);
 
   nlohmann::json results = nlohmann::json::array();
   for (const auto & row : qdoc.at("queries"))
@@ -41,7 +49,7 @@ int main(int argc, char ** argv)
         row.at(3).get<double>(),
         row.at(4).get<double>(),
     };
-    const auto pred = model.predict(z, true, true);
+    const auto pred = model.predict(z, options);
     results.push_back({
         {"mean", {pred.mean[0], pred.mean[1], pred.mean[2]}},
         {"raw_mean", {pred.raw_mean[0], pred.raw_mean[1], pred.raw_mean[2]}},

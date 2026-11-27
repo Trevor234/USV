@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import asdict, replace
+from functools import partial
 import math
 from pathlib import Path
 from types import SimpleNamespace
@@ -309,9 +310,15 @@ def native_v7():
         reason="The frozen pooled GP is measurably asymmetric under port/starboard reflection",
     )),
     pytest.param(True, id="reflection-projected-gp"),
+    pytest.param("native", id="native-symmetrized-smooth-gp"),
 ])
 def test_z2_mirror_symmetry_under_wrench(project_gp, native_v7, monkeypatch):
-    if project_gp:
+    if project_gp == "native":
+        monkeypatch.setattr(
+            robustness, "FusionController",
+            partial(robustness.FusionController, symmetrize_z2=True, smooth_ood=True),
+        )
+    elif project_gp:
         # Isolate the wrench, v7 proposal and native solver while retaining GP residuals.
         projected = _ProjectedGP(robustness._pooled_gp(GP_POOLED))
         monkeypatch.setattr(robustness, "_pooled_gp", lambda _: projected)

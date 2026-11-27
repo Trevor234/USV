@@ -290,15 +290,15 @@ TEST(GpSnapshotTest, RolloutCollectsTheSameResidualsAsStandaloneEvaluation)
 
   p1_gp_snap::StageResidualEvalResult single_pass;
   const auto compare = [&](const p1_gp::GpResidualModel & model, int shift, bool fallback,
-      const p1_gp_snap::OracleHydroSpec * oracle) {
+      const p1_gp_snap::OracleHydroSpec * oracle, p1_gp::GpPredictOptions options = {}) {
     Eigen::MatrixXd x, u, single_x, single_u;
     p1_gp_snap::build_gp_rollout_guess(
         x0, ref, anchor, hydro, 0.2, -25.0, 25.0, 80.0, model, fallback,
-        &prev_x, &prev_u, shift, x, u, oracle);
-    const auto eval = p1_gp_snap::evaluate_gp_horizon(model, x, u, fallback, oracle);
+        &prev_x, &prev_u, shift, x, u, oracle, nullptr, options);
+    const auto eval = p1_gp_snap::evaluate_gp_horizon(model, x, u, fallback, oracle, options);
     p1_gp_snap::build_gp_rollout_guess(
         x0, ref, anchor, hydro, 0.2, -25.0, 25.0, 80.0, model, fallback,
-        &prev_x, &prev_u, shift, single_x, single_u, oracle, &single_pass);
+        &prev_x, &prev_u, shift, single_x, single_u, oracle, &single_pass, options);
     EXPECT_LE((single_x - x).cwiseAbs().maxCoeff(), 1e-15);
     EXPECT_LE((single_u - u).cwiseAbs().maxCoeff(), 1e-15);
     for (std::size_t i = 0; i < eval.residuals.size(); ++i)
@@ -316,6 +316,15 @@ TEST(GpSnapshotTest, RolloutCollectsTheSameResidualsAsStandaloneEvaluation)
   EXPECT_GT(single_pass.ood_stage_count, 0u);
   compare(gp, 1, false, nullptr);
   EXPECT_GT(single_pass.ood_stage_count, 0u);
+  p1_gp::GpPredictOptions options;
+  options.symmetrize_z2 = true;
+  options.smooth_ood = true;
+  options.smooth_ood_inner_ratio = 0.6;
+  compare(gp, 1, true, nullptr, options);
+  EXPECT_NE(single_pass.digest, p1_gp_snap::compute_stage_residuals_digest({}));
+  EXPECT_GT(single_pass.ood_stage_count, 0u);
+  EXPECT_DOUBLE_EQ(single_pass.residuals[1], 0.0);  // Odd channel on the mirror plane.
+  EXPECT_DOUBLE_EQ(single_pass.residuals[2], 0.0);
   compare(zero, 0, true, nullptr);
   EXPECT_EQ(single_pass.ood_stage_count, 0u);
   EXPECT_DOUBLE_EQ(single_pass.residuals[0], 0.0);

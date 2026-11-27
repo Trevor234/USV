@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+from itertools import product
 from pathlib import Path
 
 import casadi as ca
@@ -14,10 +15,23 @@ from dataset_builder import FEATURE_NAMES, OUTPUT_NAMES, HydroParams
 from gp_model import (
     GP_SNAPSHOT_SCHEMA,
     MultiChannelSparseGP,
+    SparseChannelGP,
     fit_exact_channel_gp,
     train_sparse_gp_bundle,
 )
 from train_residual_gp import compute_regression_metrics
+
+
+FROZEN_POOLED_SNAPSHOT = Path(
+    "/home/trevor/MPC/03_方案A_研发全周期产物库/08_后续研发与新批次产物/"
+    "scheme_A_gp_ppo_20261118_r2/wp4_gp/gp_models/pooled/gp_snapshot.json"
+)
+CPP_GP_CLI = (
+    Path(__file__).resolve().parents[3] / "install/scheme_a/usv_research_safety_cpp"
+    / "lib/usv_research_safety_cpp/p1_gp_eval_cli"
+)
+NUMERIC_GP_FIELDS = ("mean", "raw_mean", "std", "latent_std", "nearest_std_dist")
+BOOLEAN_GP_FIELDS = ("ood", "clipped", "fallback_zero")
 
 
 def _synthetic_residual_fn(Z: np.ndarray) -> np.ndarray:
@@ -122,6 +136,12 @@ def test_snapshot_roundtrip_casadi_parity_and_ood_guard(tmp_path: Path) -> None:
     bad_doc["snapshot_id"] = "tampered"
     with pytest.raises(ValueError, match="sha256 mismatch"):
         MultiChannelSparseGP.from_snapshot_dict(bad_doc)
+    bad_doc = {**doc, "feature_names": FEATURE_NAMES[:3] + FEATURE_NAMES[3:][::-1]}
+    with pytest.raises(ValueError, match="feature/output order"):
+        MultiChannelSparseGP.from_snapshot_dict(bad_doc)
+    bad_doc = {**doc, "channels": [{**doc["channels"][0], "output_name": OUTPUT_NAMES[1]}, *doc["channels"][1:]]}
+    with pytest.raises(ValueError, match="channel order"):
+        MultiChannelSparseGP.from_snapshot_dict(bad_doc)
 
     # Verify independent CasADi symbolic formula matches Python inference to < 1e-12.
     q = Z_train[:8]
@@ -145,7 +165,7 @@ def test_snapshot_roundtrip_casadi_parity_and_ood_guard(tmp_path: Path) -> None:
         np.testing.assert_allclose(ca_val, pred["mean"][i], atol=1e-12)
 
     # Verify Python vs C++ p1_gp_eval_cli parity (< 1e-12) when built executable exists.
-    cli = Path("/home/trevor/usv_scheme_a_wt/install/scheme_a/usv_research_safety_cpp/lib/usv_research_safety_cpp/p1_gp_eval_cli")
+    cli = CPP_GP_CLI
     if cli.is_file():
         q_all = np.vstack([Z_train[:10], [[5.0, 2.0, 2.0, 40.0, -40.0]]])
         q_file = tmp_path / "cpp_queries.json"
@@ -195,6 +215,135 @@ def test_z2_symmetry_augmentation_preserves_port_starboard_parity() -> None:
     assert float(np.max(np.abs(p[:, 0] - p_flip[:, 0]))) < 5e-4
     assert float(np.max(np.abs(p[:, 1] + p_flip[:, 1]))) < 5e-4
     assert float(np.max(np.abs(p[:, 2] + p_flip[:, 2]))) < 5e-4
+
+
+@pytest.fixture(scope="module")
+def frozen_pooled_gp():
+    if not FROZEN_POOLED_SNAPSHOT.is_file():
+        pytest.skip(f"Frozen pooled GP snapshot unavailable: {FROZEN_POOLED_SNAPSHOT}")
+    return MultiChannelSparseGP.load(FROZEN_POOLED_SNAPSHOT)
+
+
+@pytest.mark.parametrize("smooth_ood", [False, True])
+def test_frozen_pooled_gp_reflection_equivariance(frozen_pooled_gp, smooth_ood):
+    gp = frozen_pooled_gp
+    rng = np.random.default_rng(82)
+    width = gp.feature_max - gp.feature_min
+    q = rng.uniform(gp.feature_min - 0.2 * width, gp.feature_max + 0.2 * width, (256, 5))
+    reflected = q[:, [0, 1, 2, 4, 3]] * [1.0, -1.0, -1.0, 1.0, 1.0]
+    left = gp.predict(q, symmetrize_z2=True, smooth_ood=smooth_ood)
+    right = gp.predict(reflected, symmetrize_z2=True, smooth_ood=smooth_ood)
+    errors = {}
+    for key in NUMERIC_GP_FIELDS:
+        sign = [1.0, -1.0, -1.0] if key in ("mean", "raw_mean") else 1.0
+        errors[key] = float(np.max(np.abs(left[key] - right[key] * sign)))
+        assert errors[key] < 1e-14
+    for key in BOOLEAN_GP_FIELDS:
+        np.testing.assert_array_equal(left[key], right[key])
+    print(f"Z2 reflection smooth_ood={smooth_ood} ({len(q)} points): {errors}")
+
+
+@pytest.mark.parametrize("symmetrize_z2,smooth_ood", [(False, False), (True, False), (False, True), (True, True)])
+def test_frozen_pooled_gp_cpp_parity(frozen_pooled_gp, tmp_path, symmetrize_z2, smooth_ood):
+    if not CPP_GP_CLI.is_file():
+        pytest.skip(f"Build the Release GP evaluator first: {CPP_GP_CLI}")
+    gp = frozen_pooled_gp
+    rng = np.random.default_rng(20261127)
+    lo, hi = gp.feature_min, gp.feature_max
+    center = (lo + hi) * 0.5
+    margin = 0.25 * (hi - lo)
+    high_corner = np.array(list(product((False, True), repeat=5)))
+    inner_corners = np.where(high_corner, hi, lo)
+    outer_corners = np.where(high_corner, hi + margin, lo - margin)
+    corners = np.vstack((
+        center + 0.75 * (inner_corners - center), inner_corners,
+        outer_corners, center + 1.75 * (inner_corners - center),
+    ))
+    faces = []
+    for d in range(5):
+        for x in (lo[d], hi[d], lo[d] - margin[d], hi[d] + margin[d],
+                  np.nextafter(lo[d] - margin[d], -np.inf), np.nextafter(hi[d] + margin[d], np.inf)):
+            point = center.copy()
+            point[d] = x
+            faces.append(point)
+    q = np.vstack((
+        corners, rng.uniform(lo, hi, (256, 5)), faces,
+        rng.uniform(lo - 3 * margin, hi + 3 * margin, (256, 5)), center, gp.x_mean,
+    ))
+    opts = dict(symmetrize_z2=symmetrize_z2, smooth_ood=smooth_ood)
+    queries = tmp_path / "queries.json"
+    queries.write_text(json.dumps({"queries": q.tolist(), "options": opts}), encoding="utf-8")
+    result = subprocess.run(
+        [str(CPP_GP_CLI), str(FROZEN_POOLED_SNAPSHOT), str(queries)], capture_output=True, text=True, check=True,
+    )
+    cpp = json.loads(result.stdout)
+    assert cpp["snapshot_sha256"] == gp.snapshot_sha256
+    py = gp.predict(q, **opts)
+    assert np.any(py["ood"][:len(corners)]) and np.any(~py["ood"][:len(corners)])
+    differences = {
+        key: np.abs(py[key] - np.array([row[key] for row in cpp["predictions"]]))
+        for key in NUMERIC_GP_FIELDS
+    }
+    corner_errors = {key: float(diff[:len(corners)].max()) for key, diff in differences.items()}
+    stress_errors = {key: float(diff[len(corners):].max()) for key, diff in differences.items()}
+    print(f"C++/Python {opts} ({len(corners)} box grid points): {corner_errors}")
+    print(f"C++/Python {opts} ({len(q) - len(corners)} stress points): {stress_errors}")
+    assert max(corner_errors.values()) <= 1e-13
+    for key, error in stress_errors.items():
+        # Baseline e1ed35a5 already differs by 1.49e-13 on this query set.
+        # Retain its arithmetic in both languages for the legacy path.
+        tolerance = 2e-13 if not any(opts.values()) and key in ("mean", "raw_mean") else 1e-13
+        assert error <= tolerance, key
+    for key in BOOLEAN_GP_FIELDS:
+        np.testing.assert_array_equal(py[key], [row[key] for row in cpp["predictions"]])
+
+
+@pytest.mark.parametrize("use_box", [False, True])
+def test_smooth_ood_confidence_endpoints_and_clipping(use_box):
+    ch = SparseChannelGP(
+        1, np.zeros((1, 5)), 1.0, np.ones(5), 0.1, 1.0, np.ones(1), np.eye(1), np.eye(1), 0.0,
+    )
+    gp = MultiChannelSparseGP(
+        "smooth_ramp", "nominal", np.zeros(5), np.ones(5), -np.ones(5), np.ones(5),
+        -np.ones(5), np.ones(5), 10.0 if use_box else 1.0,
+        np.tile([-0.4, 0.4], (3, 1)), [ch] * 3, {},
+    )
+    inner, outer = (1.0, 1.5) if use_box else (0.75, 1.0)
+
+    def features(t):
+        t = np.atleast_1d(t)
+        z = np.zeros((len(t), 5))
+        z[:, 0] = inner + t * (outer - inner)
+        return z
+
+    h = 1e-5
+    t = np.r_[-h, 0.0, h, np.linspace(0.05, 0.95, 19), 1.0 - h, 1.0, 1.0 + h]
+    z = features(t)
+    opts = dict(smooth_ood=True, apply_clip=False)
+    pred = gp.predict(z, **opts)
+    weight = pred["mean"][:, 0] / pred["raw_mean"][:, 0]
+    tc = np.clip(t, 0.0, 1.0)
+    np.testing.assert_allclose(weight, 1.0 - tc**2 * (3.0 - 2.0 * tc), rtol=0.0, atol=1e-15)
+    assert weight[1] == 1.0 and weight[-2] == 0.0
+    assert np.all(np.diff(weight[1:-1]) < 0.0)
+    np.testing.assert_array_equal(pred["ood"], t > 0.0)
+    np.testing.assert_array_equal(pred["fallback_zero"], t >= 1.0)
+    assert abs((weight[2] - weight[1]) / h) < 4e-5
+    assert abs((weight[-2] - weight[-3]) / h) < 4e-5
+    assert abs(pred["mean"][-3, 0] - pred["mean"][-1, 0]) < 1e-9
+    no_fallback = gp.predict(z, ood_fallback_zero=False, **opts)
+    np.testing.assert_array_equal(no_fallback["mean"], pred["raw_mean"])
+    np.testing.assert_array_equal(no_fallback["ood"], pred["ood"])
+    assert not np.any(no_fallback["fallback_zero"])
+    default_ratio = gp.predict(z, smooth_ood_inner_ratio=float("nan"), **opts)
+    np.testing.assert_array_equal(default_ratio["mean"], pred["mean"])
+
+    # The raw mean is above the clip bound at this point. Decay brings it inside.
+    early = features(0.4 if use_box else 0.5)[0]
+    clipped = gp.predict(early, smooth_ood=True)
+    assert clipped["raw_mean"][0] > 0.4
+    assert clipped["mean"][0] < 0.4
+    assert not clipped["clipped"]
 
 
 def test_paired_wilcoxon_and_bootstrap_edge_and_signal_cases() -> None:

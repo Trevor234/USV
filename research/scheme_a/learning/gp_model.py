@@ -32,6 +32,7 @@ DEFAULT_CLIP_BOUNDS = [
     [-0.35, 0.35],  # delta_v [m/s]
     [-0.35, 0.35],  # delta_r [rad/s]
 ]
+DEFAULT_SMOOTH_OOD_INNER_RATIO = 0.75
 
 
 def _ard_sq_dist(X1: np.ndarray, X2: np.ndarray, lengthscales: np.ndarray) -> np.ndarray:
@@ -145,15 +146,25 @@ class SparseChannelGP:
     L_B_inv: np.ndarray        # shape (M, M), inverse lower Cholesky of B = I + A A^T
     elbo: float
 
-    def predict(self, Z_std: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    def predict(
+        self, Z_std: np.ndarray, *, squared_differences: np.ndarray | None = None,
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         """Return (mean_phys, total_var_phys, latent_var_phys)."""
         if self.y_std_scale <= 1e-11:
             n = Z_std.shape[0]
             z = np.zeros(n, dtype=np.float64)
             v = np.full(n, 1e-24, dtype=np.float64)
             return z, v, v
-        k_star = _ard_rbf_kernel(self.Z_m_std, Z_std, self.signal_std, self.lengthscales)  # (M, Q)
-        mu_phys = k_star.T @ self.alpha_mu_phys
+        if squared_differences is None:
+            k_star = _ard_rbf_kernel(self.Z_m_std, Z_std, self.signal_std, self.lengthscales)
+            mu_phys = k_star.T @ self.alpha_mu_phys
+        else:
+            ls = np.maximum(self.lengthscales, 1e-6)
+            ard_d2 = np.sum(squared_differences * (1.0 / (ls * ls)), axis=2)
+            k_star = np.ascontiguousarray((self.signal_std ** 2) * np.exp(-0.5 * ard_d2.T))
+            # Accumulate in inducing-point order, as in C++. The yaw kernel terms
+            # in frozen snapshots can nearly cancel, amplifying reduction differences.
+            mu_phys = np.cumsum(k_star * self.alpha_mu_phys[:, None], axis=0)[-1]
         v = self.L_m_inv @ k_star  # (M, Q)
         w = self.L_B_inv @ v       # (M, Q)
         var_lat_std = np.maximum(
@@ -464,11 +475,7 @@ class MultiChannelSparseGP:
         Z = np.asarray(Z, dtype=np.float64)
         return (Z - self.x_mean[None, :]) / self.x_std[None, :]
 
-    def predict(self, Z: np.ndarray, *, apply_clip: bool = True, ood_fallback_zero: bool = True) -> dict[str, np.ndarray]:
-        Z = np.asarray(Z, dtype=np.float64)
-        single = Z.ndim == 1
-        if single:
-            Z = Z[None, :]
+    def _predict_raw(self, Z: np.ndarray, *, direct_distances: bool):
         Q = Z.shape[0]
         Z_std = self.standardize(Z)
 
@@ -478,30 +485,110 @@ class MultiChannelSparseGP:
         min_std_dist = np.full(Q, np.inf, dtype=np.float64)
 
         for c, ch in enumerate(self.channels):
-            mu_c, var_tot_c, var_lat_c = ch.predict(Z_std)
+            differences2 = (Z_std[:, None, :] - ch.Z_m_std[None, :, :]) ** 2
+            mu_c, var_tot_c, var_lat_c = ch.predict(
+                Z_std, squared_differences=differences2 if direct_distances else None,
+            )
             mean[:, c] = mu_c
             std[:, c] = np.sqrt(np.maximum(var_tot_c, 0.0))
             latent_std[:, c] = np.sqrt(np.maximum(var_lat_c, 0.0))
-            d2 = np.sum((Z_std[:, None, :] - ch.Z_m_std[None, :, :]) ** 2, axis=2)
+            d2 = np.sum(differences2, axis=2)
             d_c = np.sqrt(np.min(d2, axis=1))
             min_std_dist = np.minimum(min_std_dist, d_c)
 
-        margin = 0.25 * (self.feature_max - self.feature_min)
-        box_ood = np.any((Z < (self.feature_min - margin)) | (Z > (self.feature_max + margin)), axis=1)
-        dist_ood = min_std_dist > self.ood_max_nearest_std_dist
-        ood = (~np.all(np.isfinite(Z), axis=1)) | box_ood | dist_ood
+        return mean, std, latent_std, min_std_dist
 
+    def _box_overshoot(self, Z: np.ndarray, margin: np.ndarray) -> np.ndarray:
+        excess = np.maximum(self.feature_min - Z, Z - self.feature_max)
+        outside = excess > 0.0
+        overshoot = np.zeros_like(Z)
+        np.divide(excess, margin, out=overshoot, where=outside & (margin > 0.0))
+        saturated = outside & (
+            (margin <= 0.0) | (Z <= self.feature_min - margin) | (Z >= self.feature_max + margin)
+        )
+        overshoot[saturated] = 1.0
+        return np.max(np.minimum(overshoot, 1.0), axis=1)
+
+    def predict(
+        self,
+        Z: np.ndarray,
+        *,
+        apply_clip: bool = True,
+        ood_fallback_zero: bool = True,
+        symmetrize_z2: bool = False,
+        smooth_ood: bool = False,
+        smooth_ood_inner_ratio: float = DEFAULT_SMOOTH_OOD_INNER_RATIO,
+    ) -> dict[str, Any]:
+        Z = np.asarray(Z, dtype=np.float64)
+        single = Z.ndim == 1
+        if single:
+            Z = Z[None, :]
+        invalid = ~np.all(np.isfinite(Z), axis=1)
+        enhanced = symmetrize_z2 or smooth_ood
+        if enhanced:
+            Z = np.ascontiguousarray(Z)
+            if np.any(invalid):
+                Z = np.where(invalid[:, None], self.x_mean, Z)
+
+        mean, std, latent_std, min_std_dist = self._predict_raw(Z, direct_distances=enhanced)
+        margin = 0.25 * (self.feature_max - self.feature_min)
+
+        def box_measure(points):
+            if smooth_ood:
+                return self._box_overshoot(points, margin)
+            # Compare expanded bounds directly to retain the legacy rounding at the edges.
+            return np.any((points < self.feature_min - margin) | (points > self.feature_max + margin), axis=1)
+
+        box = box_measure(Z)
+        if symmetrize_z2:
+            mirror = np.ascontiguousarray(Z[:, [0, 1, 2, 4, 3]] * [1.0, -1.0, -1.0, 1.0, 1.0])
+            mirror_mean, mirror_std, mirror_latent_std, mirror_dist = self._predict_raw(
+                mirror, direct_distances=True,
+            )
+            mean = 0.5 * (mean + mirror_mean * [1.0, -1.0, -1.0])
+            std = 0.5 * (std + mirror_std)
+            latent_std = 0.5 * (latent_std + mirror_latent_std)
+            min_std_dist = np.minimum(min_std_dist, mirror_dist)
+            box = np.minimum(box, box_measure(mirror))
         raw_mean = mean.copy()
+
+        threshold = self.ood_max_nearest_std_dist
+        if smooth_ood:
+            ratio = smooth_ood_inner_ratio
+            if not 0.0 < ratio < 1.0:
+                ratio = DEFAULT_SMOOTH_OOD_INNER_RATIO
+            inner = ratio * threshold
+            t_dist = np.zeros_like(min_std_dist)
+            np.divide(
+                min_std_dist - inner, (1.0 - ratio) * threshold, out=t_dist,
+                where=(min_std_dist > inner) & (min_std_dist < threshold),
+            )
+            t_dist[min_std_dist >= threshold] = 1.0
+            t = np.maximum(np.clip(t_dist, 0.0, 1.0), box)
+            ood = invalid | (t > 0.0)
+            fallback_zero = ood_fallback_zero & (invalid | (t >= 1.0))
+            if ood_fallback_zero:
+                remaining = 1.0 - t
+                mean *= (remaining * remaining * (1.0 + 2.0 * t))[:, None]
+        else:
+            ood = invalid | box | (min_std_dist > threshold)
+            fallback_zero = ood_fallback_zero & ood
+
         if apply_clip:
             lo = self.residual_clip_bounds[:, 0][None, :]
             hi = self.residual_clip_bounds[:, 1][None, :]
             clipped = np.any((mean < lo) | (mean > hi), axis=1)
             mean = np.clip(mean, lo, hi)
         else:
-            clipped = np.zeros(Q, dtype=bool)
+            clipped = np.zeros(len(Z), dtype=bool)
 
-        if ood_fallback_zero:
-            mean = np.where(ood[:, None], 0.0, mean)
+        if not smooth_ood and ood_fallback_zero:
+            mean = np.where(fallback_zero[:, None], 0.0, mean)
+
+        if enhanced and np.any(invalid):
+            mean[invalid] = raw_mean[invalid] = std[invalid] = latent_std[invalid] = 0.0
+            min_std_dist[invalid] = np.inf
+            clipped[invalid] = False
 
         if single:
             return {
@@ -511,6 +598,7 @@ class MultiChannelSparseGP:
                 "latent_std": latent_std[0],
                 "ood": bool(ood[0]),
                 "clipped": bool(clipped[0]),
+                "fallback_zero": bool(fallback_zero[0]),
                 "nearest_std_dist": float(min_std_dist[0]),
             }
         return {
@@ -520,6 +608,7 @@ class MultiChannelSparseGP:
             "latent_std": latent_std,
             "ood": ood,
             "clipped": clipped,
+            "fallback_zero": fallback_zero,
             "nearest_std_dist": min_std_dist,
         }
 
@@ -582,6 +671,8 @@ class MultiChannelSparseGP:
     def from_snapshot_dict(cls, doc: dict[str, Any]) -> "MultiChannelSparseGP":
         if doc.get("schema") != GP_SNAPSHOT_SCHEMA:
             raise ValueError(f"unsupported gp snapshot schema: {doc.get('schema')!r}")
+        if doc.get("feature_names", FEATURE_NAMES) != FEATURE_NAMES or doc.get("output_names", OUTPUT_NAMES) != OUTPUT_NAMES:
+            raise ValueError("GP snapshot feature/output order mismatch")
         declared = str(doc.get("snapshot_sha256") or "")
         computed = compute_canonical_binary_sha256(doc)
         if declared and declared != computed:
@@ -589,7 +680,9 @@ class MultiChannelSparseGP:
 
         env = doc["envelope"]
         channels: list[SparseChannelGP] = []
-        for ch in doc["channels"]:
+        for ch, name in zip(doc["channels"], OUTPUT_NAMES, strict=True):
+            if ch.get("output_name", name) != name:
+                raise ValueError("GP snapshot channel order mismatch")
             channels.append(
                 SparseChannelGP(
                     M=int(ch["M"]),

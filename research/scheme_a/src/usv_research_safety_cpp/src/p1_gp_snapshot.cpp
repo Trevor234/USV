@@ -385,9 +385,12 @@ StageResidualEvalResult evaluate_gp_horizon(
     const Eigen::MatrixXd & traj_x,
     const Eigen::MatrixXd & traj_u,
     bool ood_fallback_zero,
-    const OracleHydroSpec * oracle)
+    const OracleHydroSpec * oracle,
+    p1_gp::GpPredictOptions gp_options)
 {
   StageResidualEvalResult out;
+  gp_options.ood_fallback_zero = ood_fallback_zero;
+  gp_options.compute_variance = false;
   if (traj_x.rows() != 6 || traj_x.cols() != kHorizonSteps + 1 ||
       traj_u.rows() != 2 || traj_u.cols() != kHorizonSteps)
   {
@@ -410,8 +413,7 @@ StageResidualEvalResult evaluate_gp_horizon(
     {
       const std::array<double, 5> z{
           traj_x(3, k), traj_x(4, k), traj_x(5, k), traj_u(0, k), traj_u(1, k)};
-      const auto pred = model.predict(z, /*apply_clip=*/true, ood_fallback_zero,
-                                      /*compute_variance=*/false);
+      const auto pred = model.predict(z, gp_options);
       record_gp_stage(out, k, pred);
     }
   }
@@ -437,8 +439,11 @@ void build_gp_rollout_guess(
     Eigen::MatrixXd & out_x,
     Eigen::MatrixXd & out_u,
     const OracleHydroSpec * oracle,
-    StageResidualEvalResult * out_eval)
+    StageResidualEvalResult * out_eval,
+    p1_gp::GpPredictOptions gp_options)
 {
+  gp_options.ood_fallback_zero = ood_fallback_zero;
+  gp_options.compute_variance = false;
   out_x.resize(6, kHorizonSteps + 1);
   out_u.resize(2, kHorizonSteps);
 
@@ -515,8 +520,7 @@ void build_gp_rollout_guess(
     if (!use_oracle)
     {
       const auto pred = model.predict(
-          {x(3), x(4), x(5), u_cand(0), u_cand(1)}, /*apply_clip=*/true,
-          ood_fallback_zero, /*compute_variance=*/false);
+          {x(3), x(4), x(5), u_cand(0), u_cand(1)}, gp_options);
       if (out_eval != nullptr)
       {
         record_gp_stage(*out_eval, k, pred);

@@ -193,6 +193,13 @@ GpResidualModel GpResidualModel::from_json_string(
   {
     throw std::runtime_error("GP snapshot input/output dims must be 5 and 3");
   }
+  const nlohmann::json feature_names = {"u", "v", "r", "T_L_executed", "T_R_executed"};
+  const nlohmann::json output_names = {"delta_u_residual", "delta_v_residual", "delta_r_residual"};
+  if (doc.value("feature_names", feature_names) != feature_names ||
+      doc.value("output_names", output_names) != output_names)
+  {
+    throw std::runtime_error("GP snapshot feature/output order mismatch");
+  }
 
   const std::string declared_sha = doc.at("snapshot_sha256").get<std::string>();
   if (declared_sha.size() != 64)
@@ -254,6 +261,10 @@ GpResidualModel GpResidualModel::from_json_string(
   for (std::size_t c = 0; c < kOutputDim; ++c)
   {
     const auto & jc = chs[c];
+    if (jc.value("output_name", output_names[c]) != output_names[c])
+    {
+      throw std::runtime_error("GP snapshot channel order mismatch");
+    }
     GpChannelModel ch;
     ch.M = jc.at("M").get<std::size_t>();
     if (ch.M == 0 || ch.M > kMaxInducing)
@@ -358,39 +369,13 @@ GpResidualModel GpResidualModel::from_json_string(
   return model;
 }
 
-GpPrediction GpResidualModel::predict(
-    const std::array<double, 5> & z,
-    bool apply_clip,
-    bool ood_fallback_zero,
-    bool compute_variance) const noexcept
+GpPrediction GpResidualModel::predict_raw(
+    const std::array<double, 5> & z, bool compute_variance) const noexcept
 {
   GpPrediction out;
-  if (zero_fallback_)
-  {
-    out.fallback_zero = true;
-    return out;
-  }
-
-  for (double val : z)
-  {
-    if (!std::isfinite(val))
-    {
-      out.ood = true;
-      out.fallback_zero = ood_fallback_zero;
-      out.nearest_std_dist = std::numeric_limits<double>::infinity();
-      return out;
-    }
-  }
-
-  bool box_ood = false;
   std::array<double, kInputDim> z_std{};
   for (std::size_t d = 0; d < kInputDim; ++d)
   {
-    const double margin = 0.25 * (feature_max_[d] - feature_min_[d]);
-    if (z[d] < (feature_min_[d] - margin) || z[d] > (feature_max_[d] + margin))
-    {
-      box_ood = true;
-    }
     z_std[d] = (z[d] - x_mean_[d]) / x_std_[d];
   }
 
@@ -403,7 +388,6 @@ GpPrediction GpResidualModel::predict(
     if (ch.y_std_scale <= 1e-11)
     {
       out.raw_mean[c] = 0.0;
-      out.mean[c] = 0.0;
       if (compute_variance)
       {
         out.latent_std[c] = 1e-12;
@@ -444,7 +428,6 @@ GpPrediction GpResidualModel::predict(
     }
 
     out.raw_mean[c] = mu_c;
-    out.mean[c] = mu_c;
 
     if (compute_variance)
     {
@@ -481,9 +464,115 @@ GpPrediction GpResidualModel::predict(
   }
 
   out.nearest_std_dist = std::isfinite(min_std_dist_sq) ? std::sqrt(min_std_dist_sq) : min_std_dist_sq;
-  out.ood = box_ood || (out.nearest_std_dist > ood_max_nearest_std_dist_);
+  return out;
+}
 
-  if (apply_clip)
+GpPrediction GpResidualModel::predict(
+    const std::array<double, 5> & z, bool apply_clip, bool ood_fallback_zero,
+    bool compute_variance) const noexcept
+{
+  return predict(z, GpPredictOptions{apply_clip, ood_fallback_zero, compute_variance});
+}
+
+GpPrediction GpResidualModel::predict(
+    const std::array<double, 5> & z, const GpPredictOptions & options) const noexcept
+{
+  GpPrediction out;
+  if (zero_fallback_)
+  {
+    out.fallback_zero = true;
+    return out;
+  }
+  for (double val : z)
+  {
+    if (!std::isfinite(val))
+    {
+      out.ood = true;
+      out.fallback_zero = options.ood_fallback_zero;
+      out.nearest_std_dist = std::numeric_limits<double>::infinity();
+      return out;
+    }
+  }
+
+  const auto box_overshoot = [&](const std::array<double, 5> & x) {
+      double overshoot = 0.0;
+      for (std::size_t d = 0; d < kInputDim; ++d)
+      {
+        const double lo = feature_min_[d];
+        const double hi = feature_max_[d];
+        const double margin = 0.25 * (hi - lo);
+        if (!options.smooth_ood)
+        {
+          // Compare expanded bounds directly to retain the legacy rounding at the edges.
+          if (x[d] < lo - margin || x[d] > hi + margin) return 1.0;
+        }
+        else if (x[d] < lo || x[d] > hi)
+        {
+          if (margin <= 0.0 || x[d] <= lo - margin || x[d] >= hi + margin) return 1.0;
+          const double excess = std::max(lo - x[d], x[d] - hi);
+          overshoot = std::max(overshoot, excess / margin);
+        }
+      }
+      return overshoot;
+    };
+
+  out = predict_raw(z, options.compute_variance);
+  double box = box_overshoot(z);
+  if (options.symmetrize_z2)
+  {
+    const std::array<double, 5> mirror{z[0], -z[1], -z[2], z[4], z[3]};
+    const auto reflected = predict_raw(mirror, options.compute_variance);
+    out.raw_mean[0] = 0.5 * (out.raw_mean[0] + reflected.raw_mean[0]);
+    for (std::size_t c = 1; c < kOutputDim; ++c)
+    {
+      out.raw_mean[c] = 0.5 * (out.raw_mean[c] - reflected.raw_mean[c]);
+    }
+    if (options.compute_variance)
+    {
+      for (std::size_t c = 0; c < kOutputDim; ++c)
+      {
+        out.std[c] = 0.5 * (out.std[c] + reflected.std[c]);
+        out.latent_std[c] = 0.5 * (out.latent_std[c] + reflected.latent_std[c]);
+      }
+    }
+    out.nearest_std_dist = std::min(out.nearest_std_dist, reflected.nearest_std_dist);
+    box = std::min(box, box_overshoot(mirror));
+  }
+
+  out.mean = out.raw_mean;
+  const double threshold = ood_max_nearest_std_dist_;
+  if (options.smooth_ood)
+  {
+    double ratio = options.smooth_ood_inner_ratio;
+    if (!(ratio > 0.0 && ratio < 1.0)) ratio = GpPredictOptions{}.smooth_ood_inner_ratio;
+    const double inner = ratio * threshold;
+    const double distance = out.nearest_std_dist;
+    double t_dist = 0.0;
+    if (distance >= threshold)
+    {
+      t_dist = 1.0;
+    }
+    else if (distance > inner)
+    {
+      t_dist = std::clamp((distance - inner) / ((1.0 - ratio) * threshold), 0.0, 1.0);
+    }
+    const double t = std::max(t_dist, box);
+    out.ood = t > 0.0;
+    out.fallback_zero = options.ood_fallback_zero && t >= 1.0;
+    if (options.ood_fallback_zero)
+    {
+      const double remaining = 1.0 - t;
+      const double weight = remaining * remaining * (1.0 + 2.0 * t);
+      for (double & mean : out.mean) mean *= weight;
+    }
+  }
+  else
+  {
+    out.ood = box > 0.0 || out.nearest_std_dist > threshold;
+    out.fallback_zero = out.ood && options.ood_fallback_zero;
+  }
+
+  if (options.apply_clip)
   {
     for (std::size_t c = 0; c < kOutputDim; ++c)
     {
@@ -497,10 +586,9 @@ GpPrediction GpResidualModel::predict(
     }
   }
 
-  if (out.ood && ood_fallback_zero)
+  if (!options.smooth_ood && out.fallback_zero)
   {
     out.mean = {0.0, 0.0, 0.0};
-    out.fallback_zero = true;
   }
 
   return out;

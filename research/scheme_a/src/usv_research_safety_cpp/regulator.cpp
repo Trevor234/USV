@@ -108,6 +108,9 @@ class Regulator final:public rclcpp::Node {
      const auto gp_sched_file=declare_parameter<std::string>("gp_schedule_file","");
      const auto gp_sched_sha=declare_parameter<std::string>("gp_schedule_sha256","");
      gp_allow_ood_fallback_zero_=declare_parameter<bool>("gp_allow_ood_fallback_zero",true);
+     gp_options_.symmetrize_z2=declare_parameter<bool>("gp_symmetrize_z2",false);
+     gp_options_.smooth_ood=declare_parameter<bool>("gp_smooth_ood",false);
+     gp_options_.smooth_ood_inner_ratio=declare_parameter<double>("gp_smooth_ood_inner_ratio",0.75);
      oracle_plant_file_=declare_parameter<std::string>("oracle_plant_file","");
      align_tick_to_plant_origin_=declare_parameter<bool>("align_tick_to_plant_origin",false);
      tick_phase_offset_ns_=declare_parameter<int64_t>("tick_phase_offset_ns",10000000LL);
@@ -597,7 +600,7 @@ expected_worker_pid_=declare_parameter<int64_t>("worker_pid",0);
     p1_gp_snap::build_gp_rollout_guess(
         x0,ref,anchor,params_.hydro,params_.dt,params_.T_min,params_.T_max,
         params_.dT_max,gp_sel.entry->model,gp_allow_ood_fallback_zero_,
-        prev_x,prev_u,tick_shift,traj_x,traj_u,oracle_ptr,&gp_eval);
+        prev_x,prev_u,tick_shift,traj_x,traj_u,oracle_ptr,&gp_eval,gp_options_);
     const int64_t t_r1 = p1::monotonic_ns();
     // The rollout timing includes residual evaluation.
     if(timing){timing->rollout_ms=(t_r1-t_r0)/1e6;timing->eval_ms=0.0;}
@@ -1392,6 +1395,7 @@ expected_worker_pid_=declare_parameter<int64_t>("worker_pid",0);
   std::unique_ptr<p1::CapabilityLease> capability_lease_;
   std::mutex mutex_,prep_mutex_;std::condition_variable prep_cv_;std::optional<Preparation> pending_;std::thread prep_,tick_;std::atomic<bool> prep_stop_{false},finished_{false},stopping_{false},normal_complete_{true},worker_unusable_{false},worker_valid_{false};std::unique_ptr<Sink> sink_;
   std::string diag_file_;std::unique_ptr<p1_clock_diag::BoundedTrace<kCallbackTraceCapacity>> diag_callbacks_;std::unique_ptr<p1_clock_diag::BoundedTrace<kTickTraceCapacity>> diag_tick_;std::unique_ptr<p1_clock_diag::Diagnostics> diag_;
+  p1_gp::GpPredictOptions gp_options_{};
   p1::ResourceLimits resources_;model_reference::Registry registry_;model_reference::Grid grid_;model_reference::Options model_options_{};p1_gp_snap::GpSnapshotRegistry gp_registry_{};std::string nominal_hydro_sha_,oracle_plant_file_,oracle_actual_sha_;p1_gp_snap::OracleHydroSpec oracle_spec_{};bool gp_allow_ood_fallback_zero_=true;bool align_tick_to_plant_origin_=false;int64_t tick_phase_offset_ns_=10000000LL;bool ppo_enabled_=false;double ppo_lambda_pi_=0.0;std::string ppo_expected_policy_sha_,ppo_expected_obs_contract_;int64_t ppo_max_age_ns_=450000000LL;std::deque<ProposalEntry> proposals_;Eigen::MatrixXd last_cand_x_,last_cand_u_;uint64_t last_cand_tick_=0;RunVersion version_;p1::Anchor anchor_;p1::Admission admission_;std::shared_ptr<const p1::Candidate> candidate_;std::deque<p1::Job> jobs_;std::deque<usv_mpc::HeldInputEvent> history_;std::deque<p1::PublicationEvent> publication_history_;uint64_t legacy_sequence_=0;std::shared_ptr<const usv_mpc::ReferenceInput> ref_;usv_mpc::Vector6d state_=usv_mpc::Vector6d::Zero();
   uint64_t current_tick_=0,job_id_=0,decision_seq_=0,odom_received_=0,imu_received_=0,odom_seq_=0,imu_seq_=0,path_seq_=0,profile_seq_=0,worker_active_=0,last_controlled_receipt_seq_=0;int64_t worker_active_since_=0,odom_stamp_=0,imu_stamp_=0,odom_receive_=0,imu_receive_=0,clock_receive_=0,sim_=0,last_clock_advance_=0,last_accepted_=0;bool mixed_=false;std::atomic<bool> paused_{false},rtf_valid_{false};double rtf_=0;p1::ClockWindow clock_window_;std::deque<Declared> declared_history_;
   rclcpp::Publisher<p1::Job>::SharedPtr job_pub_;rclcpp::Publisher<usv_research_interfaces::msg::PlantCommand>::SharedPtr plant_pub_;uint64_t plant_sequence_=0;rclcpp::Subscription<usv_research_interfaces::msg::PlantReceipt>::SharedPtr receipt_sub_;rclcpp::Subscription<usv_research_interfaces::msg::PlantHoldClose>::SharedPtr hold_close_sub_;p1_receipt::ReceiptAnchor receipts_{};std::string plant_producer_;bool command_pending_=false;uint64_t pending_execution_before_=0;uint64_t pending_sequence_=0;rclcpp::Publisher<p1::Decision>::SharedPtr decision_pub_;rclcpp::Publisher<std_msgs::msg::Float64>::SharedPtr left_,right_;

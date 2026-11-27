@@ -8,6 +8,8 @@
 #include <cstdint>
 #include <cstring>
 #include <fstream>
+#include <limits>
+#include <random>
 #include <stdexcept>
 #include <string>
 
@@ -72,7 +74,8 @@ private:
 };
 
 std::string make_signed_snapshot_json(
-    const std::string & id_override = "unit_test_gp", double y_std_scale = 0.04)
+    const std::string & id_override = "unit_test_gp", double y_std_scale = 0.04,
+    double distance_threshold = 4.5)
 {
   const nlohmann::json zm = {{-0.5, 0.0, 0.0, -0.5, -0.5}, {0.5, 0.1, -0.1, 0.5, 0.5}};
   const nlohmann::json ls = {1.2, 1.5, 1.0, 2.0, 2.0};
@@ -100,9 +103,9 @@ std::string make_signed_snapshot_json(
   ch3["output_unit"] = "rad/s";
 
   const nlohmann::json xm = {0.6, 0.0, 0.0, 6.0, 6.0};
-  const nlohmann::json xs = {0.25, 0.1, 0.1, 3.0, 3.0};
-  const nlohmann::json fmin = {0.0, -0.4, -0.4, -5.0, -5.0};
-  const nlohmann::json fmax = {1.2, 0.4, 0.4, 18.0, 18.0};
+  const nlohmann::json xs = {0.25, 0.125, 0.125, 3.0, 3.0};
+  const nlohmann::json fmin = {0.0, -0.4, -0.4, -5.0, -6.0};
+  const nlohmann::json fmax = {1.2, 0.4, 0.4, 18.0, 15.0};
   const nlohmann::json clips = {{-0.35, 0.35}, {-0.35, 0.35}, {-0.35, 0.35}};
 
   nlohmann::json body = {
@@ -126,7 +129,7 @@ std::string make_signed_snapshot_json(
           {"feature_max", fmax},
           {"feature_q01", {0.05, -0.35, -0.35, -3.0, -3.0}},
           {"feature_q99", {1.1, 0.35, 0.35, 16.0, 16.0}},
-          {"ood_max_nearest_std_dist", 4.5},
+          {"ood_max_nearest_std_dist", distance_threshold},
       }},
       {"residual_clip_bounds", clips},
       {"channels", {ch, ch2, ch3}},
@@ -145,7 +148,7 @@ std::string make_signed_snapshot_json(
   for (const auto & v : xs) h.f64(v.get<double>());
   for (const auto & v : fmin) h.f64(v.get<double>());
   for (const auto & v : fmax) h.f64(v.get<double>());
-  h.f64(4.5);
+  h.f64(distance_threshold);
   for (const auto & row : clips)
   {
     h.f64(row[0].get<double>());
@@ -168,6 +171,21 @@ std::string make_signed_snapshot_json(
   }
   body["snapshot_sha256"] = h.finalize();
   return body.dump();
+}
+
+void expect_same_bits(const p1_gp::GpPrediction & lhs, const p1_gp::GpPrediction & rhs)
+{
+  for (std::size_t c = 0; c < lhs.mean.size(); ++c)
+  {
+    EXPECT_EQ(std::memcmp(&lhs.mean[c], &rhs.mean[c], sizeof(double)), 0);
+    EXPECT_EQ(std::memcmp(&lhs.raw_mean[c], &rhs.raw_mean[c], sizeof(double)), 0);
+    EXPECT_EQ(std::memcmp(&lhs.std[c], &rhs.std[c], sizeof(double)), 0);
+    EXPECT_EQ(std::memcmp(&lhs.latent_std[c], &rhs.latent_std[c], sizeof(double)), 0);
+  }
+  EXPECT_EQ(std::memcmp(&lhs.nearest_std_dist, &rhs.nearest_std_dist, sizeof(double)), 0);
+  EXPECT_EQ(lhs.ood, rhs.ood);
+  EXPECT_EQ(lhs.clipped, rhs.clipped);
+  EXPECT_EQ(lhs.fallback_zero, rhs.fallback_zero);
 }
 
 }  // namespace
@@ -236,4 +254,138 @@ TEST(GpPredictor, RejectsTamperedDigestAndMismatchedNominalHash)
   EXPECT_THROW(
       p1_gp::GpResidualModel::from_json_string(doc.dump()),
       std::runtime_error);
+}
+
+TEST(GpPredictor, RejectsSnapshotWithReorderedFeaturesOrChannels)
+{
+  const auto valid = nlohmann::json::parse(make_signed_snapshot_json());
+  auto doc = valid;
+  std::swap(doc["feature_names"][3], doc["feature_names"][4]);
+  EXPECT_THROW(p1_gp::GpResidualModel::from_json_string(doc.dump()), std::runtime_error);
+  doc = valid;
+  std::swap(doc["channels"][1], doc["channels"][2]);
+  EXPECT_THROW(p1_gp::GpResidualModel::from_json_string(doc.dump()), std::runtime_error);
+}
+
+TEST(GpPredictor, DefaultOptionsMatchLegacyBits)
+{
+  const auto model = p1_gp::GpResidualModel::from_json_string(make_signed_snapshot_json());
+  for (const std::array<double, 5> z : {
+      std::array<double, 5>{0.6, 0.0, 0.0, 6.0, 6.0},
+      std::array<double, 5>{5.0, 2.0, 2.0, 40.0, -40.0},
+      std::array<double, 5>{0.6, std::numeric_limits<double>::quiet_NaN(), 0.0, 6.0, 6.0}})
+  {
+    expect_same_bits(model.predict(z), model.predict(z, p1_gp::GpPredictOptions{}));
+    expect_same_bits(model.predict(z, false, false, false),
+                     model.predict(z, p1_gp::GpPredictOptions{false, false, false}));
+  }
+}
+
+TEST(GpPredictor, ReflectionAveragesRawPredictionsAndPreservesParity)
+{
+  const auto model = p1_gp::GpResidualModel::from_json_string(make_signed_snapshot_json());
+  std::mt19937 rng(82);
+  std::uniform_real_distribution<double> uniform(-1.0, 1.0);
+  for (const bool smooth : {false, true})
+  {
+    p1_gp::GpPredictOptions options;
+    options.symmetrize_z2 = true;
+    options.smooth_ood = smooth;
+    for (int i = 0; i < 256; ++i)
+    {
+      const std::array<double, 5> z{
+          0.6 + uniform(rng), 0.5 * uniform(rng), 0.5 * uniform(rng),
+          6.0 + 20.0 * uniform(rng), 6.0 + 20.0 * uniform(rng)};
+      const std::array<double, 5> mirror{z[0], -z[1], -z[2], z[4], z[3]};
+      const auto p = model.predict(z, options);
+      const auto reflected = model.predict(mirror, options);
+      const auto raw = model.predict(z, false, false);
+      const auto raw_mirror = model.predict(mirror, false, false);
+      for (std::size_t c = 0; c < p.mean.size(); ++c)
+      {
+        const double parity = c == 0 ? 1.0 : -1.0;
+        EXPECT_NEAR(p.raw_mean[c], 0.5 * (raw.raw_mean[c] + parity * raw_mirror.raw_mean[c]), 1e-15);
+        EXPECT_NEAR(p.std[c], 0.5 * (raw.std[c] + raw_mirror.std[c]), 1e-15);
+        EXPECT_NEAR(p.latent_std[c], 0.5 * (raw.latent_std[c] + raw_mirror.latent_std[c]), 1e-15);
+        EXPECT_EQ(p.raw_mean[c], parity * reflected.raw_mean[c]);
+        EXPECT_EQ(p.mean[c], parity * reflected.mean[c]);
+        EXPECT_EQ(p.std[c], reflected.std[c]);
+        EXPECT_EQ(p.latent_std[c], reflected.latent_std[c]);
+      }
+      EXPECT_EQ(p.nearest_std_dist, std::min(raw.nearest_std_dist, raw_mirror.nearest_std_dist));
+      EXPECT_EQ(p.nearest_std_dist, reflected.nearest_std_dist);
+      EXPECT_EQ(p.ood, reflected.ood);
+      EXPECT_EQ(p.clipped, reflected.clipped);
+      EXPECT_EQ(p.fallback_zero, reflected.fallback_zero);
+    }
+  }
+}
+
+TEST(GpPredictor, SmoothConfidenceHasFlatEndpointsAtDistanceAndBoxLimits)
+{
+  const auto distance_model = p1_gp::GpResidualModel::from_json_string(
+      make_signed_snapshot_json("distance_ramp", 0.04, 1.0));
+  const auto box_model = p1_gp::GpResidualModel::from_json_string(
+      make_signed_snapshot_json("box_ramp", 0.04, 100.0));
+  for (const bool box : {false, true})
+  {
+    const auto & model = box ? box_model : distance_model;
+    p1_gp::GpPredictOptions options;
+    options.smooth_ood = true;
+    const auto predict = [&](double t) {
+        return model.predict(
+            box ? std::array<double, 5>{1.2 + 0.3 * t, 0.0, 0.0, 4.5, 4.5} :
+            std::array<double, 5>{0.475, -(0.75 + 0.25 * t) * 0.125, 0.0, 4.5, 4.5},
+            options);
+      };
+    const auto weight = [](const p1_gp::GpPrediction & pred) {
+        EXPECT_NE(pred.raw_mean[0], 0.0);
+        return pred.mean[0] / pred.raw_mean[0];
+      };
+    const auto inner = predict(0.0);
+    const auto outer = predict(1.0);
+    EXPECT_EQ(weight(inner), 1.0);
+    EXPECT_FALSE(inner.ood);
+    EXPECT_EQ(weight(outer), 0.0);
+    EXPECT_TRUE(outer.ood);
+    EXPECT_TRUE(outer.fallback_zero);
+    double previous = 1.0;
+    for (int i = 1; i <= 20; ++i)
+    {
+      const double t = i / 20.0;
+      const double current = weight(predict(t));
+      EXPECT_LT(current, previous);
+      EXPECT_NEAR(current, 1.0 - t * t * (3.0 - 2.0 * t), 1e-14);
+      previous = current;
+    }
+    const double h = 1e-5;
+    EXPECT_NEAR((weight(predict(h)) - weight(inner)) / h, 0.0, 4e-5);
+    EXPECT_NEAR((weight(outer) - weight(predict(1.0 - h))) / h, 0.0, 4e-5);
+    EXPECT_NEAR(predict(1.0 - h).mean[0], predict(1.0 + h).mean[0], 1e-11);
+    options.smooth_ood_inner_ratio = std::numeric_limits<double>::quiet_NaN();
+    EXPECT_NEAR(weight(predict(0.5)), 0.5, 1e-14);
+    options.ood_fallback_zero = false;
+    const auto no_fallback = predict(1.0);
+    EXPECT_EQ(no_fallback.mean, no_fallback.raw_mean);
+    EXPECT_TRUE(no_fallback.ood);
+    EXPECT_FALSE(no_fallback.fallback_zero);
+  }
+}
+
+TEST(GpPredictor, HardBoxUsesExpandedBoundsAtFloatingPointEdges)
+{
+  const auto model = p1_gp::GpResidualModel::from_json_string(
+      make_signed_snapshot_json("hard_box", 0.04, 100.0));
+  const double edge = 0.4 + (0.4 - (-0.4)) * 0.25;
+  const double outside = std::nextafter(edge, std::numeric_limits<double>::infinity());
+  for (const bool symmetrize : {false, true})
+  {
+    p1_gp::GpPredictOptions options;
+    options.symmetrize_z2 = symmetrize;
+    EXPECT_FALSE(model.predict({0.6, edge, 0.0, 6.0, 6.0}, options).ood);
+    EXPECT_TRUE(model.predict({0.6, outside, 0.0, 6.0, 6.0}, options).ood);
+    // Only the port-side expanded box admits 21 N.
+    EXPECT_FALSE(model.predict({0.6, 0.0, 0.0, 21.0, 6.0}, options).ood);
+    EXPECT_EQ(model.predict({0.6, 0.0, 0.0, 6.0, 21.0}, options).ood, !symmetrize);
+  }
 }

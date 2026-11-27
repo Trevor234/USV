@@ -43,6 +43,16 @@ struct GpPrediction
   bool fallback_zero = false;
 };
 
+struct GpPredictOptions
+{
+  bool apply_clip = true;
+  bool ood_fallback_zero = true;
+  bool compute_variance = true;
+  bool symmetrize_z2 = false;
+  bool smooth_ood = false;
+  double smooth_ood_inner_ratio = 0.75;
+};
+
 class GpResidualModel
 {
 public:
@@ -63,6 +73,9 @@ public:
       bool ood_fallback_zero = true,
       bool compute_variance = true) const noexcept;
 
+  GpPrediction predict(
+      const std::array<double, 5> & z, const GpPredictOptions & options) const noexcept;
+
   bool is_zero_fallback() const noexcept { return zero_fallback_; }
   const std::string & snapshot_id() const noexcept { return snapshot_id_; }
   const std::string & snapshot_sha256() const noexcept { return snapshot_sha256_; }
@@ -75,6 +88,9 @@ public:
   const std::array<GpChannelModel, 3> & channels() const noexcept { return channels_; }
 
 private:
+  GpPrediction predict_raw(
+      const std::array<double, 5> & z, bool compute_variance) const noexcept;
+
   bool zero_fallback_ = true;
   std::string snapshot_id_{"zero_fallback"};
   std::string snapshot_sha256_;
