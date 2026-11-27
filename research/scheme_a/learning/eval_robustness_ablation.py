@@ -381,10 +381,14 @@ def run_robustness_episode(
                 target_state = nominal_dyn.forward(x_obs, u_held)
             else:
                 if prev_obs is not None:
-                    dob.update(prev_obs, prev_executed, x_obs, prev_gp_res, DT)
+                    if not dob.update(prev_obs, prev_executed, x_obs, prev_gp_res, DT):
+                        dob.reset()
                 target_state = controller.predict_delayed_state(x_obs, u_held)
                 prev_obs, prev_executed = x_obs, u_held
-                prev_gp_res = controller.gp_step_residual(x_obs, u_held)
+                x_gp = controller.observer_state(x_obs)
+                if dob.has_velocity_estimate() and not dob.config.filter_velocity_for_mpc:
+                    x_gp[3:6] = dob.filtered_velocity()
+                prev_gp_res = controller.gp_step_residual(x_gp, u_held)
             tick_shift = 0 if prev_cmd_tick is None else tick - prev_cmd_tick
             try:
                 u_raw, diag = controller.step(

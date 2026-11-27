@@ -373,13 +373,14 @@ def test_z2_gp_dob_rollout_feedback_is_exact_under_mirrored_turn_and_wrench():
         state, held = np.zeros(6), np.zeros(2)
         states, controls, corrections = [], [], []
         for tick in range(25):
+            x_gp = controller.observer_state(state)
             target = controller.predict_delayed_state(state, held)
             ref = build_frozen_reference(target, path, profile, projection_mode="polyline_time")
             _, commands, combined, _ = build_gp_rollout_guess(
                 target, ref, held, hydro, gp, dob=dob, return_eval=True, **gp_options,
             )
             next_state = forward_with_wrench(nominal, state, held, wrench, t0_s=tick * DT)
-            assert dob.update(state, held, next_state, controller.gp_step_residual(state, held), DT)
+            assert dob.update(state, held, next_state, controller.gp_step_residual(x_gp, held), DT)
             states.append(next_state)
             controls.append(held)
             corrections.append(combined)

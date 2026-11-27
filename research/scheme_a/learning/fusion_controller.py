@@ -39,8 +39,8 @@ def _clip(v: float, lo: float, hi: float) -> float:
 @dataclass(frozen=True)
 class WorldFrameDOBConfig:
     enabled: bool = False
-    alpha_force: float = 0.15
-    alpha_moment: float = 0.15
+    pole_force: float = 0.85
+    pole_moment: float = 0.85
     max_force_n: float = 8.0
     max_moment_nm: float = 2.0
     max_innov_force_n: float = 15.0
@@ -48,10 +48,11 @@ class WorldFrameDOBConfig:
     min_dt_s: float = 0.05
     max_dt_s: float = 0.5
     compensate_delay_prediction: bool = True
+    filter_velocity_for_mpc: bool = True
 
 
 class WorldFrameDOB:
-    """Estimate an unmodeled world-frame wrench from an admitted state transition."""
+    """Estimate body velocity and an unmodeled world-frame wrench from admitted transitions."""
 
     def __init__(self, hydro=None, config: WorldFrameDOBConfig = WorldFrameDOBConfig()):
         from usv_rl.dynamics import HydroParams
@@ -69,13 +70,20 @@ class WorldFrameDOB:
         limits = (config.max_force_n, config.max_moment_nm,
                   config.max_innov_force_n, config.max_innov_moment_nm)
         if self.enabled and (
-            not 0.0 <= config.alpha_force <= 1.0
-            or not 0.0 <= config.alpha_moment <= 1.0
+            not 0.0 < config.pole_force < 1.0
+            or not 0.0 < config.pole_moment < 1.0
             or not all(math.isfinite(limit) and limit >= 0.0 for limit in limits)
             or not (0.0 < config.min_dt_s <= config.max_dt_s and math.isfinite(config.max_dt_s))
             or not all(math.isfinite(v) and v != 0.0 for v in (self._m11, self._det2))
         ):
-            raise ValueError("invalid world-frame DOB configuration or mass matrix")
+            raise ValueError("invalid world-frame ESO configuration or mass matrix")
+        self._l1 = np.array([
+            1.0 - config.pole_force * config.pole_force,
+            1.0 - config.pole_force * config.pole_force,
+            1.0 - config.pole_moment * config.pole_moment,
+        ])
+        self._l2_force = (1.0 - config.pole_force) * (1.0 - config.pole_force)
+        self._l2_moment = (1.0 - config.pole_moment) * (1.0 - config.pole_moment)
         self.reset()
 
     @property
@@ -90,12 +98,20 @@ class WorldFrameDOB:
     def moment_r(self) -> float:
         return self._moment
 
+    def has_velocity_estimate(self) -> bool:
+        return self._has_nu_hat
+
+    def filtered_velocity(self) -> np.ndarray:
+        return self._nu_hat.copy()
+
     @property
     def updates(self) -> int:
         return self._updates
 
     def reset(self) -> None:
         self._fx = self._fy = self._moment = 0.0
+        self._nu_hat = np.zeros(3)
+        self._has_nu_hat = False
         self._updates = 0
 
     @staticmethod
@@ -118,20 +134,29 @@ class WorldFrameDOB:
         )
         if not all(np.isfinite(values).all() for values in (prev, control, curr, gp)):
             return False
+        x_prev_hat = prev.copy()
+        if self._has_nu_hat:
+            x_prev_hat[3:6] = self._nu_hat
         nominal = USVDynamicModel(dt=dt_s, rk4_substeps=RK4_SUBSTEPS, params=self.hydro)
-        e_u, e_v, e_r = map(float, curr[3:6] - (nominal.forward(prev, control)[3:6] + gp))
+        nu_pred = (nominal.forward(x_prev_hat, control)[3:6] + gp
+                   + self.stage_velocity_residual(float(prev[2]), dt_s))
+        innovation = curr[3:6] - nu_pred
+        nu_hat = nu_pred + self._l1 * innovation
+        e_u, e_v, e_r = map(float, innovation)
         f_u = self._m11 * e_u / dt_s
         f_v = (self._m22 * e_v + self._m23 * e_r) / dt_s
         moment = (self._m32 * e_v + self._m33 * e_r) / dt_s
         c, s = math.cos(prev[2]), math.sin(prev[2])
         fx, fy = c * f_u - s * f_v, s * f_u + c * f_v
-        if not math.isfinite(math.hypot(fx, fy)) or not math.isfinite(moment):
+        if not np.isfinite(nu_hat).all() or not math.isfinite(math.hypot(fx, fy)) or not math.isfinite(moment):
             return False
+        self._nu_hat = nu_hat
+        self._has_nu_hat = True
         fx, fy = self._clamp_force(fx, fy, cfg.max_innov_force_n)
         moment = _clip(moment, -cfg.max_innov_moment_nm, cfg.max_innov_moment_nm)
-        self._fx = (1.0 - cfg.alpha_force) * self._fx + cfg.alpha_force * fx
-        self._fy = (1.0 - cfg.alpha_force) * self._fy + cfg.alpha_force * fy
-        self._moment = (1.0 - cfg.alpha_moment) * self._moment + cfg.alpha_moment * moment
+        self._fx += self._l2_force * fx
+        self._fy += self._l2_force * fy
+        self._moment += self._l2_moment * moment
         self._fx, self._fy = self._clamp_force(self._fx, self._fy, cfg.max_force_n)
         self._moment = _clip(self._moment, -cfg.max_moment_nm, cfg.max_moment_nm)
         self._updates += 1
@@ -521,7 +546,7 @@ class FusionController:
         self._pending: dict[str, Any] | None = None
 
     def gp_step_residual(self, x: np.ndarray, u: np.ndarray) -> np.ndarray:
-        """GP-only correction for one nominal tick at the observed state and held command."""
+        """GP-only correction for one nominal tick at the supplied state and held command."""
         mean, _ = _predict_gp_stage(
             self.gp, self.gp_predict, [x[3], x[4], x[5], u[0], u[1]],
             symmetrize_z2=self.symmetrize_z2, smooth_ood=self.smooth_ood,
@@ -529,17 +554,25 @@ class FusionController:
         )
         return mean
 
+    def observer_state(self, x_obs: np.ndarray) -> np.ndarray:
+        x_in = x_obs.copy()
+        if (self.dob is not None and self.dob.enabled and self.dob.config.filter_velocity_for_mpc
+                and self.dob.has_velocity_estimate()):
+            x_in[3:6] = self.dob.filtered_velocity()
+        return x_in
+
     def predict_delayed_state(
         self, x_obs: np.ndarray, u_held: np.ndarray, dt: float = DT,
     ) -> np.ndarray:
         from usv_rl.dynamics import USVDynamicModel
 
         nominal = USVDynamicModel(dt=dt, rk4_substeps=RK4_SUBSTEPS, params=self.hydro)
-        x_nom = nominal.forward(x_obs, u_held)
+        x_in = self.observer_state(x_obs)
+        x_nom = nominal.forward(x_in, u_held)
         if (self.dob is not None and self.dob.enabled
                 and self.dob.config.compensate_delay_prediction and math.isfinite(dt) and dt > 0.0):
-            mean = self.gp_step_residual(x_obs, u_held) * (dt / DT)
-            x_nom[3:6] += _add_dob_residual(self.gp, mean, self.dob, float(x_obs[2]), dt)
+            mean = self.gp_step_residual(x_in, u_held) * (dt / DT)
+            x_nom[3:6] += _add_dob_residual(self.gp, mean, self.dob, float(x_in[2]), dt)
         return x_nom
 
     def last_stage_residual(self, stage: int = 0) -> np.ndarray:

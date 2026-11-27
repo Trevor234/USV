@@ -105,8 +105,8 @@ class Regulator final:public rclcpp::Node {
     params_=p1::solver_params(c_);
     p1_dob::WorldFrameDobConfig dob_config;
     dob_config.enabled = declare_parameter<bool>("dob_enabled", dob_config.enabled);
-    dob_config.alpha_force = declare_parameter<double>("dob_alpha_force", dob_config.alpha_force);
-    dob_config.alpha_moment = declare_parameter<double>("dob_alpha_moment", dob_config.alpha_moment);
+    dob_config.pole_force = declare_parameter<double>("dob_pole_force", dob_config.pole_force);
+    dob_config.pole_moment = declare_parameter<double>("dob_pole_moment", dob_config.pole_moment);
     dob_config.max_force_n = declare_parameter<double>("dob_max_force_n", dob_config.max_force_n);
     dob_config.max_moment_nm = declare_parameter<double>("dob_max_moment_nm", dob_config.max_moment_nm);
     dob_config.max_innov_force_n =
@@ -115,6 +115,8 @@ class Regulator final:public rclcpp::Node {
         declare_parameter<double>("dob_max_innov_moment_nm", dob_config.max_innov_moment_nm);
     dob_config.compensate_delay_prediction =
         declare_parameter<bool>("dob_compensate_delay", dob_config.compensate_delay_prediction);
+    dob_config.filter_velocity_for_mpc =
+        declare_parameter<bool>("dob_filter_velocity", dob_config.filter_velocity_for_mpc);
     dob_ = p1_dob::WorldFrameDob(params_.hydro, dob_config);
     {const auto gp_snap_file=declare_parameter<std::string>("gp_snapshot_file","");
      const auto gp_snap_sha=declare_parameter<std::string>("gp_snapshot_sha256","");
@@ -630,17 +632,23 @@ expected_worker_pid_=declare_parameter<int64_t>("worker_pid",0);
     if(dob_prev_){
       const auto & prev=*dob_prev_;
       const double dt=(s.odom_stamp-prev.stamp_ns)/1e9;
+      bool updated=false;
       if(dt>=dob_.config().min_dt_s&&dt<=dob_.config().max_dt_s){
         if(const auto command=dob_transition_control_locked(s,prev.stamp_ns)){
-          Eigen::Vector3d gp=gp_velocity_residual(prev.gp,prev.state,*command)*(dt/params_.dt);
+          // The ESO always propagates its internal velocity, independently of the MPC filter.
+          auto prev_hat=prev.state;
+          if(dob_.has_velocity_estimate())prev_hat.tail<3>()=dob_.filtered_velocity();
+          Eigen::Vector3d gp=gp_velocity_residual(prev.gp,prev_hat,*command)*(dt/params_.dt);
           if(oracle_spec_.enabled){
-            const auto nom=usv_mpc::USVDynamicModel(dt,4,oracle_spec_.nominal).forward(prev.state,*command);
-            const auto act=usv_mpc::USVDynamicModel(dt,4,oracle_spec_.actual).forward(prev.state,*command);
+            const auto nom=usv_mpc::USVDynamicModel(dt,4,oracle_spec_.nominal).forward(prev_hat,*command);
+            const auto act=usv_mpc::USVDynamicModel(dt,4,oracle_spec_.actual).forward(prev_hat,*command);
             gp=act.tail<3>()-nom.tail<3>();
           }
-          dob_.update(prev.state,*command,s.state,gp,dt);
+          updated=dob_.update(prev.state,*command,s.state,gp,dt);
         }
       }
+      // The next transition starts at this observation, so discard estimates that could not reach it.
+      if(!updated)dob_.reset();
     }
     dob_prev_=DobSample{s.state,s.odom_seq,s.odom_stamp,gp_registry_.resolve(observation_tick).entry};
     s.dob=dob_;
@@ -653,6 +661,8 @@ expected_worker_pid_=declare_parameter<int64_t>("worker_pid",0);
     for(const auto & e:hist)if(e.sim_ns<=s.odom_stamp){initial[e.channel]=e.value;found[e.channel]=true;}
     if(mode_!="no_output"&&(!found[0]||!found[1]))return false;
     const auto & hydro=oracle_spec_.enabled?oracle_spec_.actual:params_.hydro;
+    if(s.dob&&s.dob->enabled()&&s.dob->config().filter_velocity_for_mpc&&s.dob->has_velocity_estimate())
+      s.state.tail<3>()=s.dob->filtered_velocity();
     const bool compensate=s.dob&&s.dob->config().compensate_delay_prediction&&target_sim>s.odom_stamp;
     const usv_mpc::Vector6d observed=compensate?s.state:usv_mpc::Vector6d::Zero().eval();
     if(!usv_mpc::propagate_publisher_nominal(s.state,s.odom_stamp,target_sim,initial,hist,hydro))

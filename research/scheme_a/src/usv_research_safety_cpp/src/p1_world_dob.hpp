@@ -15,8 +15,8 @@ namespace p1_dob
 struct WorldFrameDobConfig
 {
   bool enabled = false;
-  double alpha_force = 0.15;
-  double alpha_moment = 0.15;
+  double pole_force = 0.85;
+  double pole_moment = 0.85;
   double max_force_n = 8.0;
   double max_moment_nm = 2.0;
   double max_innov_force_n = 15.0;
@@ -24,6 +24,7 @@ struct WorldFrameDobConfig
   double min_dt_s = 0.05;
   double max_dt_s = 0.5;
   bool compensate_delay_prediction = true;
+  bool filter_velocity_for_mpc = true;
 };
 
 class WorldFrameDob
@@ -34,18 +35,22 @@ public:
   : hydro_(hydro), config_(config),
     m11_(hydro.mass - hydro.Xu_dot), m22_(hydro.mass - hydro.Yv_dot),
     m23_(hydro.mass * hydro.xg - hydro.Yr_dot), m32_(hydro.mass * hydro.xg - hydro.Nv_dot),
-    m33_(hydro.Iz - hydro.Nr_dot), det2_(m22_ * m33_ - m23_ * m32_)
+    m33_(hydro.Iz - hydro.Nr_dot), det2_(m22_ * m33_ - m23_ * m32_),
+    l1_force_(1.0 - config.pole_force * config.pole_force),
+    l2_force_((1.0 - config.pole_force) * (1.0 - config.pole_force)),
+    l1_moment_(1.0 - config.pole_moment * config.pole_moment),
+    l2_moment_((1.0 - config.pole_moment) * (1.0 - config.pole_moment))
   {
     if (enabled() &&
-        (!(config_.alpha_force >= 0.0 && config_.alpha_force <= 1.0) ||
-         !(config_.alpha_moment >= 0.0 && config_.alpha_moment <= 1.0) ||
+        (!(config_.pole_force > 0.0 && config_.pole_force < 1.0) ||
+         !(config_.pole_moment > 0.0 && config_.pole_moment < 1.0) ||
          !nonnegative(config_.max_force_n) || !nonnegative(config_.max_moment_nm) ||
          !nonnegative(config_.max_innov_force_n) || !nonnegative(config_.max_innov_moment_nm) ||
          !(config_.min_dt_s > 0.0 && config_.min_dt_s <= config_.max_dt_s &&
            std::isfinite(config_.max_dt_s)) ||
          !std::isfinite(m11_) || !std::isfinite(det2_) || m11_ == 0.0 || det2_ == 0.0))
     {
-      throw std::invalid_argument("invalid world-frame DOB configuration or mass matrix");
+      throw std::invalid_argument("invalid world-frame ESO configuration or mass matrix");
     }
   }
 
@@ -60,8 +65,14 @@ public:
     {
       return false;
     }
-    const auto nominal = usv_mpc::USVDynamicModel(dt_s, 4, hydro_).forward(prev_state, prev_control);
-    const Eigen::Vector3d e = curr_state.tail<3>() - (nominal.tail<3>() + gp_residual_prev);
+    usv_mpc::Vector6d x_prev_hat = prev_state;
+    if (has_nu_hat_) x_prev_hat.tail<3>() = nu_hat_;
+    const auto nominal = usv_mpc::USVDynamicModel(dt_s, 4, hydro_).forward(x_prev_hat, prev_control);
+    const Eigen::Vector3d nu_pred =
+        nominal.tail<3>() + gp_residual_prev + stage_velocity_residual(prev_state(2), dt_s);
+    const Eigen::Vector3d e = curr_state.tail<3>() - nu_pred;
+    const Eigen::Vector3d nu_hat =
+        nu_pred + Eigen::Vector3d(l1_force_ * e(0), l1_force_ * e(1), l1_moment_ * e(2));
     const double f_u = m11_ * e(0) / dt_s;
     const double f_v = (m22_ * e(1) + m23_ * e(2)) / dt_s;
     double moment = (m32_ * e(1) + m33_ * e(2)) / dt_s;
@@ -69,13 +80,18 @@ public:
     const double s = std::sin(prev_state(2));
     double fx = c * f_u - s * f_v;
     double fy = s * f_u + c * f_v;
-    if (!std::isfinite(std::hypot(fx, fy)) || !std::isfinite(moment)) return false;
+    if (!nu_hat.allFinite() || !std::isfinite(std::hypot(fx, fy)) || !std::isfinite(moment))
+    {
+      return false;
+    }
 
+    nu_hat_ = nu_hat;
+    has_nu_hat_ = true;
     clamp_force(fx, fy, config_.max_innov_force_n);
     moment = std::clamp(moment, -config_.max_innov_moment_nm, config_.max_innov_moment_nm);
-    fx_world_ = (1.0 - config_.alpha_force) * fx_world_ + config_.alpha_force * fx;
-    fy_world_ = (1.0 - config_.alpha_force) * fy_world_ + config_.alpha_force * fy;
-    moment_r_ = (1.0 - config_.alpha_moment) * moment_r_ + config_.alpha_moment * moment;
+    fx_world_ += l2_force_ * fx;
+    fy_world_ += l2_force_ * fy;
+    moment_r_ += l2_moment_ * moment;
     clamp_force(fx_world_, fy_world_, config_.max_force_n);
     moment_r_ = std::clamp(moment_r_, -config_.max_moment_nm, config_.max_moment_nm);
     ++updates_;
@@ -100,12 +116,16 @@ public:
   void reset()
   {
     fx_world_ = fy_world_ = moment_r_ = 0.0;
+    nu_hat_.setZero();
+    has_nu_hat_ = false;
     updates_ = 0;
   }
 
   bool enabled() const { return config_.enabled; }
   Eigen::Vector2d force_world() const { return {fx_world_, fy_world_}; }
   double moment_r() const { return moment_r_; }
+  bool has_velocity_estimate() const { return has_nu_hat_; }
+  Eigen::Vector3d filtered_velocity() const { return nu_hat_; }
   std::uint64_t updates() const { return updates_; }
   const WorldFrameDobConfig & config() const { return config_; }
 
@@ -126,7 +146,10 @@ private:
   usv_mpc::HydroParams hydro_;
   WorldFrameDobConfig config_;
   double m11_, m22_, m23_, m32_, m33_, det2_;
+  double l1_force_, l2_force_, l1_moment_, l2_moment_;
   double fx_world_ = 0.0, fy_world_ = 0.0, moment_r_ = 0.0;
+  Eigen::Vector3d nu_hat_ = Eigen::Vector3d::Zero();
+  bool has_nu_hat_ = false;
   std::uint64_t updates_ = 0;
 };
 
