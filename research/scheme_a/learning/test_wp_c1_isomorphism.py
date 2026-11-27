@@ -1,5 +1,6 @@
 """WP-C1 numerical parity and delayed closed-loop regression tests."""
 from dataclasses import replace
+from hashlib import sha256
 import json
 from pathlib import Path
 import subprocess
@@ -31,43 +32,79 @@ GATE = SmoothGateConfig(enabled=True)
 CONFIDENCE_TEST_GATE = replace(GATE, gp_std_lo=0.0, gp_std_hi=0.04)
 
 
-def _calibration_summary(cte=0.08, energy=9.0, tv=0.9):
+CALIBRATION_BASELINE = dict(zip(phase_c.PAIRED_METRICS, (0.1, 10.0, 10.0, 1.0)))
+
+
+def _calibration_summary(cte=0.08, energy=9.0, tv=0.9, norm_energy=9.0, episodes=144):
+    metrics = dict(zip(phase_c.PAIRED_METRICS, (cte, energy, norm_energy, tv)))
     return {
         "metrics": {
-            "episodes": 144, "success_pct": 100.0, "solver_failure_ticks": 0, "solver_ms_mean": 0.8,
-            phase_c.CTE: cte, phase_c.ENERGY: energy, phase_c.NORM_ENERGY_KEY: 9.0, phase_c.TV: tv,
+            "episodes": episodes, "success_pct": 100.0, "solver_failure_ticks": 0, "solver_ms_mean": 0.8,
+            **metrics,
         },
         "paired": {
-            phase_c.CTE: {"n": 144, "mean_diff": cte - 0.1,
-                          "bootstrap_ci95_high": -0.001, "wilcoxon_p": 0.001},
-            phase_c.ENERGY: {"n": 144, "mean_diff": energy - 10.0},
-            phase_c.NORM_ENERGY_KEY: {"n": 144, "mean_diff": -1.0},
+            key: {"n": episodes, "mean_diff": value - CALIBRATION_BASELINE[key],
+                  "bootstrap_ci95_high": -0.001, "wilcoxon_p": 0.001}
+            for key, value in metrics.items()
         },
     }
+
+
+def _calibration_scopes(pooled):
+    return {phase_c.POOLED: pooled, **{regime: _calibration_summary(episodes=36) for regime in phase_c.REGIMES}}
 
 
 @pytest.mark.parametrize(("columns", "field", "value", "check"), [
     (("metrics",), "success_pct", 99.99, "all_successful"),
     (("metrics",), "solver_failure_ticks", 1, "zero_solver_failures"),
     (("metrics",), "solver_ms_mean", 1.5, "solve_mean_below_1p5_ms"),
-    (("paired", phase_c.CTE), "n", 143, "pooled_cte_significant"),
-    (("paired", phase_c.CTE), "mean_diff", 0.0, "pooled_cte_significant"),
-    (("paired", phase_c.CTE), "bootstrap_ci95_high", 0.0, "pooled_cte_significant"),
-    (("paired", phase_c.CTE), "wilcoxon_p", 0.01, "pooled_cte_significant"),
-    (("paired", phase_c.ENERGY), "mean_diff", 0.01, "raw_energy_non_degrading"),
-    (("paired", phase_c.NORM_ENERGY_KEY), "mean_diff", 0.01, "normalized_energy_non_degrading"),
-    (("metrics",), phase_c.TV, 1.021, "tv_within_2_pct"),
+    (("metrics",), "solver_ms_mean", None, "solve_mean_below_1p5_ms"),
+    (("paired", phase_c.CTE), "n", 143, "pooled_cte_non_degrading"),
+    (("paired", phase_c.CTE), "mean_diff", 0.00001, "pooled_cte_non_degrading"),
+    *[(("paired", metric), field, value, check)
+      for metric, check in ((phase_c.ENERGY, "raw_energy_significant"),
+                            (phase_c.NORM_ENERGY_KEY, "normalized_energy_significant"),
+                            (phase_c.TV, "tv_significant"))
+      for field, value in (("n", 143), ("mean_diff", 0.0), ("bootstrap_ci95_high", 0.0), ("wilcoxon_p", 0.01))],
 ])
 def test_phase_c_deployment_checks(columns, field, value, check):
     summary = _calibration_summary()
-    baseline = {phase_c.TV: 1.0}
-    assert all(phase_c.deployment_checks(summary, baseline).values())
+    scopes = _calibration_scopes(summary)
+    checks = phase_c.deployment_checks(scopes, CALIBRATION_BASELINE)
+    assert len(checks) == 8 and all(checks.values())
     target = summary
     for column in columns:
         target = target[column]
     target[field] = value
-    checks = phase_c.deployment_checks(summary, baseline)
+    checks = phase_c.deployment_checks(scopes, CALIBRATION_BASELINE)
     assert [name for name, passed in checks.items() if not passed] == [check]
+
+
+@pytest.mark.parametrize("regime", phase_c.REGIMES)
+def test_phase_c_cte_checks_accept_zero_pooled_delta_and_one_mm_per_regime(regime):
+    summary = _calibration_summary()
+    summary["paired"][phase_c.CTE].update(mean_diff=0.0, bootstrap_ci95_high=0.01, wilcoxon_p=1.0)
+    scopes = _calibration_scopes(summary)
+    cte = scopes[regime]["paired"][phase_c.CTE]
+    cte["mean_diff"] = 0.001
+    assert all(phase_c.deployment_checks(scopes, CALIBRATION_BASELINE).values())
+    for change in ({"n": 35}, {"mean_diff": 0.00101}):
+        cte.update(n=36, mean_diff=0.001)
+        cte.update(change)
+        checks = phase_c.deployment_checks(scopes, CALIBRATION_BASELINE)
+        assert [name for name, passed in checks.items() if not passed] == ["per_regime_cte_bounded"]
+
+
+def test_phase_c_joint_pareto_gain_weights_four_fractional_changes_equally():
+    baseline = CALIBRATION_BASELINE
+    metrics = _calibration_summary(cte=0.09, energy=8.0, norm_energy=7.0, tv=0.6)["metrics"]
+    assert phase_c.joint_pareto_gain(metrics, baseline) == pytest.approx(0.25)
+    for key in phase_c.PAIRED_METRICS:
+        assert phase_c.joint_pareto_gain({**metrics, key: None}, baseline) is None
+        assert phase_c.joint_pareto_gain({k: v for k, v in metrics.items() if k != key}, baseline) is None
+        assert phase_c.joint_pareto_gain(metrics, {k: v for k, v in baseline.items() if k != key}) is None
+        for value in (None, 0.0, -1.0):
+            assert phase_c.joint_pareto_gain(metrics, {**baseline, key: value}) is None
 
 
 def test_phase_c_checkpoint_validation_prefers_joint_gain_then_s4_dr():
@@ -84,25 +121,22 @@ def test_phase_c_checkpoint_validation_prefers_joint_gain_then_s4_dr():
     assert rank("s4_dr", s4) < rank("best", s4)
 
 
-def test_phase_c_primary_requires_ensemble_and_individual_then_prefers_low_tv():
-    def group(ensemble, seed_summaries):
-        return {
-            "v8_ensemble": {phase_c.POOLED: ensemble},
-            "seeds": {seed: {phase_c.POOLED: summary} for seed, summary in seed_summaries.items()},
-        }
-
-    baseline = {phase_c.CTE: 0.1, phase_c.ENERGY: 10.0, phase_c.TV: 1.0}
-    best_joint_seed = _calibration_summary(cte=0.07, tv=0.95)
-    low_tv_seed = _calibration_summary(cte=0.075, tv=0.85)
-    invalid = _calibration_summary(cte=0.035, energy=10.01)
+def test_phase_c_primary_requires_ensemble_and_individual_then_prefers_pareto_gain():
+    baseline = CALIBRATION_BASELINE
+    best_joint_seed = _calibration_scopes(_calibration_summary(cte=0.05, tv=0.95))
+    low_tv_seed = _calibration_scopes(_calibration_summary(cte=0.075, tv=0.85))
+    invalid = _calibration_scopes(_calibration_summary(cte=0.035))
+    invalid[phase_c.REGIMES[-1]]["paired"][phase_c.CTE]["mean_diff"] = 0.002
     groups = {
-        0.005: group(_calibration_summary(cte=0.085), {42: best_joint_seed}),
-        0.01: group(_calibration_summary(cte=0.070), {42: best_joint_seed, 101: low_tv_seed}),
-        0.02: group(invalid, {42: best_joint_seed}),
+        0.005: {"v8_ensemble": _calibration_scopes(_calibration_summary(cte=0.085)),
+                "seeds": {42: best_joint_seed}},
+        0.01: {"v8_ensemble": _calibration_scopes(_calibration_summary(cte=0.070)),
+               "seeds": {42: best_joint_seed, 101: low_tv_seed, 202: invalid}},
+        0.02: {"v8_ensemble": invalid, "seeds": {42: best_joint_seed}},
     }
     selected = phase_c.select_primary(groups, baseline)
-    assert (selected["lambda_pi"], selected["seed"], selected["ablation_lambda_pi"]) == (0.01, 101, 0.01)
-    groups[0.01]["seeds"] = {42: {phase_c.POOLED: invalid}}
+    assert (selected["lambda_pi"], selected["seed"], selected["ablation_lambda_pi"]) == (0.01, 42, 0.01)
+    groups[0.01]["seeds"] = {42: invalid}
     assert phase_c.select_primary(groups, baseline)["lambda_pi"] == 0.005
     groups.pop(0.005)
     selected = phase_c.select_primary(groups, baseline)
@@ -110,6 +144,14 @@ def test_phase_c_primary_requires_ensemble_and_individual_then_prefers_low_tv():
     groups.pop(0.01)
     selected = phase_c.select_primary(groups, baseline)
     assert (selected["lambda_pi"], selected["seed"], selected["ablation_lambda_pi"]) == (None, None, 0.02)
+
+
+def test_phase_c_primary_breaks_gain_ties_by_authority_then_seed_tv_and_number():
+    higher_tv = _calibration_scopes(_calibration_summary(energy=7.5, tv=0.875))
+    lower_tv = _calibration_scopes(_calibration_summary(energy=8.75, tv=0.75))
+    group = {"v8_ensemble": higher_tv, "seeds": {404: lower_tv, 303: lower_tv, 42: higher_tv}}
+    selected = phase_c.select_primary({0.02: group, 0.01: group}, CALIBRATION_BASELINE)
+    assert (selected["lambda_pi"], selected["seed"], selected["ablation_lambda_pi"]) == (0.01, 303, 0.01)
 
 
 def test_phase_c_ensemble_pairs_regime_episode_and_offset_before_inference():
@@ -124,9 +166,11 @@ def test_phase_c_ensemble_pairs_regime_episode_and_offset_before_inference():
                    for row in (baseline if i % 2 else reversed(baseline))]
             for i, seed in enumerate(phase_c.SEEDS)}
     group = phase_c.group_summary(runs, baseline)
-    cte = group["v8_ensemble"][phase_c.POOLED]["paired"][phase_c.CTE]
-    assert (cte["n"], cte["wins"], cte["ties"], cte["losses"]) == (8, 8, 0, 0)
-    assert cte["mean_diff"] == pytest.approx(-0.205)
+    paired = group["v8_ensemble"][phase_c.POOLED]["paired"]
+    assert tuple(paired) == phase_c.PAIRED_METRICS
+    for stats in paired.values():
+        assert (stats["n"], stats["wins"], stats["ties"], stats["losses"]) == (8, 8, 0, 0)
+        assert stats["mean_diff"] == pytest.approx(-0.205)
     assert group["ensemble_cte_pooled_by_episode_offset"]["n"] == 2
     assert group["five_seed_mean_std"][phase_c.POOLED]["metrics"][phase_c.CTE]["std"] == pytest.approx(
         np.std([1.0 - 0.1 * i - 0.005 for i in range(5)], ddof=1)
@@ -162,6 +206,55 @@ def test_phase_c_progress_recovers_interrupted_append_and_binds_inputs(tmp_path)
         assert len(phase_c._load_progress(log, inputs)) == 2
         with pytest.raises(ValueError, match="inputs changed"):
             phase_c._load_progress(log, {**inputs, "contract": "different"})
+
+
+@pytest.mark.parametrize("legacy_uses_int_seeds", [False, True])
+def test_phase_c_progress_migrates_verified_legacy_header_and_preserves_rows(tmp_path, legacy_uses_int_seeds):
+    path = tmp_path / "progress.jsonl"
+    legacy = tmp_path / "legacy.json"
+    legacy_meta = {
+        "split": "calibration", "contract": "frozen", "seed_offsets": (0, 1),
+        "policies": {42: {"onnx": "first"}, 101: {"onnx": "second"}},
+        "eligibility": {"old": True}, "selection_script": {"sha256": "old"}, "workers": 12,
+    }
+    legacy.write_text(json.dumps({"metadata": legacy_meta}))
+    signed = legacy_meta if legacy_uses_int_seeds else json.loads(legacy.read_text())["metadata"]
+    legacy_signature = sha256(json.dumps(signed, sort_keys=True).encode()).hexdigest()
+    episode = {"arm": "policy", "regime": "R0_clean", "episode_name": "case", "seed_offset": 0}
+    payload = (json.dumps(episode, indent=None, separators=(",", ":")) + "\n").encode()
+    original = (json.dumps({"signature": legacy_signature}) + "\n").encode() + payload
+    path.write_bytes(original)
+    inputs = {**legacy_meta, "eligibility": {"new": True}, "selection_script": {"sha256": "new"}, "workers": 6}
+
+    with pytest.raises(ValueError, match="inputs changed"):
+        phase_c._migrate_progress(path, {**inputs, "contract": "different"}, legacy)
+    assert path.read_bytes() == original
+
+    phase_c._migrate_progress(path, inputs, legacy)
+    header, restored_payload = path.read_bytes().split(b"\n", 1)
+    sim_inputs = {
+        "split": "calibration", "contract": "frozen", "seed_offsets": [0, 1],
+        "policies": {"42": {"onnx": "first"}, "101": {"onnx": "second"}},
+    }
+    assert json.loads(header) == {"signature": sha256(json.dumps(sim_inputs, sort_keys=True).encode()).hexdigest()}
+    assert restored_payload == payload
+    with path.open("a+b") as log:
+        assert phase_c._load_progress(log, {**inputs, "workers": 2}) == {("policy", "R0_clean", "case", 0): episode}
+
+    phase_c._migrate_progress(path, inputs, legacy)
+    assert path.read_bytes() == header + b"\n" + payload
+
+
+def test_phase_c_progress_refuses_unverified_legacy_header(tmp_path):
+    path = tmp_path / "progress.jsonl"
+    legacy = tmp_path / "legacy.json"
+    metadata = {"split": "calibration"}
+    legacy.write_text(json.dumps({"metadata": metadata}))
+    original = b'{"signature": "unknown"}\n'
+    path.write_bytes(original)
+    with pytest.raises(ValueError, match="inputs changed"):
+        phase_c._migrate_progress(path, metadata, legacy)
+    assert path.read_bytes() == original
 
 
 def test_smoothstep_validation_and_endpoints():

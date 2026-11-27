@@ -12,8 +12,9 @@ import json
 import multiprocessing
 import os
 from pathlib import Path
+from shutil import copyfileobj
 from statistics import mean, stdev
-from tempfile import gettempdir
+from tempfile import NamedTemporaryFile, gettempdir
 from typing import BinaryIO
 
 from calibrate_phase_b import E2_V2, NORM_ENERGY_KEY, _normalized_energy, hydro_params
@@ -32,12 +33,12 @@ CONTRACT_SHA256 = "bf413e6903cf59e8b9def3157d78c6edc223b474c3ee93974a492888016c2
 CTE = "cross_track_rmse_m"
 ENERGY = "energy_per_meter"
 TV = "tv_per_step"
-MAX_TV_RATIO = 1.02
 MAX_SOLVER_MS = 1.5
-MAX_CTE_P = 0.01
+MAX_SIG_P = 0.01
+MAX_REGIME_CTE_REGRESSION_M = 0.001
 METRICS = (CTE, ENERGY, NORM_ENERGY_KEY, TV, "along_track_progress_m",
            "signed_surge_error_mps", "opposing_thrust_fraction", "solver_ms_mean")
-PAIRED_METRICS = (CTE, ENERGY, NORM_ENERGY_KEY)
+PAIRED_METRICS = (CTE, ENERGY, NORM_ENERGY_KEY, TV)
 
 
 @dataclass(frozen=True)
@@ -221,20 +222,28 @@ def safety_checks(metrics: dict) -> dict[str, bool]:
     }
 
 
-def deployment_checks(summary: dict, baseline: dict) -> dict[str, bool]:
-    metrics, paired = summary["metrics"], summary["paired"]
-    cte = paired[CTE]
+def deployment_checks(scopes: dict, baseline: dict) -> dict[str, bool]:
+    """Apply the calibration gate to summaries already paired with the baseline."""
+    metrics, paired = scopes[POOLED]["metrics"], scopes[POOLED]["paired"]
+    n_ep = metrics["episodes"]
+
+    def significant_reduction(stats: dict) -> bool:
+        return (
+            stats["n"] == n_ep and stats["mean_diff"] < 0.0
+            and stats["bootstrap_ci95_high"] < 0.0 and stats["wilcoxon_p"] < MAX_SIG_P
+        )
+
     return {
         **safety_checks(metrics),
-        "pooled_cte_significant": cte["n"] == metrics["episodes"] and (
-            cte["mean_diff"] < 0 and cte["bootstrap_ci95_high"] < 0 and cte["wilcoxon_p"] < MAX_CTE_P
+        "pooled_cte_non_degrading": paired[CTE]["n"] == n_ep and paired[CTE]["mean_diff"] <= 0.0,
+        "per_regime_cte_bounded": all(
+            scopes[regime]["paired"][CTE]["n"] == scopes[regime]["metrics"]["episodes"]
+            and scopes[regime]["paired"][CTE]["mean_diff"] <= MAX_REGIME_CTE_REGRESSION_M
+            for regime in REGIMES
         ),
-        "raw_energy_non_degrading": paired[ENERGY]["n"] == metrics["episodes"]
-        and paired[ENERGY]["mean_diff"] <= 0,
-        "normalized_energy_non_degrading": paired[NORM_ENERGY_KEY]["n"] == metrics["episodes"]
-        and paired[NORM_ENERGY_KEY]["mean_diff"] <= 0,
-        "tv_within_2_pct": None not in (metrics[TV], baseline[TV])
-        and metrics[TV] <= MAX_TV_RATIO * baseline[TV],
+        "raw_energy_significant": significant_reduction(paired[ENERGY]),
+        "normalized_energy_significant": significant_reduction(paired[NORM_ENERGY_KEY]),
+        "tv_significant": significant_reduction(paired[TV]),
     }
 
 
@@ -243,6 +252,13 @@ def joint_gain(metrics: dict, baseline: dict) -> float | None:
     if any(None in (metrics[key], baseline[key]) or baseline[key] <= 0 for key in (CTE, ENERGY)):
         return None
     return mean(1.0 - metrics[key] / baseline[key] for key in (CTE, ENERGY))
+
+
+def joint_pareto_gain(metrics: dict, baseline: dict) -> float | None:
+    """Give the four pooled fractional improvements equal weight."""
+    if any(None in (metrics.get(key), baseline.get(key)) or baseline[key] <= 0 for key in PAIRED_METRICS):
+        return None
+    return mean(1.0 - metrics[key] / baseline[key] for key in PAIRED_METRICS)
 
 
 def checkpoint_rank(name: str, summary: dict, baseline: dict) -> tuple:
@@ -258,12 +274,12 @@ def select_primary(groups: dict, baseline: dict) -> dict:
     """Rank eligible smooth-gate authorities and seeds, with a descriptive ablation fallback."""
     ranking = {}
     for authority, group in groups.items():
-        ensemble = group["v8_ensemble"][POOLED]
+        ensemble = group["v8_ensemble"]
         ranking[authority] = {
             "ensemble_checks": deployment_checks(ensemble, baseline),
-            "joint_fractional_gain": joint_gain(ensemble["metrics"], baseline),
+            "joint_fractional_gain": joint_pareto_gain(ensemble[POOLED]["metrics"], baseline),
             "seed_checks": {
-                seed: deployment_checks(scopes[POOLED], baseline) for seed, scopes in group["seeds"].items()
+                seed: deployment_checks(scopes, baseline) for seed, scopes in group["seeds"].items()
             },
         }
     def authority_rank(authority):
@@ -277,8 +293,9 @@ def select_primary(groups: dict, baseline: dict) -> dict:
         if eligible:
             def seed_rank(seed):
                 metrics = groups[authority]["seeds"][seed][POOLED]["metrics"]
-                gain = joint_gain(metrics, baseline)
-                return metrics[TV], gain is None, -(gain or 0.0), seed
+                gain = joint_pareto_gain(metrics, baseline)
+                tv = metrics[TV]
+                return gain is None, -(gain or 0.0), tv is None, tv or 0.0, seed
 
             return {
                 "lambda_pi": authority, "seed": min(eligible, key=seed_rank),
@@ -329,9 +346,16 @@ def _metadata(episodes: list[dict], checkpoints: dict[int, list[Checkpoint]], wo
         "wrench_and_noise": {regime: robustness.REGIMES[regime] for regime in REGIMES},
         "baseline_arm": asdict(BASE_ARM), "policy_gate_mode": "smooth_c1",
         "policy_predict_1tick": True, "plant_profile_mode": "manifest",
-        "eligibility": {"solver_ms_lt": MAX_SOLVER_MS, "pooled_cte_p_lt": MAX_CTE_P,
-                        "pooled_tv_ratio_lte": MAX_TV_RATIO, "success_pct": 100, "solver_failures": 0,
-                        "cte_ci95_upper_lt": 0, "raw_and_normalized_energy_deltas_lte": 0},
+        "eligibility": {
+            "gate": "Joint Pareto Multi-Objective Calibration Gate",
+            "success_pct": 100, "solver_failures": 0, "solver_ms_lt": MAX_SOLVER_MS,
+            "complete_pairs_required": True, "pooled_cte_mean_diff_lte_m": 0.0,
+            "per_regime_cte_mean_diff_lte_m": MAX_REGIME_CTE_REGRESSION_M,
+            "pooled_significant_reductions": {
+                "metrics": (ENERGY, NORM_ENERGY_KEY, TV), "mean_diff_lt": 0.0,
+                "bootstrap_ci95_high_lt": 0.0, "wilcoxon_p_lt": MAX_SIG_P,
+            },
+        },
         "calibration_cases": episodes,
         "contract": robustness._artifact(E2_V2), "gp_snapshot": robustness._artifact(robustness.GP_POOLED),
         "native_solver": robustness._artifact(Path(robustness.DEFAULT_LIB_PATH)),
@@ -353,8 +377,58 @@ def _append_progress(progress: BinaryIO, record: dict) -> None:
     os.fsync(progress.fileno())
 
 
+def _signature(metadata: dict) -> str:
+    return hashlib.sha256(json.dumps(metadata, sort_keys=True, allow_nan=False).encode()).hexdigest()
+
+
+def _simulation_inputs(metadata: dict) -> dict:
+    inputs = {key: value for key, value in metadata.items()
+              if key not in {"eligibility", "selection_script", "workers"}}
+    # Normalize tuple values and integer seed keys to their on-disk JSON form.
+    return json.loads(json.dumps(inputs, allow_nan=False))
+
+
+def _migrate_progress(path: Path, metadata: dict, legacy_selection: Path | None) -> None:
+    """Replace a verified legacy header while holding the calibration writer lock."""
+    if legacy_selection is None or not path.exists():
+        return
+    inputs = _simulation_inputs(metadata)
+    new_header = {"signature": _signature(inputs)}
+    temporary = None
+    try:
+        with path.open("rb") as progress:
+            line = progress.readline()
+            if not line.endswith(b"\n"):
+                return
+            header = json.loads(line)
+            if header == new_header:
+                return
+            legacy_meta = robustness._read_json(legacy_selection)["metadata"]
+            signatures = {_signature(legacy_meta)}
+            if "policies" in legacy_meta:
+                # The unary selector sorted integer seed keys before writing its JSON report.
+                signing_meta = {**legacy_meta, "policies": {
+                    int(seed): policy for seed, policy in legacy_meta["policies"].items()
+                }}
+                signatures.add(_signature(signing_meta))
+            if (not any(header == {"signature": signature} for signature in signatures)
+                    or _simulation_inputs(legacy_meta) != inputs):
+                raise ValueError("Calibration inputs changed since this progress log was created")
+            with NamedTemporaryFile(dir=path.parent, prefix=f".{path.name}.", delete=False) as migrated:
+                temporary = Path(migrated.name)
+                migrated.write((json.dumps(new_header) + "\n").encode())
+                copyfileobj(progress, migrated)
+                migrated.flush()
+                os.fsync(migrated.fileno())
+        temporary.replace(path)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+    print(f"Migrated verified legacy calibration signature in {path}", flush=True)
+
+
 def _load_progress(progress: BinaryIO, metadata: dict) -> dict[tuple, dict]:
-    signature = hashlib.sha256(json.dumps(metadata, sort_keys=True, allow_nan=False).encode()).hexdigest()
+    signature = _signature(_simulation_inputs(metadata))
     progress.seek(0)
     header = progress.readline()
     if not header.endswith(b"\n"):
@@ -394,11 +468,28 @@ def _report(doc: dict) -> str:
     def table(headers, rows):
         return robustness._md_table(headers, [list(map(str, row)) for row in rows])
 
+    paired_fields = ((CTE, "ΔCTE (mm)", 1000), (ENERGY, "ΔE/m", 1),
+                     (NORM_ENERGY_KEY, "ΔE/m norm", 1), (TV, "ΔTV/step (N)", 1))
+    paired_headers = ["Metric", "Paired n", "Mean difference", "95% CI", "Wilcoxon p", "W/T/L"]
+
+    def paired_rows(label, paired, delta_spread=None):
+        for key, metric_label, scale in paired_fields:
+            stats = paired[key]
+            delta = fmt(stats.get("mean_diff"), scale)
+            if delta_spread is not None:
+                delta += f" ± {fmt(delta_spread[key]['std'], scale)}"
+            yield [
+                label, metric_label, stats["n"], delta,
+                f"[{fmt(stats.get('bootstrap_ci95_low'), scale)}, {fmt(stats.get('bootstrap_ci95_high'), scale)}]",
+                f"{stats['wilcoxon_p']:.4g}" if stats["n"] else "—",
+                "/".join(str(stats[key]) for key in ("wins", "ties", "losses")) if stats["n"] else "—",
+            ]
+
     primary = doc["primary"]
     selection = (
         f"Selected **seed {primary['seed']}**, **{primary['checkpoint']}**, "
         f"**λπ = {primary['lambda_pi']:g}**, with the C¹ smooth gate."
-        if primary else "No deployment candidate met all pooled eligibility criteria."
+        if primary else "No deployment candidate met all joint Pareto eligibility criteria."
     )
     lines = [
         "# WP-C2 v8 calibration selection", "", selection, "",
@@ -409,40 +500,46 @@ def _report(doc: dict) -> str:
         "CTE is the mean episode CTE RMSE. E/m uses the squared-thrust integral per metre of progress. "
         "E/m norm applies the Phase B surge-speed normalization to each episode. "
         "A successful episode completes with finite states, zero failed solver ticks and maximum CTE below 3 m. "
-        "Between-seed standard deviations use the sample formula across five seed summaries. "
+        "Ensemble metric values and paired mean differences include sample standard deviations across five seeds. "
         "The ensemble paired test averages the five policies for each matched regime-case before comparing "
         "with GP + DOB-NMPC. Bootstrap intervals use 10,000 resamples. "
         "Wilcoxon p-values are two-sided and unadjusted for calibration selection. "
         "Pooled pairs share references across offsets and regimes. "
-        "W/T/L uses a CTE tie tolerance of 0.1 mm.", "",
+        "W/T/L uses a tie tolerance of 0.0001 in each metric's native units, or 0.1 mm for CTE.", "",
         "## Checkpoint selection", "",
         "For each seed, the checkpoint comparison uses R0 and R4 at offset 0 and λπ = 0.01. "
         "Successful, solver-safe checkpoints rank first. Ties on safety rank by mean fractional CTE and "
         "E/m gain, then TV/step, then s4_dr.", "",
     ]
-    checkpoint_rows = []
+    checkpoint_rows, checkpoint_pairs = [], []
     for seed in SEEDS:
         for name, summary in doc["checkpoint_validation"][seed].items():
             values, paired = summary[POOLED]["metrics"], summary[POOLED]["paired"]
             checkpoint_rows.append([
                 seed, name, name == doc["selected_checkpoints"][seed], values["episodes"],
-                fmt(values[CTE], 1000), fmt(paired[CTE]["mean_diff"], 1000), fmt(values[ENERGY]),
+                fmt(values[CTE], 1000), fmt(values[ENERGY]),
                 fmt(values[TV]), fmt(values["success_pct"]), values["solver_failure_ticks"], fmt(values["solver_ms_mean"]),
             ])
-    lines.extend([table(["Seed", "Checkpoint", "Selected", "Cases", "CTE (mm)", "ΔCTE (mm)", "E/m",
+            checkpoint_pairs.extend(paired_rows(f"Seed {seed}, {name}", paired))
+    lines.extend([table(["Seed", "Checkpoint", "Selected", "Cases", "CTE (mm)", "E/m",
                          "TV/step", "Success %", "Failures", "Solve (ms)"], checkpoint_rows), "",
+                  table(["Checkpoint", *paired_headers], checkpoint_pairs), "",
                   "## Authority ranking", "",
-                  "Authority ranks by the mean fractional reductions in pooled CTE and E/m among eligible "
-                  "ensembles with an eligible individual seed. The primary seed ranks by TV/step, "
-                  "then by joint gain. The no-gate ablation uses the leading eligible authority, or the "
-                  "highest joint gain when no ensemble is eligible.", ""])
+                  "The Joint Pareto Multi-Objective Calibration Gate requires 100% success, zero solver "
+                  "failure ticks and mean solve time below 1.5 ms. With complete pairs, mean CTE must stay "
+                  "at or below baseline when pooled and may rise by at most 1.0 mm in each regime. "
+                  "Pooled E/m, E/m norm and TV/step must each have a negative mean difference, a negative "
+                  "upper 95% bootstrap bound and Wilcoxon p < 0.01.", "",
+                  "The joint Pareto gain weights the four pooled fractional reductions equally. Authorities "
+                  "with an eligible ensemble and seed rank by descending gain, then ascending λπ. Eligible "
+                  "seeds rank by descending gain, then ascending TV/step and seed number.", ""])
     ranking_rows = [
         [f"{authority:g}", fmt(record["joint_fractional_gain"], 100) + "%",
          ", ".join(key for key, passed in record["ensemble_checks"].items() if not passed) or "None",
          ", ".join(str(seed) for seed, checks in record["seed_checks"].items() if all(checks.values())) or "None"]
         for authority, record in doc["selection"]["ranking"].items()
     ]
-    lines.extend([table(["λπ", "Joint gain", "Failed ensemble criteria", "Eligible seeds"], ranking_rows), ""])
+    lines.extend([table(["λπ", "Joint Pareto gain", "Failed ensemble criteria", "Eligible seeds"], ranking_rows), ""])
     case_pooled_rows = []
     for label, group in doc["sweeps"].items():
         cte = group["ensemble_cte_pooled_by_episode_offset"]
@@ -457,7 +554,7 @@ def _report(doc: dict) -> str:
     ])
     for scope in (POOLED, *REGIMES):
         lines.extend([f"## {scope}", ""])
-        metric_rows, paired_rows = [], []
+        metric_rows, comparisons = [], []
         displays = [("GP + DOB-NMPC", doc["baseline"][scope], None, None)]
         for label, group in doc["sweeps"].items():
             spread_by_seed = group["five_seed_mean_std"][scope]
@@ -474,37 +571,20 @@ def _report(doc: dict) -> str:
                 pm(deviation[key], scale) if deviation else fmt(values[key], scale) for key, scale in fields
             ]])
             if "paired" in summary:
-                paired = summary["paired"]
-                cte = paired[CTE]
-                deltas = [
-                    pm(delta_deviation[key], scale) if delta_deviation else fmt(paired[key].get("mean_diff"), scale)
-                    for key, scale in ((CTE, 1000), (ENERGY, 1), (NORM_ENERGY_KEY, 1))
-                ]
-                paired_rows.append([
-                    label, cte["n"], deltas[0],
-                    f"[{fmt(cte.get('bootstrap_ci95_low'), 1000)}, {fmt(cte.get('bootstrap_ci95_high'), 1000)}]",
-                    f"{cte['wilcoxon_p']:.4g}" if cte["n"] else "—",
-                    "/".join(str(cte[key]) for key in ("wins", "ties", "losses")) if cte["n"] else "—",
-                    *deltas[1:],
-                ])
+                comparisons.extend(paired_rows(label, summary["paired"], delta_deviation))
         lines.extend([
             table(["Policy", "Cases", "CTE (mm)", "E/m", "E/m norm", "TV/step (N)", "Progress (m)",
                    "Signed surge (m/s)", "Opposing thrust fraction", "Success %", "Failures", "Solve (ms)"],
                   metric_rows), "",
-            table(["Policy", "Paired n", "ΔCTE (mm)", "95% CI (mm)", "Wilcoxon p", "W/T/L", "ΔE/m", "ΔE/m norm"],
-                  paired_rows), "",
+            table(["Policy", *paired_headers], comparisons), "",
         ])
     lines.extend(["## Smooth gate versus no gate", ""])
     comparison = []
     for scope, summary in doc["no_gate_vs_smooth_ensemble"].items():
-        cte = summary["paired"][CTE]
-        comparison.append([scope, cte["n"], fmt(cte.get("mean_diff"), 1000),
-                           f"[{fmt(cte.get('bootstrap_ci95_low'), 1000)}, {fmt(cte.get('bootstrap_ci95_high'), 1000)}]",
-                           f"{cte['wilcoxon_p']:.4g}" if cte["n"] else "—",
-                           fmt(summary["paired"][ENERGY].get("mean_diff"))])
+        comparison.extend(paired_rows(scope, summary["paired"]))
     lines.extend([f"Matched ensemble differences are no gate minus smooth gate at "
                   f"λπ = {doc['selection']['ablation_lambda_pi']:g}.", "",
-                  table(["Scope", "Paired n", "ΔCTE (mm)", "95% CI (mm)", "Wilcoxon p", "ΔE/m"], comparison), ""])
+                  table(["Scope", *paired_headers], comparison), ""])
     if primary:
         lines.extend(["## Deployment artifacts", "", f"- ONNX `{primary['onnx']['path']}`",
                       f"- Manifest `{primary['manifest']['path']}`", ""])
@@ -517,6 +597,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--artifacts-dir", type=Path)
     parser.add_argument("--workers", type=int, default=12)
+    parser.add_argument("--legacy-selection-json", type=Path,
+                        help="Legacy selection report used to verify and migrate the progress log")
     args = parser.parse_args(argv)
     if args.workers < 1:
         parser.error("--workers must be positive")
@@ -533,7 +615,14 @@ def main(argv: list[str] | None = None) -> int:
     lock_path = Path(gettempdir()) / f"wp-c2-calibration-{lock_id}.lock"
     with lock_path.open("ab") as lock:
         fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-        with (out / "v8_calibration_progress.jsonl").open("a+b") as progress:
+        progress_path = out / "v8_calibration_progress.jsonl"
+        legacy_selection = args.legacy_selection_json
+        if legacy_selection is None:
+            default_legacy = out / "v8_calibration_selection_unary_cte.json"
+            if default_legacy.is_file():
+                legacy_selection = default_legacy
+        _migrate_progress(progress_path, metadata, legacy_selection)
+        with progress_path.open("a+b") as progress:
             saved_runs = _load_progress(progress, metadata)
             pool = ProcessPoolExecutor(max_workers=args.workers, mp_context=multiprocessing.get_context("spawn"))
             try:
