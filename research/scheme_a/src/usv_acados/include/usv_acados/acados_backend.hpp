@@ -192,6 +192,9 @@ public:
   /// 把当前候选提交为热启动链 (左移 + 末列复制 + anchor=首控制)。
   void accept_candidate();
 
+  /// Load the candidate as the next iterate for the same tick.
+  void warmstart_from_candidate_unshifted();
+
   /// 失败回退原语: 取 warm 首控制并限幅, U 左移末列归零, X 左移, 更新 anchor。
   /// 无 warm 时返回零向量 (不改变 anchor)。
   Eigen::Vector2d shift_fallback();

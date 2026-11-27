@@ -113,6 +113,20 @@ public:
       const model_txn::RegisteredModelTransaction::ExpiryPredicate & expired,
       EngineOutcome * outcome);
 
+  void relinearize_candidate();
+
+  /// Solve again for the admitted job using its original deadline and anchor.
+  std::pair<Eigen::Vector2d, usv_mpc::SolveInfo> solve_refinement_pass(
+      std::uint64_t job_id,
+      const Eigen::VectorXd & state,
+      const Eigen::MatrixXd & reference,
+      const Eigen::MatrixXd & stage_residuals,
+      const Eigen::Vector2d & q_pi,
+      double lambda_pi,
+      const model_txn::RegisteredModelTransaction::StopPredicate & stop,
+      const model_txn::RegisteredModelTransaction::ExpiryPredicate & expired,
+      EngineOutcome & outcome);
+
 #ifdef USV_RESEARCH_TEST_SEAMS
   /// 进程内测试接缝：在事务提交之后、真实准备之前插入一段可数的等待，
   /// 用来证明"准备期间越过原始 deadline"这条事实。普通构建编译剔除。
@@ -157,6 +171,18 @@ public:
   const model_txn::TouchFacts & touch_facts() const { return session_->touch_facts(); }
 
 private:
+  std::pair<Eigen::Vector2d, usv_mpc::SolveInfo> solve_native_pass(
+      std::uint64_t job_id,
+      std::uint64_t expected_generation,
+      const Eigen::VectorXd & state,
+      const Eigen::MatrixXd & reference,
+      const Eigen::MatrixXd & stage_residuals,
+      const Eigen::Vector2d & q_pi,
+      double lambda_pi,
+      const model_txn::RegisteredModelTransaction::StopPredicate & stop,
+      const model_txn::RegisteredModelTransaction::ExpiryPredicate & expired,
+      EngineOutcome * out);
+
   std::unique_ptr<EngineSession> session_;
   /// 本 Job 冻结的实执行锚点：事务 sync 会清后端 anchor，必须在事务之后
   /// 用这个值恢复，才能让切换首拍的变化率约束从真实前值起算。

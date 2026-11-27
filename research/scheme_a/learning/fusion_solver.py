@@ -156,6 +156,17 @@ class FusionSolver:
             raise FusionSolverError(message or f"p1_fusion_get_prediction rc={rc}")
         return pred_x, pred_u
 
+    def relinearize_candidate(self) -> None:
+        """Warm-start another solve at the current tick, preserving its anchor."""
+        if self._closed:
+            raise FusionSolverError("solver 已关闭")
+        relinearize = getattr(self._lib, "p1_fusion_relinearize_candidate", None)
+        if relinearize is None:
+            raise FusionSolverError("The native library must be rebuilt for GP-RTI refinement")
+        rc = relinearize(self._handle)
+        if rc != 0:
+            raise FusionSolverError(self._last_error(f"p1_fusion_relinearize_candidate rc={rc}"))
+
     def set_anchor(self, anchor) -> None:
         """设定上一拍实际下发控制（生产顺序：reset → set_anchor → solve）。"""
         a = np.ascontiguousarray(np.asarray(anchor, dtype=np.float64).reshape(-1))
@@ -253,6 +264,10 @@ def _load_lib(lib_path: str | None) -> ctypes.CDLL:
         ctypes.c_void_p, ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double),
         ctypes.POINTER(ctypes.c_char), ctypes.c_int,
     ]
+    relinearize = getattr(lib, "p1_fusion_relinearize_candidate", None)
+    if relinearize is not None:
+        relinearize.restype = ctypes.c_int
+        relinearize.argtypes = [ctypes.c_void_p]
     lib.p1_fusion_set_anchor.restype = None
     lib.p1_fusion_set_anchor.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_double)]
     lib.p1_fusion_accept.restype = None

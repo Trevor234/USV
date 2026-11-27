@@ -189,6 +189,51 @@ TEST(FusionCapi, PredictionMatchesEveryCandidateStageAndInvalidatesOnResetOrFail
   EXPECT_NE(std::strstr(error, "no valid prediction"), nullptr);
 }
 
+TEST(FusionCapi, RelinearizationUsesUnshiftedCandidateAndPreservesRateAnchor)
+{
+  const auto problem = DynamicProblem();
+  void * raw_handle = nullptr;
+  ASSERT_EQ(p1_fusion_create(problem.p_global.data(), -25.0, 25.0, 16.0, &raw_handle), 0);
+  const std::unique_ptr<void, decltype(& p1_fusion_destroy)> handle(raw_handle, p1_fusion_destroy);
+  EXPECT_NE(p1_fusion_relinearize_candidate(handle.get()), 0);
+
+  const Eigen::VectorXd state = Eigen::VectorXd::Zero(6);
+  const Eigen::Matrix<double, 6, 21, Eigen::RowMajor> ref = StraightReference(6, 20, 0.2, 0.6);
+  Eigen::Matrix<double, 3, 21, Eigen::RowMajor> residuals =
+    Eigen::Matrix<double, 3, 21, Eigen::RowMajor>::Zero();
+  const Eigen::Vector2d anchor(-21.0, -20.0), q(25.0, 25.0);
+  p1_fusion_set_anchor(handle.get(), anchor.data());
+  Eigen::Vector2d first, second;
+  ASSERT_EQ(p1_fusion_solve(handle.get(), state.data(), ref.data(), residuals.data(),
+    q.data(), 2.0, first.data(), nullptr), 0) << p1_fusion_last_error();
+
+  usv_acados::AcadosBackend backend(usv_acados::Model::Dynamic, problem);
+  EXPECT_THROW(backend.warmstart_from_candidate_unshifted(), std::logic_error);
+  backend.set_anchor(anchor);
+  const auto initial = backend.solve(state, Eigen::MatrixXd(ref),
+    Eigen::MatrixXd(residuals), q, 2.0);
+  ASSERT_TRUE(initial.finite);
+  backend.warmstart_from_candidate_unshifted();
+  EXPECT_EQ(backend.warm_states(), initial.X_aug);
+  EXPECT_EQ(backend.anchor(), anchor);
+  ASSERT_EQ(p1_fusion_relinearize_candidate(handle.get()), 0) << p1_fusion_last_error();
+  EXPECT_EQ(p1_fusion_has_warmstart(handle.get()), 1);
+
+  residuals.row(2).head<20>().setConstant(0.025);
+  ASSERT_EQ(p1_fusion_solve(handle.get(), state.data(), ref.data(), residuals.data(),
+    q.data(), 2.0, second.data(), nullptr), 0) << p1_fusion_last_error();
+  const auto & refined = backend.solve(state, Eigen::MatrixXd(ref),
+    Eigen::MatrixXd(residuals), q, 2.0);
+  ASSERT_TRUE(refined.finite);
+  EXPECT_TRUE(second.isApprox(refined.U.col(0), 1e-12));
+  EXPECT_LE((second - anchor).cwiseAbs().maxCoeff(), 16.0 + 1e-8);
+  EXPECT_GT((refined.X_aug - initial.X_aug).norm(), 1e-3);
+  EXPECT_EQ(backend.native_solve_entries(), 2u);
+
+  p1_fusion_reset_warmstart(handle.get());
+  EXPECT_NE(p1_fusion_relinearize_candidate(handle.get()), 0);
+}
+
 TEST(AcadosInstanceIsolation, DimensionsFollowModel)
 {
   usv_acados::AcadosBackend kinematic(

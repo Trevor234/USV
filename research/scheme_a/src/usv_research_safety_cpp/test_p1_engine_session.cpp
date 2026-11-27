@@ -518,3 +518,43 @@ TEST(P1EngineSession, AcceptCandidateAdvancesWarmstartAndRefusalPreservesIt)
   // Pre-solve sync_cpp_state cleared prior warmstart; post-solve accept_candidate not yet called.
   EXPECT_FALSE(engine.has_warmstart());
 }
+
+TEST(P1EngineSession, RefinementKeepsOneTransactionAndGuardsBothNativePasses)
+{
+  const auto grid = make_grid();
+  p1::WorkerEngine engine(make_params(), model_reference::default_registry(), grid, 1);
+  const auto no = [] { return false; };
+  const auto anchor = Eigen::Vector2d(8.0, 12.0);
+  Eigen::MatrixXd refined = Eigen::MatrixXd::Zero(3, 21);
+  refined.row(1).head<20>().setConstant(0.025);
+
+  p1::EngineOutcome outcome;
+  const auto first = engine.solve(axes_of_generation(1), grid, 1, 1, now_ns() + 1'000'000'000,
+      state(), reference(), anchor, identity(), no, no, &outcome);
+  ASSERT_EQ(outcome.execution, p1::EngineDisposition::CandidateReady);
+  ASSERT_EQ(outcome.native_solve_entries_this_job, 1u);
+  const auto touches = engine.touch_facts();
+  engine.relinearize_candidate();
+  const auto second = engine.solve_refinement_pass(
+      1, state(), reference(), refined, Eigen::Vector2d::Zero(), 0.0, no, no, outcome);
+  ASSERT_EQ(outcome.execution, p1::EngineDisposition::CandidateReady);
+  EXPECT_EQ(outcome.native_solve_entries_this_job, 2u);
+  EXPECT_EQ(outcome.native_solve_entries_after, 2u);
+  EXPECT_EQ(outcome.preparation.ordinals, 1u);
+  EXPECT_EQ(engine.touch_facts().capsule_reads, touches.capsule_reads);
+  EXPECT_GT((second.second.X_pred - first.second.X_pred).norm(), 1e-3);
+
+  engine.accept_candidate();
+  engine.solve(axes_of_generation(1), grid, 2, 2, now_ns() + 1'000'000'000,
+      state(), reference(), anchor, identity(), no, no, &outcome);
+  ASSERT_EQ(outcome.execution, p1::EngineDisposition::CandidateReady);
+  engine.relinearize_candidate();
+  engine.solve_refinement_pass(
+      2, state(), reference(), refined, Eigen::Vector2d::Zero(), 0.0,
+      no, [] { return true; }, outcome);
+  EXPECT_EQ(outcome.execution, p1::EngineDisposition::JobRefused);
+  EXPECT_EQ(outcome.refusal.origin, model_txn::RefusalOrigin::RawFinalGuard);
+  EXPECT_EQ(outcome.native_solve_entries_this_job, 1u);
+  EXPECT_EQ(outcome.native_solve_entries_after, 3u);
+  EXPECT_FALSE(engine.has_warmstart());
+}

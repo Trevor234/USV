@@ -330,12 +330,66 @@ std::pair<Eigen::Vector2d, usv_mpc::SolveInfo> WorkerEngine::solve(
     std::this_thread::sleep_for(std::chrono::nanoseconds(test_preparation_delay_ns_));
 #endif
 
+  return solve_native_pass(job_id, axes.model, state, reference,
+                           stage_residuals, q_pi, lambda_pi, stop, expired, out);
+}
+
+void WorkerEngine::relinearize_candidate()
+{
+  session_->backend().warmstart_from_candidate_unshifted();
+}
+
+std::pair<Eigen::Vector2d, usv_mpc::SolveInfo> WorkerEngine::solve_refinement_pass(
+    std::uint64_t job_id,
+    const Eigen::VectorXd & state,
+    const Eigen::MatrixXd & reference,
+    const Eigen::MatrixXd & stage_residuals,
+    const Eigen::Vector2d & q_pi,
+    double lambda_pi,
+    const model_txn::RegisteredModelTransaction::StopPredicate & stop,
+    const model_txn::RegisteredModelTransaction::ExpiryPredicate & expired,
+    EngineOutcome & outcome)
+{
+  if (outcome.execution != EngineDisposition::CandidateReady ||
+      outcome.native_solve_entries_this_job != 1 ||
+      outcome.native_solve_entries_after != session_->backend().native_solve_entries() ||
+      outcome.applied_generation != session_->applied_generation())
+  {
+    throw std::logic_error("refinement requires the first candidate of the admitted job");
+  }
+  auto answer = solve_native_pass(job_id, outcome.applied_generation, state, reference,
+                                  stage_residuals, q_pi, lambda_pi, stop, expired, &outcome);
+  if (outcome.execution == EngineDisposition::JobRefused)
+  {
+    // A refused pass leaves an unshifted iterate for the expired tick.
+    reset_warmstart();
+  }
+  return answer;
+}
+
+std::pair<Eigen::Vector2d, usv_mpc::SolveInfo> WorkerEngine::solve_native_pass(
+    std::uint64_t job_id,
+    std::uint64_t expected_generation,
+    const Eigen::VectorXd & state,
+    const Eigen::MatrixXd & reference,
+    const Eigen::MatrixXd & stage_residuals,
+    const Eigen::Vector2d & q_pi,
+    double lambda_pi,
+    const model_txn::RegisteredModelTransaction::StopPredicate & stop,
+    const model_txn::RegisteredModelTransaction::ExpiryPredicate & expired,
+    EngineOutcome * out)
+{
+  usv_mpc::SolveInfo info;
+  info.success = false;
+  ::snprintf(info.backend, sizeof(info.backend), "acados");
+  std::pair<Eigen::Vector2d, usv_mpc::SolveInfo> answer{Eigen::Vector2d::Zero(), info};
+  const auto native_before = out->native_solve_entries_before;
   // 最终 native guard：栈上上下文，固定函数指针，紧邻真实 solve 求值。
   GuardContext guard;
   guard.job_id = job_id;
   guard.owner = std::this_thread::get_id();
-  guard.original_deadline_ns = original_deadline_ns;
-  guard.expected_generation = axes.model;
+  guard.original_deadline_ns = out->original_deadline_ns;
+  guard.expected_generation = expected_generation;
   guard.horizon_steps = static_cast<std::uint32_t>(usv_nmpc::kDynamicN);
   guard.stop = &stop;
   guard.expired = &expired;
@@ -360,6 +414,7 @@ std::pair<Eigen::Vector2d, usv_mpc::SolveInfo> WorkerEngine::solve(
         out->native_solve_entries_after - native_before;
     out->guard_refused = true;
     out->refusal = refusal.facts();
+    out->refusal.c_solve_entries_this_job = out->native_solve_entries_this_job;
     out->guard_checked_ns = guard.checked_ns;
     out->execution = guard.stopped ? EngineDisposition::Closing
                                    : (refusal.facts().model_terminal
@@ -384,9 +439,10 @@ std::pair<Eigen::Vector2d, usv_mpc::SolveInfo> WorkerEngine::solve(
     out->refusal.origin = model_txn::RefusalOrigin::PrepareFailure;
     out->refusal.fault = model_txn::RefusalFault::Unknown;
     out->refusal.job_id = job_id;
-    out->refusal.original_deadline_ns = original_deadline_ns;
+    out->refusal.original_deadline_ns = out->original_deadline_ns;
     out->refusal.checked_ns = monotonic_now_ns();
     out->refusal.model_terminal = true;
+    out->refusal.c_solve_entries_this_job = out->native_solve_entries_this_job;
     out->reason = std::string("native_preparation_failed:") + error.operation;
     std::snprintf(answer.second.error, sizeof(answer.second.error), "%s",
                   out->reason.c_str());
@@ -418,7 +474,7 @@ std::pair<Eigen::Vector2d, usv_mpc::SolveInfo> WorkerEngine::solve(
     out->refusal.fault = model_txn::RefusalFault::Unknown;
     out->refusal.model_terminal = true;
     out->refusal.job_id = job_id;
-    out->refusal.c_solve_entries_this_job = 1;
+    out->refusal.c_solve_entries_this_job = out->native_solve_entries_this_job;
     return answer;
   }
   out->execution = EngineDisposition::CandidateReady;

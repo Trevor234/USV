@@ -3,6 +3,8 @@
 
 #include "p1_gp_snapshot.hpp"
 
+#include "usv_nmpc/model_constants.hpp"
+
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -380,13 +382,27 @@ void record_oracle_stage(
 
 }  // namespace
 
+Eigen::Vector3d add_dob_residual(
+    const p1_gp::GpResidualModel & model, const Eigen::Vector3d & residual,
+    const p1_dob::WorldFrameDob & dob, double psi, double dt)
+{
+  Eigen::Vector3d combined = residual + dob.stage_velocity_residual(psi, dt);
+  const auto & bounds = model.clip_bounds();
+  for (int c = 0; c < kResidualDims; ++c)
+  {
+    combined[c] = std::clamp(combined[c], bounds[c][0], bounds[c][1]);
+  }
+  return combined;
+}
+
 StageResidualEvalResult evaluate_gp_horizon(
     const p1_gp::GpResidualModel & model,
     const Eigen::MatrixXd & traj_x,
     const Eigen::MatrixXd & traj_u,
     bool ood_fallback_zero,
     const OracleHydroSpec * oracle,
-    p1_gp::GpPredictOptions gp_options)
+    p1_gp::GpPredictOptions gp_options,
+    const p1_dob::WorldFrameDob * dob)
 {
   StageResidualEvalResult out;
   gp_options.ood_fallback_zero = ood_fallback_zero;
@@ -417,6 +433,15 @@ StageResidualEvalResult evaluate_gp_horizon(
       record_gp_stage(out, k, pred);
     }
   }
+  if (dob != nullptr && dob->enabled())
+  {
+    const double dt = oracle != nullptr && oracle->enabled ? oracle->dt : usv_nmpc::kDynamicDt;
+    for (int k = 0; k < kHorizonSteps; ++k)
+    {
+      Eigen::Map<Eigen::Vector3d> stage(out.residuals.data() + kResidualDims * k);
+      stage = add_dob_residual(model, stage, *dob, traj_x(2, k), dt);
+    }
+  }
   // The value-initialized terminal slot k=20 is never written.
   out.digest = compute_stage_residuals_digest(out.residuals);
   return out;
@@ -440,7 +465,8 @@ void build_gp_rollout_guess(
     Eigen::MatrixXd & out_u,
     const OracleHydroSpec * oracle,
     StageResidualEvalResult * out_eval,
-    p1_gp::GpPredictOptions gp_options)
+    p1_gp::GpPredictOptions gp_options,
+    const p1_dob::WorldFrameDob * dob)
 {
   gp_options.ood_fallback_zero = ood_fallback_zero;
   gp_options.compute_variance = false;
@@ -452,7 +478,8 @@ void build_gp_rollout_guess(
     *out_eval = StageResidualEvalResult{};
   }
   const bool use_oracle = (oracle != nullptr && oracle->enabled);
-  if (model.is_zero_fallback() && !use_oracle)
+  const bool use_dob = dob != nullptr && dob->enabled();
+  if (model.is_zero_fallback() && !use_oracle && !use_dob)
   {
     out_x.setZero();
     out_x.col(0) = x0;
@@ -476,13 +503,13 @@ void build_gp_rollout_guess(
   }
 
   const double dT_step = dt_max * dt;
-  usv_mpc::USVDynamicModel dyn(dt, 4, use_oracle ? oracle->actual : hydro);
+  usv_mpc::USVDynamicModel dyn(dt, 4, use_oracle && !use_dob ? oracle->actual : hydro);
   std::optional<usv_mpc::USVDynamicModel> oracle_nom_dyn;
   std::optional<usv_mpc::USVDynamicModel> oracle_act_dyn;
-  if (use_oracle && out_eval != nullptr)
+  if (use_oracle && (out_eval != nullptr || use_dob))
   {
     oracle_nom_dyn.emplace(oracle->dt, oracle->rk4_substeps, oracle->nominal);
-    if (oracle->dt != dt || oracle->rk4_substeps != 4)
+    if (use_dob || oracle->dt != dt || oracle->rk4_substeps != 4)
     {
       oracle_act_dyn.emplace(oracle->dt, oracle->rk4_substeps, oracle->actual);
     }
@@ -517,24 +544,31 @@ void build_gp_rollout_guess(
     }
     out_u.col(k) = u_cand;
     usv_mpc::Vector6d x_next = dyn.forward(x, u_cand);
+    Eigen::Vector3d residual = Eigen::Vector3d::Zero();
     if (!use_oracle)
     {
       const auto pred = model.predict(
           {x(3), x(4), x(5), u_cand(0), u_cand(1)}, gp_options);
-      if (out_eval != nullptr)
-      {
-        record_gp_stage(*out_eval, k, pred);
-      }
-      x_next(3) += pred.mean[0];
-      x_next(4) += pred.mean[1];
-      x_next(5) += pred.mean[2];
+      if (out_eval != nullptr) record_gp_stage(*out_eval, k, pred);
+      residual = Eigen::Map<const Eigen::Vector3d>(pred.mean.data());
     }
     else if (oracle_nom_dyn)
     {
       const usv_mpc::Vector6d next_act =
           oracle_act_dyn ? oracle_act_dyn->forward(x, u_cand) : x_next;
-      record_oracle_stage(*out_eval, k, oracle_nom_dyn->forward(x, u_cand), next_act);
+      const auto next_nom = oracle_nom_dyn->forward(x, u_cand);
+      if (out_eval != nullptr) record_oracle_stage(*out_eval, k, next_nom, next_act);
+      residual = next_act.tail<3>() - next_nom.tail<3>();
     }
+    if (use_dob)
+    {
+      residual = add_dob_residual(model, residual, *dob, x(2), dt);
+      if (out_eval != nullptr)
+      {
+        Eigen::Map<Eigen::Vector3d>(out_eval->residuals.data() + kResidualDims * k) = residual;
+      }
+    }
+    if (!use_oracle || use_dob) x_next.tail<3>() += residual;
     x = x_next;
     out_x.col(k + 1) = x;
     u_prev = u_cand;

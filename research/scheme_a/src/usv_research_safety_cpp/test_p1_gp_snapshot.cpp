@@ -337,6 +337,52 @@ TEST(GpSnapshotTest, RolloutCollectsTheSameResidualsAsStandaloneEvaluation)
   compare(zero, 1, true, &oracle);
 }
 
+TEST(GpSnapshotTest, ZeroFallbackStillRollsOutHeadingRotatedDob)
+{
+  const auto hydro = contract_hydro();
+  const auto model = p1_gp::GpResidualModel::zero_fallback(
+      p1_gp_snap::canonical_nominal_hydro_sha256(hydro));
+  p1_dob::WorldFrameDobConfig config;
+  config.enabled = true;
+  config.alpha_force = config.alpha_moment = 1.0;
+  config.max_force_n = config.max_innov_force_n = 60.0;
+  p1_dob::WorldFrameDob dob(hydro, config);
+  usv_mpc::Vector6d x0;
+  x0 << 0.0, 0.0, 0.3, 0.4, 0.0, 0.2;
+  const Eigen::Vector2d anchor(5.0, 8.0);
+  const usv_mpc::USVDynamicModel nominal(0.2, 4, hydro);
+  auto disturbed = nominal.forward(x0, anchor);
+  disturbed[3] += 0.6;
+  ASSERT_TRUE(dob.update(x0, anchor, disturbed, Eigen::Vector3d::Zero(), 0.2));
+
+  Eigen::MatrixXd ref = Eigen::MatrixXd::Zero(6, 21), x, u;
+  ref.row(2).setLinSpaced(0.3, 2.7);
+  ref.row(3).setConstant(0.6);
+  ref.row(5).setConstant(0.6);
+  p1_gp_snap::StageResidualEvalResult rollout;
+  p1_gp_snap::build_gp_rollout_guess(
+      x0, ref, anchor, hydro, 0.2, -25.0, 25.0, 80.0, model, true,
+      nullptr, nullptr, 0, x, u, nullptr, &rollout, {}, &dob);
+  const auto direct = p1_gp_snap::evaluate_gp_horizon(model, x, u, true, nullptr, {}, &dob);
+  EXPECT_EQ(rollout.residuals, direct.residuals);
+  EXPECT_EQ(rollout.digest, direct.digest);
+  EXPECT_EQ(rollout.ood_stage_count, 0u);
+  EXPECT_DOUBLE_EQ(rollout.residuals[0], 0.35);
+  EXPECT_EQ((std::array<double, 3>{rollout.residuals[60], rollout.residuals[61], rollout.residuals[62]}),
+            (std::array<double, 3>{0.0, 0.0, 0.0}));
+  for (int k = 0; k < 20; ++k)
+  {
+    const auto step = nominal.forward(x.col(k), u.col(k));
+    const auto expected = dob.stage_velocity_residual(x(2, k), 0.2);
+    for (int c = 0; c < 3; ++c)
+    {
+      const double clipped = std::clamp(expected[c], -0.35, 0.35);
+      EXPECT_NEAR(x(3 + c, k + 1), step[3 + c] + clipped, 1e-14);
+    }
+  }
+  EXPECT_GT(std::abs(rollout.residuals[58]), 1e-3);
+}
+
 TEST(GpSnapshotTest, RejectsMismatchedNominalHashExpectedShaAndOverlap)
 {
   const std::string nom_sha = p1_gp_snap::canonical_nominal_hydro_sha256(contract_hydro(), 0.2, 4);

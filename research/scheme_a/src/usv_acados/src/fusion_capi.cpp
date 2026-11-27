@@ -218,6 +218,7 @@ int p1_fusion_get_prediction(
 
 void p1_fusion_set_anchor(void * handle, const double anchor[2])
 {
+  g_last_error.clear();
   auto * self = static_cast<FusionHandle *>(handle);
   if (self == nullptr || anchor == nullptr) {
     g_last_error = "p1_fusion_set_anchor: handle/anchor is NULL";
@@ -237,6 +238,7 @@ void p1_fusion_set_anchor(void * handle, const double anchor[2])
 
 void p1_fusion_accept(void * handle, const double anchor[2])
 {
+  g_last_error.clear();
   auto * self = static_cast<FusionHandle *>(handle);
   if (self == nullptr || anchor == nullptr) {
     g_last_error = "p1_fusion_accept: handle/anchor is NULL";
@@ -255,8 +257,26 @@ void p1_fusion_accept(void * handle, const double anchor[2])
   }
 }
 
+int p1_fusion_relinearize_candidate(void * handle)
+{
+  g_last_error.clear();
+  auto * self = static_cast<FusionHandle *>(handle);
+  if (self == nullptr || !self->prediction_valid) {
+    return fail("p1_fusion_relinearize_candidate: no valid prediction");
+  }
+  try {
+    self->backend.warmstart_from_candidate_unshifted();
+    return 0;
+  } catch (const std::exception & exc) {
+    return fail(std::string("p1_fusion_relinearize_candidate: ") + exc.what());
+  } catch (...) {
+    return fail("p1_fusion_relinearize_candidate: unknown exception");
+  }
+}
+
 void p1_fusion_reset_warmstart(void * handle)
 {
+  g_last_error.clear();
   auto * self = static_cast<FusionHandle *>(handle);
   if (self == nullptr) {
     g_last_error = "p1_fusion_reset_warmstart: handle is NULL";

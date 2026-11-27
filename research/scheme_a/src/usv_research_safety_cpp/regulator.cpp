@@ -103,6 +103,19 @@ class Regulator final:public rclcpp::Node {
      // 静默地只用单代而不报错。
      model_options_.model_switch_enabled=true;}
     params_=p1::solver_params(c_);
+    p1_dob::WorldFrameDobConfig dob_config;
+    dob_config.enabled = declare_parameter<bool>("dob_enabled", dob_config.enabled);
+    dob_config.alpha_force = declare_parameter<double>("dob_alpha_force", dob_config.alpha_force);
+    dob_config.alpha_moment = declare_parameter<double>("dob_alpha_moment", dob_config.alpha_moment);
+    dob_config.max_force_n = declare_parameter<double>("dob_max_force_n", dob_config.max_force_n);
+    dob_config.max_moment_nm = declare_parameter<double>("dob_max_moment_nm", dob_config.max_moment_nm);
+    dob_config.max_innov_force_n =
+        declare_parameter<double>("dob_max_innov_force_n", dob_config.max_innov_force_n);
+    dob_config.max_innov_moment_nm =
+        declare_parameter<double>("dob_max_innov_moment_nm", dob_config.max_innov_moment_nm);
+    dob_config.compensate_delay_prediction =
+        declare_parameter<bool>("dob_compensate_delay", dob_config.compensate_delay_prediction);
+    dob_ = p1_dob::WorldFrameDob(params_.hydro, dob_config);
     {const auto gp_snap_file=declare_parameter<std::string>("gp_snapshot_file","");
      const auto gp_snap_sha=declare_parameter<std::string>("gp_snapshot_sha256","");
      const auto gp_sched_file=declare_parameter<std::string>("gp_schedule_file","");
@@ -226,8 +239,17 @@ expected_worker_pid_=declare_parameter<int64_t>("worker_pid",0);
     fprintf(stdout,"REGULATOR_CLOSE_FLUSH_SUCCESS=%s\n",sink_->failed()?"false":"true");return !sink_->failed();}
  private:
   static int64_t stamp(const builtin_interfaces::msg::Time & t){return int64_t(t.sec)*1000000000+t.nanosec;}
-  struct Snapshot {usv_mpc::Vector6d state=usv_mpc::Vector6d::Zero();std::shared_ptr<const usv_mpc::ReferenceInput> ref;std::vector<usv_mpc::HeldInputEvent> history;std::deque<p1::PublicationEvent> publication_history;p1::Anchor anchor;RunVersion version;uint64_t odom_seq=0,imu_seq=0;int64_t odom_stamp=0,imu_stamp=0,odom_receive=0,imu_receive=0,clock_receive=0,sim=0,freeze=0;bool mixed=false,paused=false,rtf_valid=false;double rtf=0;std::string anchor_producer,anchor_run,anchor_source;};
+  struct Snapshot {usv_mpc::Vector6d state=usv_mpc::Vector6d::Zero();std::shared_ptr<const usv_mpc::ReferenceInput> ref;std::vector<usv_mpc::HeldInputEvent> history;std::deque<p1::PublicationEvent> publication_history;p1::Anchor anchor;RunVersion version;uint64_t odom_seq=0,imu_seq=0;int64_t odom_stamp=0,imu_stamp=0,odom_receive=0,imu_receive=0,clock_receive=0,sim=0,freeze=0;bool mixed=false,paused=false,rtf_valid=false;double rtf=0;std::string anchor_producer,anchor_run,anchor_source;
+    std::optional<p1_dob::WorldFrameDob> dob;
+    std::uint64_t dob_reset_generation = 0;
+  };
   struct Preparation {Snapshot s;uint64_t tick;int64_t origin;};
+  struct DobSample {
+    usv_mpc::Vector6d state;
+    std::uint64_t odom_seq;
+    std::int64_t stamp_ns;
+    const p1_gp_snap::GpScheduleEntry * gp;
+  };
   /// 回执锚点 → 决策行锚点。未 known 时显式返回 unknown，不给默认值。
   p1::Anchor receipt_anchor()const{
     p1::Anchor a;
@@ -238,6 +260,10 @@ expected_worker_pid_=declare_parameter<int64_t>("worker_pid",0);
     a.known={true,true};
     return a;}
   Snapshot snapshot_locked(int64_t now){Snapshot s;s.state=state_;s.ref=ref_;s.history.assign(history_.begin(),history_.end());s.anchor=anchor_;
+    if(dob_.enabled()){
+      s.dob=dob_;
+      s.dob_reset_generation=dob_reset_generation_;
+    }
     if(mode_=="controlled_sim"){
       s.anchor=receipt_anchor();
       const std::int64_t origin=receipts_.steady_origin_ns();
@@ -366,7 +392,13 @@ expected_worker_pid_=declare_parameter<int64_t>("worker_pid",0);
     throw std::runtime_error("recording readiness timeout or stop");
   }
 
-  std::optional<uint64_t> invalidate_locked(){admission_.invalidate();candidate_.reset();std::lock_guard<std::mutex> l(prep_mutex_);std::optional<uint64_t> target;if(pending_)target=pending_->tick+1;pending_.reset();return target;}
+  void reset_dob_locked(){
+    if(!dob_.enabled())return;
+    dob_.reset();
+    dob_prev_.reset();
+    ++dob_reset_generation_;
+  }
+  std::optional<uint64_t> invalidate_locked(){reset_dob_locked();admission_.invalidate();candidate_.reset();std::lock_guard<std::mutex> l(prep_mutex_);std::optional<uint64_t> target;if(pending_)target=pending_->tick+1;pending_.reset();return target;}
   void unusable_locked(const std::string & reason,int64_t now){
     if(worker_unusable_)return;
     const bool candidate_before=bool(candidate_);
@@ -381,6 +413,7 @@ expected_worker_pid_=declare_parameter<int64_t>("worker_pid",0);
   void check_worker_locked(int64_t now){const auto reason=worker_liveness_->reason();if(!reason.empty())unusable_locked(reason,now);if(!worker_unusable_){const auto expired=capability_lease_->check(now);if(!expired.empty())unusable_locked(expired,now);}}
   void odom(const nav_msgs::msg::Odometry & m){DiagCallback dspan(diag_callbacks_.get(),p1_clock_diag::kKindOdom);auto now=p1::monotonic_ns();auto & p=m.pose.pose.position;auto & q=m.pose.pose.orientation;auto & t=m.twist.twist;std::array<double,5> a={p.x,p.y,t.linear.x,t.linear.y,t.angular.z};std::array<double,4> quat={q.x,q.y,q.z,q.w};bool valid=usv_mpc::admit_odom(a,quat)&&m.header.frame_id==c_.at("expected_pose_frame")&&m.child_frame_id==c_.at("expected_child_frame");std::lock_guard<std::mutex> l(mutex_);++odom_received_;
     if(valid){
+      if(dob_.enabled()&&odom_seq_>0&&stamp(m.header.stamp)<=odom_stamp_)reset_dob_locked();
       state_=usv_mpc::compose_odom(a,quat);odom_seq_=odom_received_;odom_stamp_=stamp(m.header.stamp);odom_receive_=now;mixed_=false;}
     sink_->add({{"type","odom_admission"},{"sequence",odom_received_},{"valid",valid},{"pose_frame",m.header.frame_id.substr(0,128)},{"pose_frame_truncated",m.header.frame_id.size()>128},{"child_frame",m.child_frame_id.substr(0,128)},{"child_frame_truncated",m.child_frame_id.size()>128},{"accepted_sequence",odom_seq_},{"stamp_ns",stamp(m.header.stamp)},{"receive_ns",now},{"state",std::array<double,6>{state_[0],state_[1],state_[2],state_[3],state_[4],state_[5]}}});
   }
@@ -463,6 +496,7 @@ expected_worker_pid_=declare_parameter<int64_t>("worker_pid",0);
     facts.clock_identity=m.clock_identity;
     facts.clock_epoch=m.clock_epoch;
     const auto result=receipts_.accept(facts);
+    if(!receipts_.known())reset_dob_locked();
     // 任何处置都终结这一条命令的 pending 状态；否则一条 late 回执会把
     // command_pending_ 永久钉住，后续每一拍都判 plant_not_executing。
     if(m.disposition!="duplicate"&&m.sequence>0){
@@ -546,12 +580,93 @@ expected_worker_pid_=declare_parameter<int64_t>("worker_pid",0);
   }
   void push_history_locked(const usv_mpc::HeldInputEvent & e){if(!history_.empty()&&e.sim_ns<history_.back().sim_ns){history_.clear();publication_history_.clear();anchor_.known={false,false};invalidate_locked();return;}history_.push_back(e);while(history_.size()>c_.at("history_capacity").get<size_t>())history_.pop_front();}
   struct Declared {bool valid=false;std::uint64_t sequence=0;std::int64_t begin_ns=0,end_ns=0;double thrust[2]{0,0};};
-  bool predict(Snapshot & s,int64_t target_sim){Eigen::Vector2d initial(s.anchor.n[0],s.anchor.n[1]);std::array<bool,2> found{false,false};
-    const auto & hist = s.history;
-    for(auto & e:hist)if(e.sim_ns<=s.odom_stamp){initial[e.channel]=e.value;found[e.channel]=true;}
+  Eigen::Vector3d gp_velocity_residual(
+      const p1_gp_snap::GpScheduleEntry * entry, const usv_mpc::Vector6d & x,
+      const Eigen::Vector2d & command) const
+  {
+    if(entry==nullptr||entry->is_zero)return Eigen::Vector3d::Zero();
+    auto options=gp_options_;
+    options.ood_fallback_zero=gp_allow_ood_fallback_zero_;
+    options.compute_variance=false;
+    const auto pred=entry->model.predict({x[3],x[4],x[5],command[0],command[1]},options);
+    return Eigen::Map<const Eigen::Vector3d>(pred.mean.data());
+  }
+
+  // DOB's innovation model requires one known, constant thrust over the interval.
+  std::optional<Eigen::Vector2d> dob_transition_control_locked(
+      const Snapshot & s, std::int64_t from) const
+  {
+    if(mode_=="controlled_sim"){
+      const auto origin=receipts_.steady_origin_ns();
+      for(auto it=receipts_.holds().rbegin();it!=receipts_.holds().rend();++it){
+        if(it->begin_ns-origin<=from&&s.odom_stamp<=it->end_ns-origin)
+          return Eigen::Vector2d(it->thrust[0],it->thrust[1]);
+      }
+      return std::nullopt;
+    }
+    Eigen::Vector2d held(s.anchor.n[0],s.anchor.n[1]);
+    std::array<bool,2> found{false,false};
+    for(const auto & event:s.history){
+      if(event.sim_ns<=from){
+        held[event.channel]=event.value;
+        found[event.channel]=true;
+      }else if(event.sim_ns>=s.odom_stamp){
+        break;
+      }else if(event.value!=held[event.channel]){
+        return std::nullopt;
+      }
+    }
+    if(mode_!="no_output"&&(!found[0]||!found[1]))return std::nullopt;
+    return held;
+  }
+
+  void update_dob_locked(Snapshot & s, std::uint64_t observation_tick)
+  {
+    if(dob_prev_&&s.odom_seq<=dob_prev_->odom_seq){
+      s.dob=dob_;
+      return;
+    }
+    if(dob_prev_&&s.odom_stamp<=dob_prev_->stamp_ns)reset_dob_locked();
+    if(dob_prev_){
+      const auto & prev=*dob_prev_;
+      const double dt=(s.odom_stamp-prev.stamp_ns)/1e9;
+      if(dt>=dob_.config().min_dt_s&&dt<=dob_.config().max_dt_s){
+        if(const auto command=dob_transition_control_locked(s,prev.stamp_ns)){
+          Eigen::Vector3d gp=gp_velocity_residual(prev.gp,prev.state,*command)*(dt/params_.dt);
+          if(oracle_spec_.enabled){
+            const auto nom=usv_mpc::USVDynamicModel(dt,4,oracle_spec_.nominal).forward(prev.state,*command);
+            const auto act=usv_mpc::USVDynamicModel(dt,4,oracle_spec_.actual).forward(prev.state,*command);
+            gp=act.tail<3>()-nom.tail<3>();
+          }
+          dob_.update(prev.state,*command,s.state,gp,dt);
+        }
+      }
+    }
+    dob_prev_=DobSample{s.state,s.odom_seq,s.odom_stamp,gp_registry_.resolve(observation_tick).entry};
+    s.dob=dob_;
+    s.dob_reset_generation=dob_reset_generation_;
+  }
+
+  bool predict(Snapshot & s,int64_t target_sim,std::uint64_t target_tick){
+    Eigen::Vector2d initial(s.anchor.n[0],s.anchor.n[1]);std::array<bool,2> found{false,false};
+    const auto & hist=s.history;
+    for(const auto & e:hist)if(e.sim_ns<=s.odom_stamp){initial[e.channel]=e.value;found[e.channel]=true;}
     if(mode_!="no_output"&&(!found[0]||!found[1]))return false;
-    const auto & hydro = oracle_spec_.enabled ? oracle_spec_.actual : params_.hydro;
-    return usv_mpc::propagate_publisher_nominal(s.state,s.odom_stamp,target_sim,initial,hist,hydro);}
+    const auto & hydro=oracle_spec_.enabled?oracle_spec_.actual:params_.hydro;
+    const bool compensate=s.dob&&s.dob->config().compensate_delay_prediction&&target_sim>s.odom_stamp;
+    const usv_mpc::Vector6d observed=compensate?s.state:usv_mpc::Vector6d::Zero().eval();
+    if(!usv_mpc::propagate_publisher_nominal(s.state,s.odom_stamp,target_sim,initial,hist,hydro))
+      return false;
+    if(compensate){
+      const double dt=(target_sim-s.odom_stamp)/1e9;
+      const auto selected=gp_registry_.resolve(target_tick);
+      const auto & model=selected?selected.entry->model:zero_gp_;
+      const Eigen::Vector3d gp=gp_velocity_residual(selected.entry,observed,initial)*(dt/params_.dt);
+      s.state.tail<3>()+=p1_gp_snap::add_dob_residual(model,gp,*s.dob,observed[2],dt);
+      return s.state.allFinite();
+    }
+    return true;
+  }
   void candidate(const p1::Candidate & m){DiagCallback dspan(diag_callbacks_.get(),p1_clock_diag::kKindCandidate);auto resource=p1::check_candidate_resources(m,resources_);if(!resource){sink_->add({{"type","resource_rejected"},{"interface","candidate"},{"job_id",m.job.job_id},{"reason",resource.reason},{"field",resource.field},{"observed",resource.observed},{"limit",resource.limit},{"receive_ns",p1::monotonic_ns()},{"accepted_registration",false}});return;}auto immutable=std::make_shared<const p1::Candidate>(m);auto reason=p1::valid_job(m.job,run_,boot_,hash_,nominal_,worker_instance_);if(reason.empty()&&(m.worker_instance!=worker_instance_||m.backend!="acados"))reason="foreign_worker";
     if(reason.empty()&&(!m.success||!m.prediction_available||!m.solver_invoked))reason="solver_failed";
     if(reason.empty()&&(!p1::finite_array(m.x_prediction)||!p1::finite_array(m.u_prediction)||!p1::finite_array(m.first_control)||!std::isfinite(m.backend_ms)||m.backend_ms<0||m.solve_end_ns<m.solve_start_ns))reason="nonfinite_or_timing";
@@ -590,7 +705,8 @@ expected_worker_pid_=declare_parameter<int64_t>("worker_pid",0);
       const Eigen::Vector2d & anchor, bool allow_ppo,
       const std::optional<ProposalEntry> & latest_prop,
       const Eigen::MatrixXd * prev_x, const Eigen::MatrixXd * prev_u,
-      int tick_shift, std::string * gp_block_reason, PrepTiming * timing = nullptr){
+      int tick_shift, std::string * gp_block_reason, PrepTiming * timing = nullptr,
+      const p1_dob::WorldFrameDob * dob = nullptr){
     const auto gp_sel=gp_registry_.resolve(target_tick);
     if(!gp_sel){if(gp_block_reason)*gp_block_reason="gp_plan_resolve:"+gp_sel.reason;return false;}
     Eigen::MatrixXd traj_x,traj_u;
@@ -600,7 +716,7 @@ expected_worker_pid_=declare_parameter<int64_t>("worker_pid",0);
     p1_gp_snap::build_gp_rollout_guess(
         x0,ref,anchor,params_.hydro,params_.dt,params_.T_min,params_.T_max,
         params_.dT_max,gp_sel.entry->model,gp_allow_ood_fallback_zero_,
-        prev_x,prev_u,tick_shift,traj_x,traj_u,oracle_ptr,&gp_eval,gp_options_);
+        prev_x,prev_u,tick_shift,traj_x,traj_u,oracle_ptr,&gp_eval,gp_options_,dob);
     const int64_t t_r1 = p1::monotonic_ns();
     // The rollout timing includes residual evaluation.
     if(timing){timing->rollout_ms=(t_r1-t_r0)/1e6;timing->eval_ms=0.0;}
@@ -660,34 +776,59 @@ expected_worker_pid_=declare_parameter<int64_t>("worker_pid",0);
       if(cancelled){sink_->add({{"type","job_not_submitted"},{"target_tick",p.tick+1},{"reason",worker_unusable_?"worker_unusable_after_preparation_barrier":"shutdown_after_preparation_barrier"},{"processed_ns",p1::monotonic_ns()}});continue;}
     }
     const int64_t prep_t0=p1::monotonic_ns();
-    auto & s=p.s;int64_t target_sim=s.sim+(p.origin+p1::T-s.clock_receive);auto x=s.state;if(!predict(s,target_sim)){sink_->add({{"type","job_not_submitted"},{"target_tick",p.tick+1},{"reason","history_or_propagation"}});continue;}
+    auto & s=p.s;
+    if(s.dob){
+      std::lock_guard<std::mutex> l(mutex_);
+      if(!(s.version==version_)||s.dob_reset_generation!=dob_reset_generation_)continue;
+      update_dob_locked(s,p.tick);
+    }
+    const int64_t target_sim=s.sim+(p.origin+p1::T-s.clock_receive);
+    const auto x=s.state;
+    if(!predict(s,target_sim,p.tick+1)){sink_->add({{"type","job_not_submitted"},{"target_tick",p.tick+1},{"reason","history_or_propagation"}});continue;}
     const int64_t prep_t1=p1::monotonic_ns();
     usv_mpc::ReferenceMetadata meta;
-    auto ref=usv_mpc::build_frozen_reference(s.state,*s.ref,20,.2,c_.at("reference_start_offset"),
-      c_.at("cruise_speed"),reference_options_,&meta);
+    const auto build_reference=[&]{
+      return usv_mpc::build_frozen_reference(s.state,*s.ref,20,.2,c_.at("reference_start_offset"),
+        c_.at("cruise_speed"),reference_options_,&meta);
+    };
+    auto ref=build_reference();
     if(!ref.allFinite())continue;
+    const bool reset_warmstart=std::abs(usv_mpc::normalize_angle(s.state[2]-ref(2,0)))>M_PI*.75;
+    if(s.dob&&reset_warmstart){
+      {
+        std::lock_guard<std::mutex> l(mutex_);
+        if(s.dob_reset_generation!=dob_reset_generation_)continue;
+        reset_dob_locked();
+        s.dob=dob_;
+        s.dob_reset_generation=dob_reset_generation_;
+      }
+      s.state=x;
+      if(!predict(s,target_sim,p.tick+1))continue;
+      ref=build_reference();
+      if(!ref.allFinite())continue;
+    }
     const int64_t prep_t2=p1::monotonic_ns();
     p1::Job j;j.schema_version="p1-solve-job-v1";j.run_id=run_;j.boot_id=boot_;j.contract_hash=hash_;j.nominal_hash=nominal_;const auto selection=registry_.resolve(grid_,grid_,p.tick+1,model_options_);
     if(!selection){sink_->add({{"type","job_not_submitted"},{"target_tick",p.tick+1},{"reason","model_plan_resolve:"+selection.reason},{"processed_ns",p1::monotonic_ns()}});continue;}
     {std::lock_guard<std::mutex> l(mutex_);
        if(version_.model!=selection.generation){version_.model=selection.generation;invalidate_locked();
          sink_->add({{"type","model_version"},{"target_tick",p.tick+1},{"model_generation",version_.model},{"processed_ns",p1::monotonic_ns()}});}}
-    j.target_tick=p.tick+1;j.task_generation=s.version.task;j.model_generation=selection.generation;j.config_generation=s.version.config;j.schedule_generation=grid_.schedule_generation;j.clock_epoch=grid_.clock_epoch;j.tick_origin_steady_ns=p.origin;j.freeze_steady_ns=s.freeze;j.deadline_steady_ns=p.origin+p1::DEADLINE;j.target_steady_ns=p.origin+p1::T;j.target_sim_ns=target_sim;j.odom_stamp_ns=s.odom_stamp;j.imu_stamp_ns=s.mixed?s.imu_stamp:0;j.odom_receive_ns=s.odom_receive;j.imu_receive_ns=s.mixed?s.imu_receive:0;j.odom_sequence=s.odom_seq;j.imu_sequence=s.mixed?s.imu_seq:0;j.r_from_imu=s.mixed;j.horizon_steps=20;j.prediction_dt=.2;std::copy(x.data(),x.data()+6,j.frozen_state.begin());std::copy(s.state.data(),s.state.data()+6,j.target_state.begin());std::copy(ref.data(),ref.data()+126,j.reference.begin());j.frozen_clock_sim_ns=s.sim;j.frozen_clock_receive_ns=s.clock_receive;j.assumed_rtf=1.0;j.anchor_source=s.anchor_source;j.anchor_producer=s.anchor_producer;j.anchor_run_id=s.anchor_run;    for(auto & e:s.history){j.history_sim_ns.push_back(e.sim_ns);j.history_channel.push_back(e.channel);j.history_n.push_back(e.value);}j.anchor_n=s.anchor.n;j.anchor_sequence=s.anchor.seq;j.anchor_publish_ns=s.anchor.time;j.anchor_known=s.anchor.known;j.reset_warmstart=std::abs(usv_mpc::normalize_angle(s.state[2]-ref(2,0)))>M_PI*.75;
+    j.target_tick=p.tick+1;j.task_generation=s.version.task;j.model_generation=selection.generation;j.config_generation=s.version.config;j.schedule_generation=grid_.schedule_generation;j.clock_epoch=grid_.clock_epoch;j.tick_origin_steady_ns=p.origin;j.freeze_steady_ns=s.freeze;j.deadline_steady_ns=p.origin+p1::DEADLINE;j.target_steady_ns=p.origin+p1::T;j.target_sim_ns=target_sim;j.odom_stamp_ns=s.odom_stamp;j.imu_stamp_ns=s.mixed?s.imu_stamp:0;j.odom_receive_ns=s.odom_receive;j.imu_receive_ns=s.mixed?s.imu_receive:0;j.odom_sequence=s.odom_seq;j.imu_sequence=s.mixed?s.imu_seq:0;j.r_from_imu=s.mixed;j.horizon_steps=20;j.prediction_dt=.2;std::copy(x.data(),x.data()+6,j.frozen_state.begin());std::copy(s.state.data(),s.state.data()+6,j.target_state.begin());std::copy(ref.data(),ref.data()+126,j.reference.begin());j.frozen_clock_sim_ns=s.sim;j.frozen_clock_receive_ns=s.clock_receive;j.assumed_rtf=1.0;j.anchor_source=s.anchor_source;j.anchor_producer=s.anchor_producer;j.anchor_run_id=s.anchor_run;    for(auto & e:s.history){j.history_sim_ns.push_back(e.sim_ns);j.history_channel.push_back(e.channel);j.history_n.push_back(e.value);}j.anchor_n=s.anchor.n;j.anchor_sequence=s.anchor.seq;j.anchor_publish_ns=s.anchor.time;j.anchor_known=s.anchor.known;j.reset_warmstart=reset_warmstart;
     PrepTiming prep_timing{};
     {std::optional<ProposalEntry> latest_prop;bool has_prev=false;Eigen::MatrixXd prev_x,prev_u;uint64_t prev_tick=0;
       {std::lock_guard<std::mutex> l(mutex_);
        if(!proposals_.empty())latest_prop=proposals_.back();
        if(last_cand_x_.rows()==6&&last_cand_u_.rows()==2){has_prev=true;prev_x=last_cand_x_;prev_u=last_cand_u_;prev_tick=last_cand_tick_;}}
-      const int shift=has_prev&&j.target_tick>prev_tick?int(j.target_tick-prev_tick):0;
+      const int shift=has_prev&&(!s.dob||!reset_warmstart)&&j.target_tick>prev_tick?int(j.target_tick-prev_tick):0;
       std::string gp_block;
       if(!bind_gp_and_ppo(j,j.target_tick,target_sim,p1::monotonic_ns(),s.state,ref,
           {s.anchor.n[0],s.anchor.n[1]},true,latest_prop,
-          has_prev?&prev_x:nullptr,has_prev?&prev_u:nullptr,shift,&gp_block,&prep_timing)){
+          has_prev?&prev_x:nullptr,has_prev?&prev_u:nullptr,shift,&gp_block,&prep_timing,s.dob?&*s.dob:nullptr)){
         sink_->add({{"type","job_not_submitted"},{"target_tick",p.tick+1},{"reason",gp_block},{"processed_ns",p1::monotonic_ns()}});continue;}}
     const int64_t prep_t3=p1::monotonic_ns();
     int64_t submit_commit_ns;
     {std::lock_guard<std::mutex> l(mutex_);check_worker_locked(p1::monotonic_ns());submit_commit_ns=p1::monotonic_ns();std::string rejected;
-      if(stopping_)rejected="shutdown_before_submit";else if(worker_unusable_)rejected="worker_unusable_before_submit";else if(!worker_valid_)rejected="worker_unvalidated_before_submit";else if(sink_->failed())rejected="source_failed_before_submit";else if(!(s.version==version_))rejected="version_changed_before_submit";else if(current_tick_!=p.tick)rejected="tick_changed_before_submit";else if(submit_commit_ns>j.deadline_steady_ns)rejected="deadline_expired_before_submit";
+      if(stopping_)rejected="shutdown_before_submit";else if(worker_unusable_)rejected="worker_unusable_before_submit";else if(!worker_valid_)rejected="worker_unvalidated_before_submit";else if(sink_->failed())rejected="source_failed_before_submit";else if(!(s.version==version_)||(s.dob&&s.dob_reset_generation!=dob_reset_generation_))rejected="version_changed_before_submit";else if(current_tick_!=p.tick)rejected="tick_changed_before_submit";else if(submit_commit_ns>j.deadline_steady_ns)rejected="deadline_expired_before_submit";
       if(!rejected.empty()){sink_->add({{"type","job_not_submitted"},{"target_tick",p.tick+1},{"preparation_tick",p.tick},{"current_tick",current_tick_},{"deadline_ns",j.deadline_steady_ns},{"processed_ns",submit_commit_ns},{"reason",rejected}});continue;}j.worker_instance=worker_instance_;auto resource=p1::check_job_resources(j,resources_);if(!resource){sink_->add({{"type","job_not_submitted"},{"target_tick",p.tick+1},{"reason",resource.reason},{"field",resource.field},{"observed",resource.observed},{"limit",resource.limit}});continue;}j.job_id=++job_id_;jobs_.push_back(j);while(jobs_.size()>8)jobs_.pop_front();}
     // Submission commits share the invalidation mutex; DDS remains outside it.
     // A previously committed publication may finish after a terminal observation.
@@ -809,7 +950,7 @@ expected_worker_pid_=declare_parameter<int64_t>("worker_pid",0);
          origin=now;tick=1;planned=origin;invalidate_locked();
          diag_emit_tick(p1_clock_diag::Record(p1_clock_diag::kScheduleReset,p1_clock_diag::kRegulatorTick,p1_clock_diag::monotonic_ns()).call(tcall).ident(last_schedule,0).nums(tick_before,tick,origin_before,origin).schedule(version_.schedule,grid_.schedule_generation,version_.epoch));
          diag_emit_tick(p1_clock_diag::Record(p1_clock_diag::kScheduleReset,p1_clock_diag::kRegulatorTick,p1_clock_diag::monotonic_ns()).call(tcall).span(1).ident(last_schedule,0).nums(planned_before,planned,0,0).schedule(version_.schedule,grid_.schedule_generation,version_.epoch));}last_schedule=version_.schedule;
-        auto due=p1::due_tick(origin,now);d.skipped_ticks=due>tick?due-tick:0;if(due>tick){const auto old_tick=tick;const auto old_candidate=candidate_?candidate_->job.job_id:0;const auto old_target=candidate_?candidate_->job.target_tick:0;tick=due;planned=origin+tick*p1::T;admission_.invalidate();candidate_.reset();normal_complete_=false;sink_->add({{"type","scheduler_skipped_ticks"},{"expected_tick",old_tick},{"due_tick",due},{"skipped_ticks",d.skipped_ticks},{"origin_ns",origin},{"observed_ns",now},{"planned_ns",planned},{"schedule_generation",version_.schedule},{"invalidated_candidate_job_id",old_candidate},{"invalidated_candidate_target_tick",old_target},{"candidate_after",false},{"admission_slots_after",admission_.slots()}});}
+        auto due=p1::due_tick(origin,now);d.skipped_ticks=due>tick?due-tick:0;if(due>tick){const auto old_tick=tick;const auto old_candidate=candidate_?candidate_->job.job_id:0;const auto old_target=candidate_?candidate_->job.target_tick:0;tick=due;planned=origin+tick*p1::T;reset_dob_locked();admission_.invalidate();candidate_.reset();normal_complete_=false;sink_->add({{"type","scheduler_skipped_ticks"},{"expected_tick",old_tick},{"due_tick",due},{"skipped_ticks",d.skipped_ticks},{"origin_ns",origin},{"observed_ns",now},{"planned_ns",planned},{"schedule_generation",version_.schedule},{"invalidated_candidate_job_id",old_candidate},{"invalidated_candidate_target_tick",old_target},{"candidate_after",false},{"admission_slots_after",admission_.slots()}});}
         current_tick_=tick;check_worker_locked(now);if(stop_requested||sink_->failed()){stopping_=true;if(!stop_start)stop_start=now;invalidate_locked();}
         if(clock_receive_&&last_clock_advance_&&now-last_clock_advance_>c_.at("clock_pause_confirm_ns").get<int64_t>()&&!paused_){paused_=true;version_.schedule++;invalidate_locked();
           diag_emit_tick(p1_clock_diag::Record(p1_clock_diag::kPause,p1_clock_diag::kRegulatorTick,p1_clock_diag::monotonic_ns()).call(tcall).ident(static_cast<std::uint64_t>(last_clock_advance_),static_cast<std::uint64_t>(c_.at("clock_pause_confirm_ns").get<int64_t>())).nums(sim_,now-last_clock_advance_,0,0).schedule(version_.schedule,grid_.schedule_generation,version_.epoch));}
@@ -841,7 +982,7 @@ expected_worker_pid_=declare_parameter<int64_t>("worker_pid",0);
         if(reason.empty())reason=mode_=="controlled_sim"
           ?p1::receipt_chain_check(t->anchor,s.anchor,s.publication_history)
           :p1::publication_history_check(t->anchor,s.anchor,s.publication_history);
-        auto aligned=s;if(!predict(aligned,cand->job.target_sim_ns)){if(reason.empty())reason="activation_history_or_time";}else{std::copy(aligned.state.data(),aligned.state.data()+6,d.activation_state.begin());auto state_reason=p1::state_check(t->prediction,d.activation_state,limits_,&d.state_error);if(reason.empty())reason=state_reason;}
+        auto aligned=s;if(!predict(aligned,cand->job.target_sim_ns,cand->job.target_tick)){if(reason.empty())reason="activation_history_or_time";}else{std::copy(aligned.state.data(),aligned.state.data()+6,d.activation_state.begin());auto state_reason=p1::state_check(t->prediction,d.activation_state,limits_,&d.state_error);if(reason.empty())reason=state_reason;}
         if(reason.empty()){Eigen::Vector2d request(cand->first_control[0],cand->first_control[1]);auto mapped=usv_mpc::map_vrx(request,c_.at("map_scale"),limits_.low,limits_.high,c_.at("publisher_max_n"));d.requested_n=cand->first_control;d.final_n={mapped[0],mapped[1]};reason=p1::command_bounds(d.final_n,limits_);if(reason.empty()&&(mapped-request).norm()>1e-9)reason="candidate_mapping_changed";}
       }else if(reason.empty())reason="no_candidate";
       {std::lock_guard<std::mutex> l(mutex_);if(reason.empty()&&(!(s.version==version_)||s.odom_seq!=odom_seq_||s.imu_seq!=imu_seq_))reason="activation_input_changed_during_validation";
@@ -1395,6 +1536,10 @@ expected_worker_pid_=declare_parameter<int64_t>("worker_pid",0);
   std::unique_ptr<p1::CapabilityLease> capability_lease_;
   std::mutex mutex_,prep_mutex_;std::condition_variable prep_cv_;std::optional<Preparation> pending_;std::thread prep_,tick_;std::atomic<bool> prep_stop_{false},finished_{false},stopping_{false},normal_complete_{true},worker_unusable_{false},worker_valid_{false};std::unique_ptr<Sink> sink_;
   std::string diag_file_;std::unique_ptr<p1_clock_diag::BoundedTrace<kCallbackTraceCapacity>> diag_callbacks_;std::unique_ptr<p1_clock_diag::BoundedTrace<kTickTraceCapacity>> diag_tick_;std::unique_ptr<p1_clock_diag::Diagnostics> diag_;
+  p1_dob::WorldFrameDob dob_;
+  std::optional<DobSample> dob_prev_;
+  std::uint64_t dob_reset_generation_ = 0;
+  const p1_gp::GpResidualModel zero_gp_{};
   p1_gp::GpPredictOptions gp_options_{};
   p1::ResourceLimits resources_;model_reference::Registry registry_;model_reference::Grid grid_;model_reference::Options model_options_{};p1_gp_snap::GpSnapshotRegistry gp_registry_{};std::string nominal_hydro_sha_,oracle_plant_file_,oracle_actual_sha_;p1_gp_snap::OracleHydroSpec oracle_spec_{};bool gp_allow_ood_fallback_zero_=true;bool align_tick_to_plant_origin_=false;int64_t tick_phase_offset_ns_=10000000LL;bool ppo_enabled_=false;double ppo_lambda_pi_=0.0;std::string ppo_expected_policy_sha_,ppo_expected_obs_contract_;int64_t ppo_max_age_ns_=450000000LL;std::deque<ProposalEntry> proposals_;Eigen::MatrixXd last_cand_x_,last_cand_u_;uint64_t last_cand_tick_=0;RunVersion version_;p1::Anchor anchor_;p1::Admission admission_;std::shared_ptr<const p1::Candidate> candidate_;std::deque<p1::Job> jobs_;std::deque<usv_mpc::HeldInputEvent> history_;std::deque<p1::PublicationEvent> publication_history_;uint64_t legacy_sequence_=0;std::shared_ptr<const usv_mpc::ReferenceInput> ref_;usv_mpc::Vector6d state_=usv_mpc::Vector6d::Zero();
   uint64_t current_tick_=0,job_id_=0,decision_seq_=0,odom_received_=0,imu_received_=0,odom_seq_=0,imu_seq_=0,path_seq_=0,profile_seq_=0,worker_active_=0,last_controlled_receipt_seq_=0;int64_t worker_active_since_=0,odom_stamp_=0,imu_stamp_=0,odom_receive_=0,imu_receive_=0,clock_receive_=0,sim_=0,last_clock_advance_=0,last_accepted_=0;bool mixed_=false;std::atomic<bool> paused_{false},rtf_valid_{false};double rtf_=0;p1::ClockWindow clock_window_;std::deque<Declared> declared_history_;

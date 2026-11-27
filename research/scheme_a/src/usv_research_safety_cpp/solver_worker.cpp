@@ -130,6 +130,12 @@ public:
     gp_options_.smooth_ood = declare_parameter<bool>("gp_smooth_ood", false);
     gp_options_.smooth_ood_inner_ratio = declare_parameter<double>("gp_smooth_ood_inner_ratio", 0.75);
     oracle_plant_file_ = declare_parameter<std::string>("oracle_plant_file", "");
+    gp_rti_max_passes_ = declare_parameter<int>("gp_rti_max_passes", 1);
+    gp_rti_relinearize_tol_ = declare_parameter<double>("gp_rti_relinearize_tol", 1e-3);
+    dob_enabled_ = declare_parameter<bool>("dob_enabled", false);
+    if (!std::isfinite(gp_rti_relinearize_tol_) || gp_rti_relinearize_tol_ < 0.0)
+      throw std::runtime_error("gp_rti_relinearize_tol must be finite and nonnegative");
+
     nominal_hydro_sha_ = p1_gp_snap::canonical_nominal_hydro_sha256(params_.hydro, params_.dt, 4);
     if (!oracle_plant_file_.empty())
     {
@@ -630,7 +636,7 @@ private:
         {
           gp_reason = "gp_stage_residuals_digest_mismatch";
         }
-        else if (gp_entry->is_zero)
+        else if (gp_entry->is_zero && !dob_enabled_)
         {
           for (double rv : item.job.stage_residuals)
           {
@@ -708,15 +714,48 @@ private:
         }
         result.solver_invoked = true;
         p1::EngineOutcome outcome;
-        const auto answer = engine.solve(
+        const auto stop = [this] { return stopping_.load() || fatal_.load(); };
+        const auto expired = [&item] { return p1::monotonic_ns() > item.job.deadline_steady_ns; };
+        auto answer = engine.solve(
             p1::axes_of(item.job), grid_, item.job.job_id, item.job.target_tick,
             item.job.deadline_steady_ns, x, reference,
             {item.job.anchor_n[0], item.job.anchor_n[1]}, stage_residuals,
             q_pi, lambda_pi, p1::identity_of(item.job),
-            [this] { return stopping_.load() || fatal_.load(); },
-            [this, &item] { return p1::monotonic_ns() > item.job.deadline_steady_ns; },
-            &outcome);
+            stop, expired, &outcome);
         result.solve_end_ns = p1::monotonic_ns();
+
+        const auto evaluate_prediction = [&] {
+          return p1_gp_snap::evaluate_gp_horizon(
+              gp_entry->model, answer.second.X_pred, answer.second.U_pred,
+              gp_allow_ood_fallback_zero_, oracle_spec_.enabled ? &oracle_spec_ : nullptr,
+              gp_options_);
+        };
+        std::optional<p1_gp_snap::StageResidualEvalResult> post_gp;
+        double gp_post_ms = 0.0;
+        // The job carries a clipped GP+DOB sum. The worker cannot recover its
+        // observer wrench from that sum, so DOB jobs retain their frozen model.
+        if (gp_rti_max_passes_ >= 2 && !dob_enabled_ &&
+            outcome.execution == p1::EngineDisposition::CandidateReady && !stop() && !expired())
+        {
+          const auto eval_start = p1::monotonic_ns();
+          post_gp = evaluate_prediction();
+          gp_post_ms = static_cast<double>(p1::monotonic_ns() - eval_start) / 1e6;
+          const Eigen::Map<const Eigen::Matrix<double, 3, 21>> refined(post_gp->residuals.data());
+          const double diff = (refined.leftCols<20>() - stage_residuals.leftCols<20>())
+                                  .cwiseAbs().maxCoeff();
+          if (diff > gp_rti_relinearize_tol_ && !stop() && !expired())
+          {
+            const double first_pass_ms = answer.second.solve_time_ms;
+            engine.relinearize_candidate();
+            stage_residuals = refined;
+            answer = engine.solve_refinement_pass(
+                item.job.job_id, x, reference, stage_residuals, q_pi, lambda_pi,
+                stop, expired, outcome);
+            result.solve_end_ns = p1::monotonic_ns();
+            answer.second.solve_time_ms += first_pass_ms;
+            post_gp.reset();
+          }
+        }
         result.success = answer.second.success;
         result.backend_ms = answer.second.solve_time_ms;
         // 原生原因必须按消息字段上界截断，不能让一个过长的字符串把 CDR 撑爆。
@@ -799,7 +838,6 @@ private:
             answer.second.X_pred.cols() == 21 && answer.second.U_pred.rows() == 2 &&
             answer.second.U_pred.cols() == 20 && answer.second.X_pred.allFinite() &&
             answer.second.U_pred.allFinite() && answer.first.allFinite();
-        double gp_post_ms = 0.0;
         if (result.prediction_available)
         {
           std::copy(answer.first.data(), answer.first.data() + 2,
@@ -811,21 +849,21 @@ private:
           result.applied_gp_generation = item.job.gp_generation;
           result.applied_gp_snapshot_sha256 =
               oracle_spec_.enabled ? oracle_actual_sha_ : gp_entry->model.snapshot_sha256();
-          const int64_t t_gp_post_start = p1::monotonic_ns();
-          const auto post_gp = p1_gp_snap::evaluate_gp_horizon(
-              gp_entry->model, answer.second.X_pred, answer.second.U_pred,
-              gp_allow_ood_fallback_zero_, oracle_spec_.enabled ? &oracle_spec_ : nullptr,
-              gp_options_);
-          gp_post_ms = static_cast<double>(p1::monotonic_ns() - t_gp_post_start) / 1e6;
-          result.gp_post_solve_residuals = post_gp.residuals;
+          if (!post_gp)
+          {
+            const auto eval_start = p1::monotonic_ns();
+            post_gp = evaluate_prediction();
+            gp_post_ms += static_cast<double>(p1::monotonic_ns() - eval_start) / 1e6;
+          }
+          result.gp_post_solve_residuals = post_gp->residuals;
           double max_diff = 0.0;
           for (std::size_t idx = 0; idx < 60; ++idx)
           {
-            max_diff = std::max(max_diff, std::abs(post_gp.residuals[idx] - item.job.stage_residuals[idx]));
+            max_diff = std::max(max_diff, std::abs(post_gp->residuals[idx] - stage_residuals.data()[idx]));
           }
           result.gp_local_approx_max_diff = max_diff;
-          result.gp_ood_detected = post_gp.ood_detected;
-          result.gp_ood_stage_count = post_gp.ood_stage_count;
+          result.gp_ood_detected = post_gp->ood_detected;
+          result.gp_ood_stage_count = post_gp->ood_stage_count;
         }
         const auto output_resource = p1::check_candidate_resources(result, resources_);
         if (!output_resource)
@@ -1041,6 +1079,9 @@ private:
   std::string plan_file_, plan_sha_;
   std::string gp_snapshot_file_, gp_snapshot_sha_, gp_schedule_file_, gp_schedule_sha_, nominal_hydro_sha_;
   bool gp_allow_ood_fallback_zero_ = true;
+  bool dob_enabled_ = false;
+  int gp_rti_max_passes_ = 1;
+  double gp_rti_relinearize_tol_ = 1e-3;
   p1_gp::GpPredictOptions gp_options_{};
   p1_gp_snap::GpSnapshotRegistry gp_registry_{};
   std::string oracle_plant_file_, oracle_actual_sha_;

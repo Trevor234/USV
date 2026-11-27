@@ -20,7 +20,7 @@ from closed_loop_metrics import path_polyline_metrics, sha256_file
 from diagnose_gp_regression import paired_wilcoxon_and_bootstrap
 from eval_fusion_arms import SPLIT_MANIFEST, WORKTREE
 from eval_r2_calib import R2_GP_DIR
-from fusion_controller import FusionController, load_pooled_gp
+from fusion_controller import FusionController, WorldFrameDOB, WorldFrameDOBConfig, load_pooled_gp
 from fusion_solver import DEFAULT_LIB_PATH, FusionSolver, FusionSolverError
 from maneuver_reference import generate_maneuver_path_and_profile
 from ppo_proposal_node import GATE_DEFAULTS, SCHEME_A_LOOKAHEAD, TICK_NS, ProposalEngine
@@ -313,6 +313,7 @@ def run_robustness_episode(
     *,
     ticks: int = DEFAULT_TICKS,
     wrench: ExternalWrenchProfile | None = None,
+    dob_config: WorldFrameDOBConfig | None = None,
     keep_trajectory: bool = False,
 ) -> dict[str, Any]:
     """Run one delayed-control episode with isolated plant and observation paths."""
@@ -343,6 +344,9 @@ def run_robustness_episode(
     states_end, u_exec, solver_ms = [], [], []
     active_ppo_ticks = solver_failures = 0
     first_solver_error = None
+    dob = WorldFrameDOB(nominal_hydro, dob_config) if dob_config and dob_config.enabled else None
+    dob_options = {"dob": dob} if dob is not None else {}
+    prev_obs = prev_executed = prev_gp_res = None
     with FusionSolver.from_contract(CONTRACT) as solver:
         controller = FusionController(
             solver, gp=_pooled_gp(GP_POOLED) if arm.gp else None, hydro=nominal_hydro,
@@ -351,6 +355,7 @@ def run_robustness_episode(
             t_min=-THRUST_LIMIT, t_max=THRUST_LIMIT, dt_max=THRUST_RATE,
             cruise=contract["cruise_speed"], reference_offset=contract["reference_start_offset"],
             projection_mode=contract["reference_projection_mode"], lead_s=contract["reference_lead_s"],
+            **dob_options,
         )
         prev_x = prev_u = prev_cmd_tick = None
         for tick in range(ticks):
@@ -372,7 +377,14 @@ def run_robustness_episode(
                     q_pi, lambda_pi = proposal.q_pi, arm.lambda_pi
                     active_ppo_ticks += 1
 
-            target_state = nominal_dyn.forward(x_obs, u_held)
+            if dob is None:
+                target_state = nominal_dyn.forward(x_obs, u_held)
+            else:
+                if prev_obs is not None:
+                    dob.update(prev_obs, prev_executed, x_obs, prev_gp_res, DT)
+                target_state = controller.predict_delayed_state(x_obs, u_held)
+                prev_obs, prev_executed = x_obs, u_held
+                prev_gp_res = controller.gp_step_residual(x_obs, u_held)
             tick_shift = 0 if prev_cmd_tick is None else tick - prev_cmd_tick
             try:
                 u_raw, diag = controller.step(

@@ -11,6 +11,9 @@ import numpy as np
 import pytest
 
 import eval_robustness_ablation as robustness
+from fusion_controller import (
+    FusionController, WorldFrameDOB, WorldFrameDOBConfig, build_frozen_reference, build_gp_rollout_guess,
+)
 from eval_robustness_ablation import (
     ARMS, CONTRACT, DEFAULT_LIB_PATH, DT, GP_POOLED, REGIMES, SPLIT_MANIFEST, TICK_NS,
     ExternalWrenchProfile, FusionSolver, FusionSolverError, HydroParams, NavigationNoiseModel,
@@ -311,9 +314,10 @@ def native_v7():
     )),
     pytest.param(True, id="reflection-projected-gp"),
     pytest.param("native", id="native-symmetrized-smooth-gp"),
+    pytest.param("native-dob", id="native-symmetrized-smooth-gp-and-dob"),
 ])
 def test_z2_mirror_symmetry_under_wrench(project_gp, native_v7, monkeypatch):
-    if project_gp == "native":
+    if project_gp in ("native", "native-dob"):
         monkeypatch.setattr(
             robustness, "FusionController",
             partial(robustness.FusionController, symmetrize_z2=True, smooth_ood=True),
@@ -326,12 +330,13 @@ def test_z2_mirror_symmetry_under_wrench(project_gp, native_v7, monkeypatch):
     episode = next(ep for ep in robustness._read_json(SPLIT_MANIFEST)["episodes"]
                    if ep["split"] == "final_test" and ep["maneuver"] == "left_turn" and ep["seed"] == 3010)
     wrench = ExternalWrenchProfile.from_preset("W1", episode["seed"])
+    dob_config = WorldFrameDOBConfig(enabled=True) if project_gp == "native-dob" else None
     left = robustness.run_robustness_episode(
-        episode, V7_ARM, "R1_wrench_mod", ticks=25, wrench=wrench, keep_trajectory=True,
+        episode, V7_ARM, "R1_wrench_mod", ticks=25, wrench=wrench, keep_trajectory=True, dob_config=dob_config,
     )
     right = robustness.run_robustness_episode(
         {**episode, "maneuver": "right_turn"}, V7_ARM, "R1_wrench_mod", ticks=25,
-        wrench=wrench.mirrored(), keep_trajectory=True,
+        wrench=wrench.mirrored(), keep_trajectory=True, dob_config=dob_config,
     )
     for run in (left, right):
         assert run["solver_failures"] == 0
@@ -341,8 +346,53 @@ def test_z2_mirror_symmetry_under_wrench(project_gp, native_v7, monkeypatch):
 
     thrust_error = float(np.max(np.abs(left["u_exec"] - right["u_exec"][:, ::-1])))
     state_errors = np.max(np.abs(left["states_end"] - right["states_end"] * STATE_REFLECTION), axis=0)
+    if dob_config is not None:
+        print(f"Native GP+DOB closed-loop reflection: thrust {thrust_error:.17g}, "
+              f"state {np.max(state_errors):.17g}")
+        assert max(thrust_error, np.max(state_errors)) < 1e-10
     if thrust_error >= 1e-4 or np.max(state_errors) >= 1e-6:
         raise _MirrorToleranceError(
             f"max swapped thrust error = {thrust_error:.9g} N; "
             f"max reflected state errors [x,y,psi,u,v,r] = {state_errors}"
         )
+
+
+def test_z2_gp_dob_rollout_feedback_is_exact_under_mirrored_turn_and_wrench():
+    gp = robustness._pooled_gp(GP_POOLED)
+    contract = robustness._read_json(CONTRACT)
+    hydro = HydroParams(**contract["hydro"])
+    episode = {"maneuver": "left_turn", "seed": 3010, "cruise_speed": 0.6}
+    path, profile = robustness._reference(episode, ticks=25)
+    wrench = ExternalWrenchProfile.from_preset("W2", episode["seed"])
+    gp_options = {"symmetrize_z2": True, "smooth_ood": True}
+    nominal = USVDynamicModel(dt=DT, params=hydro)
+
+    def run(path, profile, wrench):
+        dob = WorldFrameDOB(hydro, WorldFrameDOBConfig(enabled=True))
+        controller = FusionController(None, gp=gp, hydro=hydro, dob=dob, **gp_options)
+        state, held = np.zeros(6), np.zeros(2)
+        states, controls, corrections = [], [], []
+        for tick in range(25):
+            target = controller.predict_delayed_state(state, held)
+            ref = build_frozen_reference(target, path, profile, projection_mode="polyline_time")
+            _, commands, combined, _ = build_gp_rollout_guess(
+                target, ref, held, hydro, gp, dob=dob, return_eval=True, **gp_options,
+            )
+            next_state = forward_with_wrench(nominal, state, held, wrench, t0_s=tick * DT)
+            assert dob.update(state, held, next_state, controller.gp_step_residual(state, held), DT)
+            states.append(next_state)
+            controls.append(held)
+            corrections.append(combined)
+            state, held = next_state, commands[:, 0]
+        assert dob.updates == 25
+        assert np.linalg.norm(dob.force_world) > 0.1
+        return np.asarray(states), np.asarray(controls), np.asarray(corrections)
+
+    left = run(path, profile, wrench)
+    right = run(path * [1, -1, -1], profile * [1, 1, -1, 1], wrench.mirrored())
+    state_error = np.max(np.abs(left[0] - right[0] * STATE_REFLECTION))
+    thrust_error = np.max(np.abs(left[1] - right[1][:, ::-1]))
+    correction_error = np.max(np.abs(left[2] - right[2] * np.array([1, -1, -1])[None, :, None]))
+    print(f"GP+DOB rollout feedback reflection: state {state_error:.17g}, "
+          f"thrust {thrust_error:.17g}, residual {correction_error:.17g}")
+    assert max(state_error, thrust_error, correction_error) < 1e-14

@@ -7,7 +7,7 @@ import pytest
 
 import fusion_env
 from fusion_controller import FusionController, build_gp_rollout_guess, evaluate_gp_horizon_with_ood
-from fusion_solver import DEFAULT_LIB_PATH, FusionSolverError
+from fusion_solver import DEFAULT_LIB_PATH, FusionSolver, FusionSolverError
 from gp_model import MultiChannelSparseGP, SparseChannelGP
 from usv_rl.dynamics import HydroParams
 
@@ -124,6 +124,10 @@ def test_controller_evaluates_gp_once_per_stage(residual_gp, use_callback):
 
     _, diag = controller.step(state, path, None, anchor, np.zeros(2), 0.0, **shifted)
     assert predict_spy.call_count == 20
+    assert diag["gp_rti_passes"] == 1
+    assert diag["gp_local_approx_diff"] == 0.0
+    assert solver.solve.call_count == 1
+    solver.relinearize_candidate.assert_not_called()
     assert diag["pred_x"] is prev_x and diag["pred_u"] is prev_u
     predict_spy.reset_mock()
     x, u, res, count = build_gp_rollout_guess(
@@ -204,3 +208,49 @@ def test_native_predictions_drive_shifted_rollout_across_env_steps(tmp_path, mon
         env.step(np.array([0.4, -0.2]))
     finally:
         env.close()
+
+
+def test_gp_rti_below_tolerance_keeps_first_candidate(residual_gp):
+    solver = Mock()
+    solver.solve.return_value = (np.zeros(2), 0.25)
+    solver.get_prediction.return_value = (np.zeros((6, 21)), np.zeros((2, 20)))
+    controller = FusionController(
+        solver, gp=residual_gp, hydro=HydroParams(), gp_rti_max_passes=2,
+        gp_rti_relinearize_tol=0.1,
+    )
+    path = np.column_stack([np.linspace(0.0, 10.0, 41), np.zeros((41, 2))])
+    _, diag = controller.step(np.zeros(6), path, None, np.zeros(2), np.zeros(2), 0.0)
+    assert diag["gp_rti_passes"] == 1
+    assert 0.0 < diag["gp_local_approx_diff"] < 0.1
+    assert solver.solve.call_count == 1
+    solver.relinearize_candidate.assert_not_called()
+
+
+def test_native_gp_rti_preserves_anchor_and_reduces_model_mismatch(residual_gp):
+    contract = (
+        Path(fusion_env.__file__).resolve().parents[1] / "src" / "usv_research_safety_cpp"
+        / "model" / "contract_controlled_sim_energy.json"
+    )
+    hydro = HydroParams(**json.loads(contract.read_text())["hydro"])
+    state = np.array([0., 0.1, 0.04, 0.32, 0.02, -0.01])
+    anchor = np.array([-21.0, -20.0])
+    path = np.column_stack([np.linspace(0.0, 10.0, 41), np.zeros((41, 2))])
+    q_pi = np.array([25., 25.])
+    with FusionSolver.from_contract(contract) as solver:
+        with pytest.raises(FusionSolverError, match="no valid prediction"):
+            solver.relinearize_candidate()
+        solver.set_anchor(anchor)
+        controller = FusionController(
+            solver, gp=residual_gp, hydro=hydro, gp_rti_max_passes=2, gp_rti_relinearize_tol=1e-6,
+        )
+        control, diag = controller.step(state, path, None, anchor, q_pi, 2.0)
+        assert diag["gp_rti_passes"] == 2
+        assert solver.has_warmstart()
+        np.testing.assert_array_equal(control, diag["pred_u"][:, 0])
+        np.testing.assert_allclose(control, anchor + 16.0, atol=1e-8, rtol=0)
+        np.testing.assert_array_equal(controller.last_stage_residual(), diag["residuals"][:, 0])
+        post, _ = evaluate_gp_horizon_with_ood(residual_gp, diag["pred_x"], diag["pred_u"])
+        final_mismatch = np.max(np.abs(post[:, :20] - diag["residuals"][:, :20]))
+        first_mismatch = diag["gp_local_approx_diff"]
+        print(f"Native GP-RTI max residual mismatch: {first_mismatch:.17g} -> {final_mismatch:.17g}")
+        assert final_mismatch < first_mismatch

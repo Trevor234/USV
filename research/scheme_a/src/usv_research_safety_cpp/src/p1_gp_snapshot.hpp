@@ -14,6 +14,7 @@
 #include <Eigen/Dense>
 
 #include "gp_predictor.hpp"
+#include "p1_world_dob.hpp"
 #include "usv_nmpc/usv_model_dynamic.hpp"
 
 namespace p1_gp_snap
@@ -107,6 +108,11 @@ struct OracleHydroSpec
   int rk4_substeps = 4;
 };
 
+/// Add the heading-rotated DOB correction and clip to the snapshot bounds.
+Eigen::Vector3d add_dob_residual(
+    const p1_gp::GpResidualModel & model, const Eigen::Vector3d & residual,
+    const p1_dob::WorldFrameDob & dob, double psi, double dt);
+
 /// Evaluate GP model along k=0..19 for trajectory (traj_x: 6x21, traj_u: 2x20).
 /// Terminal slot k=20 (indices 60..62) is always zeroed as specified by WP6.
 /// The separate fallback argument takes precedence. Stage evaluation only needs means.
@@ -116,7 +122,8 @@ StageResidualEvalResult evaluate_gp_horizon(
     const Eigen::MatrixXd & traj_u,
     bool ood_fallback_zero = true,
     const OracleHydroSpec * oracle = nullptr,
-    p1_gp::GpPredictOptions gp_options = {});
+    p1_gp::GpPredictOptions gp_options = {},
+    const p1_dob::WorldFrameDob * dob = nullptr);
 
 /// Build a physically consistent 6x21 / 2x20 trajectory guess for GP evaluation,
 /// either by shifting a nearby previous accepted MPC trajectory or rolling out
@@ -140,6 +147,7 @@ void build_gp_rollout_guess(
     Eigen::MatrixXd & out_u,
     const OracleHydroSpec * oracle = nullptr,
     StageResidualEvalResult * out_eval = nullptr,
-    p1_gp::GpPredictOptions gp_options = {});
+    p1_gp::GpPredictOptions gp_options = {},
+    const p1_dob::WorldFrameDob * dob = nullptr);
 
 }  // namespace p1_gp_snap

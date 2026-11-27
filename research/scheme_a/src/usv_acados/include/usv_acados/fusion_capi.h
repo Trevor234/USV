@@ -77,6 +77,9 @@ void p1_fusion_set_anchor(void * handle, const double anchor[2]);
 /// 提交候选（热启动链左移）并把 anchor 置为 anchor[2]。
 void p1_fusion_accept(void * handle, const double anchor[2]);
 
+/* Warm-start the same tick from the last successful candidate. */
+int p1_fusion_relinearize_candidate(void * handle);
+
 /// 受检整体重置（清 warm/anchor/候选）。
 void p1_fusion_reset_warmstart(void * handle);
 

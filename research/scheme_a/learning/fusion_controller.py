@@ -36,6 +36,120 @@ def _clip(v: float, lo: float, hi: float) -> float:
     return lo if v < lo else (hi if v > hi else v)
 
 
+@dataclass(frozen=True)
+class WorldFrameDOBConfig:
+    enabled: bool = False
+    alpha_force: float = 0.15
+    alpha_moment: float = 0.15
+    max_force_n: float = 8.0
+    max_moment_nm: float = 2.0
+    max_innov_force_n: float = 15.0
+    max_innov_moment_nm: float = 4.0
+    min_dt_s: float = 0.05
+    max_dt_s: float = 0.5
+    compensate_delay_prediction: bool = True
+
+
+class WorldFrameDOB:
+    """Estimate an unmodeled world-frame wrench from an admitted state transition."""
+
+    def __init__(self, hydro=None, config: WorldFrameDOBConfig = WorldFrameDOBConfig()):
+        from usv_rl.dynamics import HydroParams
+
+        # Match usv_mpc::HydroParams when no explicit contract hydro is supplied.
+        self.hydro = HydroParams(Nr_dot=-1.621220, Nr=-4.286144, Nrr=-0.001) if hydro is None else hydro
+        self.config = config
+        p = self.hydro
+        self._m11 = p.mass - p.Xu_dot
+        self._m22 = p.mass - p.Yv_dot
+        self._m23 = p.mass * p.xg - p.Yr_dot
+        self._m32 = p.mass * p.xg - p.Nv_dot
+        self._m33 = p.Iz - p.Nr_dot
+        self._det2 = self._m22 * self._m33 - self._m23 * self._m32
+        limits = (config.max_force_n, config.max_moment_nm,
+                  config.max_innov_force_n, config.max_innov_moment_nm)
+        if self.enabled and (
+            not 0.0 <= config.alpha_force <= 1.0
+            or not 0.0 <= config.alpha_moment <= 1.0
+            or not all(math.isfinite(limit) and limit >= 0.0 for limit in limits)
+            or not (0.0 < config.min_dt_s <= config.max_dt_s and math.isfinite(config.max_dt_s))
+            or not all(math.isfinite(v) and v != 0.0 for v in (self._m11, self._det2))
+        ):
+            raise ValueError("invalid world-frame DOB configuration or mass matrix")
+        self.reset()
+
+    @property
+    def enabled(self) -> bool:
+        return self.config.enabled
+
+    @property
+    def force_world(self) -> np.ndarray:
+        return np.array([self._fx, self._fy])
+
+    @property
+    def moment_r(self) -> float:
+        return self._moment
+
+    @property
+    def updates(self) -> int:
+        return self._updates
+
+    def reset(self) -> None:
+        self._fx = self._fy = self._moment = 0.0
+        self._updates = 0
+
+    @staticmethod
+    def _clamp_force(fx: float, fy: float, limit: float) -> tuple[float, float]:
+        norm = math.hypot(fx, fy)
+        if norm > limit:
+            scale = limit / norm
+            return fx * scale, fy * scale
+        return fx, fy
+
+    def update(self, prev_state6, prev_control2, curr_state6, gp_residual_prev3, dt_s) -> bool:
+        from usv_rl.dynamics import USVDynamicModel
+
+        cfg = self.config
+        if not self.enabled or not math.isfinite(dt_s) or not cfg.min_dt_s <= dt_s <= cfg.max_dt_s:
+            return False
+        prev, control, curr, gp = (
+            np.asarray(values, dtype=np.float64)
+            for values in (prev_state6, prev_control2, curr_state6, gp_residual_prev3)
+        )
+        if not all(np.isfinite(values).all() for values in (prev, control, curr, gp)):
+            return False
+        nominal = USVDynamicModel(dt=dt_s, rk4_substeps=RK4_SUBSTEPS, params=self.hydro)
+        e_u, e_v, e_r = map(float, curr[3:6] - (nominal.forward(prev, control)[3:6] + gp))
+        f_u = self._m11 * e_u / dt_s
+        f_v = (self._m22 * e_v + self._m23 * e_r) / dt_s
+        moment = (self._m32 * e_v + self._m33 * e_r) / dt_s
+        c, s = math.cos(prev[2]), math.sin(prev[2])
+        fx, fy = c * f_u - s * f_v, s * f_u + c * f_v
+        if not math.isfinite(math.hypot(fx, fy)) or not math.isfinite(moment):
+            return False
+        fx, fy = self._clamp_force(fx, fy, cfg.max_innov_force_n)
+        moment = _clip(moment, -cfg.max_innov_moment_nm, cfg.max_innov_moment_nm)
+        self._fx = (1.0 - cfg.alpha_force) * self._fx + cfg.alpha_force * fx
+        self._fy = (1.0 - cfg.alpha_force) * self._fy + cfg.alpha_force * fy
+        self._moment = (1.0 - cfg.alpha_moment) * self._moment + cfg.alpha_moment * moment
+        self._fx, self._fy = self._clamp_force(self._fx, self._fy, cfg.max_force_n)
+        self._moment = _clip(self._moment, -cfg.max_moment_nm, cfg.max_moment_nm)
+        self._updates += 1
+        return True
+
+    def stage_velocity_residual(self, psi_rad: float, dt_s: float) -> np.ndarray:
+        if not self.enabled or not math.isfinite(psi_rad) or not math.isfinite(dt_s) or dt_s <= 0.0:
+            return np.zeros(3)
+        c, s = math.cos(psi_rad), math.sin(psi_rad)
+        f_u = c * self._fx + s * self._fy
+        f_v = -s * self._fx + c * self._fy
+        return np.array([
+            dt_s * f_u / self._m11,
+            dt_s * (self._m33 * f_v - self._m23 * self._moment) / self._det2,
+            dt_s * (-self._m32 * f_v + self._m22 * self._moment) / self._det2,
+        ])
+
+
 # ----------------------------------------------------------------------
 # 参考轨迹（build_frozen_reference 的 profile_time 分支）
 # ----------------------------------------------------------------------
@@ -213,8 +327,9 @@ def build_gp_rollout_guess(
     symmetrize_z2: bool = False,
     smooth_ood: bool = False,
     smooth_ood_inner_ratio: float = 0.75,
+    dob: WorldFrameDOB | None = None,
 ) -> tuple[np.ndarray, np.ndarray] | tuple[np.ndarray, np.ndarray, np.ndarray, int]:
-    """Return x(6,21), u(2,20) and optionally residuals(3,21) and the OOD stage count."""
+    """Return the rollout, including the nominal preview used by Python callers without a GP."""
     from usv_rl.dynamics import USVDynamicModel
 
     out_x = np.zeros((6, N_HORIZON + 1), dtype=np.float64)
@@ -262,6 +377,8 @@ def build_gp_rollout_guess(
             symmetrize_z2=symmetrize_z2, smooth_ood=smooth_ood,
             smooth_ood_inner_ratio=smooth_ood_inner_ratio,
         )
+        if dob is not None and dob.enabled:
+            mean = _add_dob_residual(gp, mean, dob, float(x[2]), dt)
         if residuals is not None:
             residuals[:, k] = mean
             ood_count += ood
@@ -299,19 +416,35 @@ def _predict_gp_stage(
     return mean, 0
 
 
+def _add_dob_residual(
+    gp, residual: np.ndarray, dob: WorldFrameDOB, psi: float, dt: float,
+) -> np.ndarray:
+    bounds = getattr(gp, "clip_bounds", getattr(gp, "residual_clip_bounds", None))
+    combined = residual + dob.stage_velocity_residual(psi, dt)
+    if bounds is None:
+        return np.clip(combined, -0.35, 0.35)
+    clips = np.asarray(bounds)
+    return np.clip(combined, clips[:, 0], clips[:, 1])
+
+
 def evaluate_gp_horizon_with_ood(
     gp, x: np.ndarray, u: np.ndarray, gp_predict=None, *,
     symmetrize_z2: bool = False, smooth_ood: bool = False, smooth_ood_inner_ratio: float = 0.75,
+    dt: float = DT, dob: WorldFrameDOB | None = None,
 ) -> tuple[np.ndarray, int]:
     """返回 (residuals(3,N+1), ood_stage_count)。训练环境需要 OOD 作为诊断指标。"""
     res = np.zeros((3, N_HORIZON + 1), dtype=np.float64)
     ood = 0
+    if gp is None and gp_predict is None and (dob is None or not dob.enabled):
+        return res, ood
     for k in range(N_HORIZON):
         z = [x[3, k], x[4, k], x[5, k], u[0, k], u[1, k]]
         res[:, k], stage_ood = _predict_gp_stage(
             gp, gp_predict, z, with_ood=True, symmetrize_z2=symmetrize_z2, smooth_ood=smooth_ood,
             smooth_ood_inner_ratio=smooth_ood_inner_ratio,
         )
+        if dob is not None and dob.enabled:
+            res[:, k] = _add_dob_residual(gp, res[:, k], dob, float(x[2, k]), dt)
         ood += stage_ood
     res[:, N_HORIZON] = 0.0
     return res, ood
@@ -320,15 +453,20 @@ def evaluate_gp_horizon_with_ood(
 def evaluate_gp_horizon(
     gp, x: np.ndarray, u: np.ndarray, gp_predict=None, *,
     symmetrize_z2: bool = False, smooth_ood: bool = False, smooth_ood_inner_ratio: float = 0.75,
+    dt: float = DT, dob: WorldFrameDOB | None = None,
 ) -> np.ndarray:
     """返回 (3, N+1) 残差；末列显式清零（终端阶段不参与动力学）。"""
     res = np.zeros((3, N_HORIZON + 1), dtype=np.float64)
+    if gp is None and gp_predict is None and (dob is None or not dob.enabled):
+        return res
     for k in range(N_HORIZON):
         res[:, k], _ = _predict_gp_stage(
             gp, gp_predict, [x[3, k], x[4, k], x[5, k], u[0, k], u[1, k]],
             symmetrize_z2=symmetrize_z2, smooth_ood=smooth_ood,
             smooth_ood_inner_ratio=smooth_ood_inner_ratio,
         )
+        if dob is not None and dob.enabled:
+            res[:, k] = _add_dob_residual(gp, res[:, k], dob, float(x[2, k]), dt)
     res[:, N_HORIZON] = 0.0
     return res
 
@@ -356,10 +494,13 @@ class FusionController:
         symmetrize_z2: bool = False,
         smooth_ood: bool = False,
         smooth_ood_inner_ratio: float = 0.75,
+        dob: WorldFrameDOB | None = None,
+        gp_rti_max_passes: int = 1,
+        gp_rti_relinearize_tol: float = 1e-3,
     ) -> None:
         self.solver = solver
         self.gp = gp
-        self.hydro = hydro
+        self.hydro = dob.hydro if hydro is None and dob is not None and dob.enabled else hydro
         self.t_min = float(t_min)
         self.t_max = float(t_max)
         self.dt_max = float(dt_max)
@@ -371,7 +512,39 @@ class FusionController:
         self.symmetrize_z2 = symmetrize_z2
         self.smooth_ood = smooth_ood
         self.smooth_ood_inner_ratio = smooth_ood_inner_ratio
+        self.dob = dob
+        self.gp_rti_max_passes = int(gp_rti_max_passes)
+        self.gp_rti_relinearize_tol = float(gp_rti_relinearize_tol)
+        if not math.isfinite(self.gp_rti_relinearize_tol) or self.gp_rti_relinearize_tol < 0.0:
+            raise ValueError("gp_rti_relinearize_tol must be finite and nonnegative")
+        self._last_residuals = np.zeros((3, N_HORIZON + 1))
         self._pending: dict[str, Any] | None = None
+
+    def gp_step_residual(self, x: np.ndarray, u: np.ndarray) -> np.ndarray:
+        """GP-only correction for one nominal tick at the observed state and held command."""
+        mean, _ = _predict_gp_stage(
+            self.gp, self.gp_predict, [x[3], x[4], x[5], u[0], u[1]],
+            symmetrize_z2=self.symmetrize_z2, smooth_ood=self.smooth_ood,
+            smooth_ood_inner_ratio=self.smooth_ood_inner_ratio,
+        )
+        return mean
+
+    def predict_delayed_state(
+        self, x_obs: np.ndarray, u_held: np.ndarray, dt: float = DT,
+    ) -> np.ndarray:
+        from usv_rl.dynamics import USVDynamicModel
+
+        nominal = USVDynamicModel(dt=dt, rk4_substeps=RK4_SUBSTEPS, params=self.hydro)
+        x_nom = nominal.forward(x_obs, u_held)
+        if (self.dob is not None and self.dob.enabled
+                and self.dob.config.compensate_delay_prediction and math.isfinite(dt) and dt > 0.0):
+            mean = self.gp_step_residual(x_obs, u_held) * (dt / DT)
+            x_nom[3:6] += _add_dob_residual(self.gp, mean, self.dob, float(x_obs[2]), dt)
+        return x_nom
+
+    def last_stage_residual(self, stage: int = 0) -> np.ndarray:
+        """Return a copy of the last residual sent to the native solver at this stage."""
+        return self._last_residuals[:, stage].copy()
 
     def step(
         self,
@@ -396,12 +569,29 @@ class FusionController:
             np.asarray(state6, dtype=np.float64), ref, anchor, self.hydro, self.gp,
             prev_x=prev_x, prev_u=prev_u, tick_shift=int(tick_shift),
             dt=DT, t_min=self.t_min, t_max=self.t_max, dt_max=self.dt_max,
-            gp_predict=self.gp_predict, return_eval=True,
+            gp_predict=self.gp_predict, return_eval=True, dob=self.dob,
             symmetrize_z2=self.symmetrize_z2, smooth_ood=self.smooth_ood,
             smooth_ood_inner_ratio=self.smooth_ood_inner_ratio,
         )
         u0, solve_ms = self.solver.solve(state6, ref, resid, q_pi, lambda_pi)
         pred_x, pred_u = self.solver.get_prediction()
+        rti_passes = 1
+        local_approx_diff = 0.0
+        if self.gp_rti_max_passes >= 2:
+            resid_2, ood_2 = evaluate_gp_horizon_with_ood(
+                self.gp, pred_x, pred_u, self.gp_predict,
+                symmetrize_z2=self.symmetrize_z2, smooth_ood=self.smooth_ood,
+                smooth_ood_inner_ratio=self.smooth_ood_inner_ratio, dob=self.dob,
+            )
+            local_approx_diff = float(np.max(np.abs(resid_2[:, :N_HORIZON] - resid[:, :N_HORIZON])))
+            if local_approx_diff > self.gp_rti_relinearize_tol:
+                self.solver.relinearize_candidate()
+                u0, solve_ms_2 = self.solver.solve(state6, ref, resid_2, q_pi, lambda_pi)
+                pred_x, pred_u = self.solver.get_prediction()
+                resid, ood_count = resid_2, ood_2
+                solve_ms += solve_ms_2
+                rti_passes = 2
+        self._last_residuals = resid.copy()
         self._pending = {"x": x_guess, "u": u_guess, "u0": u0}
         return u0, {
             "reference": ref,
@@ -412,6 +602,8 @@ class FusionController:
             "residuals": resid,
             "solver_ms": solve_ms,
             "gp_ood_stage_count": ood_count,
+            "gp_rti_passes": rti_passes,
+            "gp_local_approx_diff": local_approx_diff,
         }
 
     def commit(self, executed_anchor) -> None:
@@ -422,6 +614,9 @@ class FusionController:
     def reset_warmstart(self) -> None:
         self.solver.reset_warmstart()
         self._pending = None
+        self._last_residuals.fill(0.0)
+        if self.dob is not None and self.dob.enabled:
+            self.dob.reset()
 
 
 def load_pooled_gp(pooled_snapshot: Path):

@@ -529,6 +529,17 @@ const Eigen::Vector2d & AcadosBackend::anchor() const
   return impl_->anchor_;
 }
 
+void AcadosBackend::warmstart_from_candidate_unshifted()
+{
+  auto & d = *impl_;
+  if (!d.candidate_valid || !d.candidate.finite) {
+    throw std::logic_error("unshifted warmstart requires a finite candidate");
+  }
+  d.X_warm = d.candidate.X_aug;
+  d.U_warm = d.candidate.U;
+  d.has_warm = true;
+}
+
 void AcadosBackend::accept_candidate()
 {
   Impl & d = *impl_;
