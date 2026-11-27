@@ -332,8 +332,9 @@ def test_z2_mirror_symmetry_under_wrench(project_gp, native_v7, monkeypatch):
         projected = _ProjectedGP(robustness._pooled_gp(GP_POOLED))
         monkeypatch.setattr(robustness, "_pooled_gp", lambda _: projected)
 
-    episode = next(ep for ep in robustness._read_json(SPLIT_MANIFEST)["episodes"]
-                   if ep["split"] == "final_test" and ep["maneuver"] == "left_turn" and ep["seed"] == 3010)
+    calibration_case = next(ep for ep in robustness._read_json(SPLIT_MANIFEST)["episodes"]
+                            if ep["split"] == "calibration" and ep["maneuver"] == "right_turn")
+    episode = {**calibration_case, "maneuver": "left_turn"}
     wrench = ExternalWrenchProfile.from_preset("W1", episode["seed"])
     dob_config = WorldFrameDOBConfig(enabled=True) if project_gp == "native-dob" else None
     left = robustness.run_robustness_episode(

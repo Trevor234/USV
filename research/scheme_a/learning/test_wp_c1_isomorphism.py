@@ -8,6 +8,7 @@ from unittest.mock import Mock
 import numpy as np
 import pytest
 
+import calibrate_phase_c_v8 as phase_c
 import eval_robustness_ablation as robustness
 from fusion_controller import (
     FusionController, SmoothGateConfig, WorldFrameDOB, build_gp_rollout_guess,
@@ -28,6 +29,139 @@ STATE_REFLECTION = np.array([1, -1, -1, 1, -1, -1])
 GP_OPTIONS = {"symmetrize_z2": True, "smooth_ood": True}
 GATE = SmoothGateConfig(enabled=True)
 CONFIDENCE_TEST_GATE = replace(GATE, gp_std_lo=0.0, gp_std_hi=0.04)
+
+
+def _calibration_summary(cte=0.08, energy=9.0, tv=0.9):
+    return {
+        "metrics": {
+            "episodes": 144, "success_pct": 100.0, "solver_failure_ticks": 0, "solver_ms_mean": 0.8,
+            phase_c.CTE: cte, phase_c.ENERGY: energy, phase_c.NORM_ENERGY_KEY: 9.0, phase_c.TV: tv,
+        },
+        "paired": {
+            phase_c.CTE: {"n": 144, "mean_diff": cte - 0.1,
+                          "bootstrap_ci95_high": -0.001, "wilcoxon_p": 0.001},
+            phase_c.ENERGY: {"n": 144, "mean_diff": energy - 10.0},
+            phase_c.NORM_ENERGY_KEY: {"n": 144, "mean_diff": -1.0},
+        },
+    }
+
+
+@pytest.mark.parametrize(("columns", "field", "value", "check"), [
+    (("metrics",), "success_pct", 99.99, "all_successful"),
+    (("metrics",), "solver_failure_ticks", 1, "zero_solver_failures"),
+    (("metrics",), "solver_ms_mean", 1.5, "solve_mean_below_1p5_ms"),
+    (("paired", phase_c.CTE), "n", 143, "pooled_cte_significant"),
+    (("paired", phase_c.CTE), "mean_diff", 0.0, "pooled_cte_significant"),
+    (("paired", phase_c.CTE), "bootstrap_ci95_high", 0.0, "pooled_cte_significant"),
+    (("paired", phase_c.CTE), "wilcoxon_p", 0.01, "pooled_cte_significant"),
+    (("paired", phase_c.ENERGY), "mean_diff", 0.01, "raw_energy_non_degrading"),
+    (("paired", phase_c.NORM_ENERGY_KEY), "mean_diff", 0.01, "normalized_energy_non_degrading"),
+    (("metrics",), phase_c.TV, 1.021, "tv_within_2_pct"),
+])
+def test_phase_c_deployment_checks(columns, field, value, check):
+    summary = _calibration_summary()
+    baseline = {phase_c.TV: 1.0}
+    assert all(phase_c.deployment_checks(summary, baseline).values())
+    target = summary
+    for column in columns:
+        target = target[column]
+    target[field] = value
+    checks = phase_c.deployment_checks(summary, baseline)
+    assert [name for name, passed in checks.items() if not passed] == [check]
+
+
+def test_phase_c_checkpoint_validation_prefers_joint_gain_then_s4_dr():
+    baseline = {phase_c.CTE: 0.1, phase_c.ENERGY: 10.0}
+    s4 = _calibration_summary()
+    best = _calibration_summary(cte=0.07)
+
+    def rank(name, summary):
+        return phase_c.checkpoint_rank(name, summary, baseline)
+
+    assert rank("best", best) < rank("s4_dr", s4)
+    best["metrics"]["solver_failure_ticks"] = 1
+    assert rank("s4_dr", s4) < rank("best", best)
+    assert rank("s4_dr", s4) < rank("best", s4)
+
+
+def test_phase_c_primary_requires_ensemble_and_individual_then_prefers_low_tv():
+    def group(ensemble, seed_summaries):
+        return {
+            "v8_ensemble": {phase_c.POOLED: ensemble},
+            "seeds": {seed: {phase_c.POOLED: summary} for seed, summary in seed_summaries.items()},
+        }
+
+    baseline = {phase_c.CTE: 0.1, phase_c.ENERGY: 10.0, phase_c.TV: 1.0}
+    best_joint_seed = _calibration_summary(cte=0.07, tv=0.95)
+    low_tv_seed = _calibration_summary(cte=0.075, tv=0.85)
+    invalid = _calibration_summary(cte=0.035, energy=10.01)
+    groups = {
+        0.005: group(_calibration_summary(cte=0.085), {42: best_joint_seed}),
+        0.01: group(_calibration_summary(cte=0.070), {42: best_joint_seed, 101: low_tv_seed}),
+        0.02: group(invalid, {42: best_joint_seed}),
+    }
+    selected = phase_c.select_primary(groups, baseline)
+    assert (selected["lambda_pi"], selected["seed"], selected["ablation_lambda_pi"]) == (0.01, 101, 0.01)
+    groups[0.01]["seeds"] = {42: {phase_c.POOLED: invalid}}
+    assert phase_c.select_primary(groups, baseline)["lambda_pi"] == 0.005
+    groups.pop(0.005)
+    selected = phase_c.select_primary(groups, baseline)
+    assert (selected["lambda_pi"], selected["seed"], selected["ablation_lambda_pi"]) == (None, None, 0.01)
+    groups.pop(0.01)
+    selected = phase_c.select_primary(groups, baseline)
+    assert (selected["lambda_pi"], selected["seed"], selected["ablation_lambda_pi"]) == (None, None, 0.02)
+
+
+def test_phase_c_ensemble_pairs_regime_episode_and_offset_before_inference():
+    def case(regime, offset, value):
+        return {
+            **dict.fromkeys(phase_c.METRICS, value), "regime": regime, "episode_name": "calibration_case",
+            "seed_offset": offset, "seed": 8 + 10000 * offset, "success": True, "solver_failures": 0,
+        }
+
+    baseline = [case(regime, offset, 1.0) for regime in phase_c.REGIMES for offset in (0, 1)]
+    runs = {seed: [case(row["regime"], row["seed_offset"], 1.0 - 0.1 * i - 0.01 * row["seed_offset"])
+                   for row in (baseline if i % 2 else reversed(baseline))]
+            for i, seed in enumerate(phase_c.SEEDS)}
+    group = phase_c.group_summary(runs, baseline)
+    cte = group["v8_ensemble"][phase_c.POOLED]["paired"][phase_c.CTE]
+    assert (cte["n"], cte["wins"], cte["ties"], cte["losses"]) == (8, 8, 0, 0)
+    assert cte["mean_diff"] == pytest.approx(-0.205)
+    assert group["ensemble_cte_pooled_by_episode_offset"]["n"] == 2
+    assert group["five_seed_mean_std"][phase_c.POOLED]["metrics"][phase_c.CTE]["std"] == pytest.approx(
+        np.std([1.0 - 0.1 * i - 0.005 for i in range(5)], ddof=1)
+    )
+    first = phase_c.SEEDS[0]
+    runs[first].pop()
+    with pytest.raises(ValueError, match="case sets must match"):
+        phase_c.ensemble_cases(runs)
+
+
+def test_phase_c_cli_rejects_other_splits_before_opening_artifacts(tmp_path, capsys):
+    with pytest.raises(SystemExit) as exc:
+        phase_c.main(["--split", "train", "--out", str(tmp_path)])
+    assert exc.value.code == 2
+    assert "invalid choice" in capsys.readouterr().err
+    assert not list(tmp_path.iterdir())
+
+
+def test_phase_c_progress_recovers_interrupted_append_and_binds_inputs(tmp_path):
+    path = tmp_path / "progress.jsonl"
+    inputs = {"split": "calibration", "contract": "frozen"}
+    episode = {"arm": "policy", "regime": "R0_clean", "episode_name": "case", "seed_offset": 0}
+    with path.open("a+b") as log:
+        assert phase_c._load_progress(log, inputs) == {}
+        phase_c._append_progress(log, episode)
+        log.write(b'{"interrupted_record":')
+    with path.open("a+b") as log:
+        assert phase_c._load_progress(log, inputs) == {
+            ("policy", "R0_clean", "case", 0): episode,
+        }
+        phase_c._append_progress(log, {**episode, "seed_offset": 1})
+    with path.open("a+b") as log:
+        assert len(phase_c._load_progress(log, inputs)) == 2
+        with pytest.raises(ValueError, match="inputs changed"):
+            phase_c._load_progress(log, {**inputs, "contract": "different"})
 
 
 def test_smoothstep_validation_and_endpoints():
