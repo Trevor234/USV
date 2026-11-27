@@ -372,6 +372,9 @@ def run_robustness_episode(
     plant_profile: str = "manifest",
     arm_override: Arm | None = None,
     contract_path: Path = CONTRACT,
+    reference: tuple[np.ndarray, np.ndarray] | None = None,
+    reference_window: tuple[bool, int, int] | None = None,
+    keep_projection: bool = False,
 ) -> dict[str, Any]:
     """Run one delayed-control episode with isolated plant and observation paths."""
     if ticks < 1:
@@ -385,7 +388,11 @@ def run_robustness_episode(
     nominal_hydro = HydroParams(**contract["hydro"])
     actual_hydro = _plant_hydro(ep, nominal_hydro, plant_profile)
     plant_dyn = USVDynamicModel(dt=DT, params=actual_hydro)
-    path_xypsi, profile_rows = _reference(ep, ticks)
+    path_xypsi, profile_rows = _reference(ep, ticks) if reference is None else reference
+    projections: list[tuple[int, int, float]] = []
+
+    def record_projection(nearest: int, segment: int, fraction: float) -> None:
+        projections.append((nearest, segment, fraction))
 
     engine = None
     if arm.onnx is not None:
@@ -397,9 +404,11 @@ def run_robustness_episode(
         )
         engine.on_reference(path_xypsi, profile_rows)
 
-    smooth_gate_kwargs = {}
+    controller_kwargs = {}
+    if keep_projection:
+        controller_kwargs["projection_observer"] = record_projection
     if arm.ppo_smooth_gate:
-        smooth_gate_kwargs["smooth_gate"] = replace(
+        controller_kwargs["smooth_gate"] = replace(
             arm.ppo_smooth_gate_config or SmoothGateConfig(), enabled=True,
         )
     x_true = np.zeros(6)
@@ -417,7 +426,11 @@ def run_robustness_episode(
     is_nmpc = arm.controller_type == "nmpc"
     with (FusionSolver.from_contract(contract_path) if is_nmpc else nullcontext()) as solver:
         if is_nmpc:
-            monotonic_window, window_back, window_ahead = reference_window_options(contract)
+            monotonic_window, window_back, window_ahead = (
+                reference_window_options(contract) if reference_window is None else reference_window
+            )
+            if keep_projection and contract.get("reference_projection_mode") != "polyline_time":
+                raise ValueError("projection tracing requires polyline_time")
             controller = FusionController(
                 solver, gp=_pooled_gp(GP_POOLED) if arm.gp else None, hydro=nominal_hydro,
                 # The controller's horizon diagnostics use the callback for nominal residuals.
@@ -479,7 +492,7 @@ def run_robustness_episode(
                     u_raw, diag = controller.step(
                         target_state, path_xypsi, profile_rows, anchors=u_held, q_pi=q_pi,
                         lambda_pi=lambda_pi, prev_x=prev_x, prev_u=prev_u, tick_shift=tick_shift,
-                        **smooth_gate_kwargs,
+                        **controller_kwargs,
                     )
                 except FusionSolverError as exc:
                     solver_failures += 1
@@ -542,6 +555,8 @@ def run_robustness_episode(
     }
     if keep_trajectory:
         result.update(states_end=states_end, u_exec=u_exec)
+    if keep_projection:
+        result["projections"] = projections
     return result
 
 

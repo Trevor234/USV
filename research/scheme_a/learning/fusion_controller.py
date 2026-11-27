@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import math
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -320,6 +321,7 @@ def build_frozen_reference(
     search_window_back: int = 5,
     search_window_ahead: int = 60,
     return_nearest: bool = False,
+    projection_observer: Callable[[int, int, float], None] | None = None,
 ) -> np.ndarray | tuple[np.ndarray, int]:
     """返回 (6, N+1) 参考：行 = [x, y, psi, v, 0, r]。
 
@@ -366,6 +368,8 @@ def build_frozen_reference(
             idx, alpha = _project_adjacent_segments(
                 path, nearest, x0, y0, first_allowed, last_allowed,
             )
+            if projection_observer is not None:
+                projection_observer(nearest, idx, alpha)
             t_proj = float(times[idx])
             if idx < last_allowed:
                 t_proj += alpha * (float(times[idx + 1]) - t_proj)
@@ -728,6 +732,7 @@ class FusionController:
         prev_u: np.ndarray | None = None,
         tick_shift: int = 0,
         smooth_gate: SmoothGateConfig | None = None,
+        projection_observer: Callable[[int, int, float], None] | None = None,
     ) -> tuple[np.ndarray, dict[str, Any]]:
         if self.monotonic_window and not np.array_equal(path_xypsi, self._progress_path):
             self._progress_path = np.array(path_xypsi, dtype=np.float64, copy=True)
@@ -739,6 +744,7 @@ class FusionController:
             search_start_index=self._reference_progress,
             search_window_back=self.search_window_back, search_window_ahead=self.search_window_ahead,
             return_nearest=self.monotonic_window,
+            projection_observer=projection_observer,
         )
         ref, nearest = reference if self.monotonic_window else (reference, -1)
         anchor = np.asarray(anchors, dtype=np.float64).reshape(2)
