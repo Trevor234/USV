@@ -39,9 +39,9 @@ if str(THIS_DIR) not in sys.path:
     sys.path.insert(0, str(THIS_DIR))
 
 from fusion_controller import (  # noqa: E402
+    WorldFrameDOB,
     build_frozen_reference,
     build_gp_rollout_guess,
-    evaluate_gp_horizon,
     reference_window_options,
 )
 from fusion_solver import FusionSolver  # noqa: E402
@@ -257,8 +257,10 @@ def _hydro_from_contract(contract_doc: dict):
     return HydroParams(**dict(zip(M0_HYDRO_KEYS, _content_from_contract(contract_doc))))
 
 
-def gate_residuals(cands: list[dict], gp, hydro, gp_predict=None,
-                   activated: dict[int, int] | None = None) -> dict:
+def gate_residuals(
+    cands: list[dict], gp, hydro, gp_predict=None, activated: dict[int, int] | None = None,
+    *, fusion_options: dict | None = None, logged_jobs: dict[int, dict] | None = None,
+) -> dict:
     """按生产顺序重建 rollout（x0=target_state，shifted-u 取**已激活**的上一条候选）。
 
     若提供 `activated`（来自 regulator 的 decision 记录），只用被激活的候选作 prev；
@@ -269,35 +271,49 @@ def gate_residuals(cands: list[dict], gp, hydro, gp_predict=None,
     worst = 0.0
     worst_tick = None
     by_tick = {int(r["job"]["target_tick"]): r for r in cands}
+    options = fusion_options or {}
+    gp_options = {
+        "symmetrize_z2": options.get("gp_symmetrize_z2", False),
+        "smooth_ood": options.get("gp_smooth_ood", False),
+    }
+    dob_enabled = options.get("dob_enabled", False)
+    logged_jobs = logged_jobs or {}
+    activated_targets = set(activated.values()) if activated is not None else set()
     for cur in cands:
-        tick = int(cur["job"]["target_tick"])
-        if activated is not None:
-            prev_ticks = [t for t in activated if t < tick]
-            if not prev_ticks:
+        job = cur["job"]
+        tick = int(job["target_tick"])
+        dob = None
+        if dob_enabled:
+            eligible += 1
+            evidence = logged_jobs.get(int(job["job_id"]), {}).get("job", {})
+            shift = evidence.get("gp_rollout_tick_shift")
+            if type(shift) is not int or shift < 0 or "dob_wrench_world" not in evidence:
                 continue
-            prev = by_tick.get(max(prev_ticks))
+            prev = by_tick.get(tick - shift) if 1 <= shift <= 4 else None
+            if 1 <= shift <= 4 and (prev is None or tick - shift not in activated_targets):
+                continue
+            dob = WorldFrameDOB.from_wrench_estimate(hydro, evidence["dob_wrench_world"])
+        else:
+            if activated is not None:
+                prev_ticks = [t for t in activated if t < tick]
+                prev = by_tick.get(activated[max(prev_ticks)]) if prev_ticks else None
+            else:
+                idx = cands.index(cur)
+                prev = cands[idx - 1] if idx else None
             if prev is None:
                 continue
-        else:
-            idx = cands.index(cur)
-            if idx == 0:
+            shift = tick - int(prev["job"]["target_tick"])
+            if not 1 <= shift <= 4:
                 continue
-            prev = cands[idx - 1]
-        shift = tick - int(prev["job"]["target_tick"])
-        if not (1 <= shift <= 4):
-            continue
-        eligible += 1
-        job = cur["job"]
-        x_prev = _x_from_record(prev)
-        u_prev = _u_from_record(prev)
-        traj_x, traj_u = build_gp_rollout_guess(
+            eligible += 1
+        _, _, got, _ = build_gp_rollout_guess(
             np.asarray(job["target_state"], dtype=np.float64),
             _ref_from_job(job),
             np.asarray(job["anchor_n"], dtype=np.float64),
-            hydro, gp, prev_x=x_prev, prev_u=u_prev, tick_shift=shift,
-            gp_predict=gp_predict,
+            hydro, gp, prev_x=_x_from_record(prev) if prev is not None else None,
+            prev_u=_u_from_record(prev) if prev is not None else None,
+            tick_shift=shift, gp_predict=gp_predict, return_eval=True, dob=dob, **gp_options,
         )
-        got = evaluate_gp_horizon(gp, traj_x, traj_u, gp_predict=gp_predict)
         want = _res_from_job(job)
         diff = float(np.max(np.abs(got - want)))
         checked += 1
@@ -521,6 +537,9 @@ def main(argv: list[str] | None = None) -> int:
     run_dir = Path(args.run).resolve()
     contract = Path(args.contract) if args.contract else run_dir / "contract.json"
     contract_doc = json.loads(contract.read_text(encoding="utf-8"))
+    run_path = run_dir / "run.json"
+    fusion_options = json.loads(run_path.read_text(encoding="utf-8")).get("fusion_options", {}) \
+        if run_path.is_file() else {}
     offset = int(contract_doc.get("reference_start_offset", 2))
     cruise = float(contract_doc.get("cruise_speed", 0.6))
     projection_mode, lead_s = _reference_options(contract_doc)
@@ -550,14 +569,17 @@ def main(argv: list[str] | None = None) -> int:
 
     gp = load_pooled_gp(Path(gp_path))
 
+    logged_jobs = _logged_reference_jobs(run_dir)
     ref_gate = gate_reference(
         cands, path_rows, prof_rows, offset, cruise, projection_mode, lead_s,
-        _logged_reference_jobs(run_dir),
+        logged_jobs,
         monotonic_window=monotonic_window, window_back=window_back, window_ahead=window_ahead,
     )
     hydro = _hydro_from_contract(contract_doc)
     activated = _activated_candidates(run_dir)
-    res_gate = gate_residuals(cands, gp, hydro, activated=activated)
+    res_gate = gate_residuals(
+        cands, gp, hydro, activated=activated, fusion_options=fusion_options, logged_jobs=logged_jobs,
+    )
 
     # 每代内容一个求解器实例（p_global 只能在构造时给定）；代际切换时重置目标实例。
     contents = _generation_contents(contract_doc, run_dir)

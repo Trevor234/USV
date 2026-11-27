@@ -486,6 +486,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--dataset-source", default=None)
     p.add_argument("--gp-snapshot", default=None)
     p.add_argument("--gp-snapshot-sha256", default="")
+    p.add_argument("--gp-symmetrize-z2", action="store_true")
+    p.add_argument("--gp-smooth-ood", action="store_true")
+    p.add_argument("--dob-enabled", action="store_true")
+    p.add_argument("--dob-pole-force", type=float, default=0.85)
+    p.add_argument("--dob-pole-moment", type=float, default=0.85)
     p.add_argument("--gp-schedule", default=None)
     p.add_argument("--gp-schedule-sha256", default="")
     p.add_argument("--ppo-proposal", action="store_true")
@@ -498,6 +503,16 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--oracle-plant-file", default=None)
     p.add_argument("--align-tick-phase", action="store_true")
     return p
+
+
+def regulator_fusion_options(args: argparse.Namespace) -> dict:
+    return {
+        "gp_symmetrize_z2": args.gp_symmetrize_z2,
+        "gp_smooth_ood": args.gp_smooth_ood,
+        "dob_enabled": args.dob_enabled,
+        "dob_pole_force": args.dob_pole_force,
+        "dob_pole_moment": args.dob_pole_moment,
+    }
 
 
 class Runner:
@@ -896,7 +911,7 @@ class Runner:
         if args.plant_model_file:
             plant_params["plant_model_file"] = str(Path(args.plant_model_file).resolve())
         worker_params_extra = {}
-        regulator_params_extra = {}
+        regulator_params_extra = regulator_fusion_options(args)
         if args.oracle_plant_file:
             if args.gp_snapshot or args.gp_schedule:
                 raise SystemExit("--oracle-plant-file cannot be combined with --gp-snapshot or --gp-schedule")
@@ -1589,6 +1604,8 @@ def main() -> int:
         options["oracle_plant_file_sha256"] = sha256(Path(args.oracle_plant_file))
     if args.align_tick_phase:
         options["align_tick_phase"] = True
+    if args.dob_enabled or args.gp_symmetrize_z2 or args.gp_smooth_ood:
+        options["fusion_options"] = regulator_fusion_options(args)
     run_id = args.run_id or hashlib.sha256(json.dumps(
         [args.scenario, plan_sha, contract_sha, manifest_sha, options],
         sort_keys=True).encode()).hexdigest()[:24]
@@ -1782,6 +1799,8 @@ def main() -> int:
         document["align_tick_phase"] = True
     if args.gp_snapshot:
         document["gp_snapshot"] = str(Path(args.gp_snapshot).resolve())
+    if "fusion_options" in options:
+        document["fusion_options"] = options["fusion_options"]
     if args.gp_schedule:
         document["gp_schedule"] = str(Path(args.gp_schedule).resolve())
     if args.ppo_proposal:

@@ -835,15 +835,16 @@ expected_worker_pid_=declare_parameter<int64_t>("worker_pid",0);
          sink_->add({{"type","model_version"},{"target_tick",p.tick+1},{"model_generation",version_.model},{"processed_ns",p1::monotonic_ns()}});}}
     j.target_tick=p.tick+1;j.task_generation=s.version.task;j.model_generation=selection.generation;j.config_generation=s.version.config;j.schedule_generation=grid_.schedule_generation;j.clock_epoch=grid_.clock_epoch;j.tick_origin_steady_ns=p.origin;j.freeze_steady_ns=s.freeze;j.deadline_steady_ns=p.origin+p1::DEADLINE;j.target_steady_ns=p.origin+p1::T;j.target_sim_ns=target_sim;j.odom_stamp_ns=s.odom_stamp;j.imu_stamp_ns=s.mixed?s.imu_stamp:0;j.odom_receive_ns=s.odom_receive;j.imu_receive_ns=s.mixed?s.imu_receive:0;j.odom_sequence=s.odom_seq;j.imu_sequence=s.mixed?s.imu_seq:0;j.r_from_imu=s.mixed;j.horizon_steps=20;j.prediction_dt=.2;std::copy(x.data(),x.data()+6,j.frozen_state.begin());std::copy(s.state.data(),s.state.data()+6,j.target_state.begin());std::copy(ref.data(),ref.data()+126,j.reference.begin());j.frozen_clock_sim_ns=s.sim;j.frozen_clock_receive_ns=s.clock_receive;j.assumed_rtf=1.0;j.anchor_source=s.anchor_source;j.anchor_producer=s.anchor_producer;j.anchor_run_id=s.anchor_run;    for(auto & e:s.history){j.history_sim_ns.push_back(e.sim_ns);j.history_channel.push_back(e.channel);j.history_n.push_back(e.value);}j.anchor_n=s.anchor.n;j.anchor_sequence=s.anchor.seq;j.anchor_publish_ns=s.anchor.time;j.anchor_known=s.anchor.known;j.reset_warmstart=reset_warmstart;
     PrepTiming prep_timing{};
+    int rollout_shift=0;
     {std::optional<ProposalEntry> latest_prop;bool has_prev=false;Eigen::MatrixXd prev_x,prev_u;uint64_t prev_tick=0;
       {std::lock_guard<std::mutex> l(mutex_);
        if(!proposals_.empty())latest_prop=proposals_.back();
        if(last_cand_x_.rows()==6&&last_cand_u_.rows()==2){has_prev=true;prev_x=last_cand_x_;prev_u=last_cand_u_;prev_tick=last_cand_tick_;}}
-      const int shift=has_prev&&(!s.dob||!reset_warmstart)&&j.target_tick>prev_tick?int(j.target_tick-prev_tick):0;
+      rollout_shift=has_prev&&(!s.dob||!reset_warmstart)&&j.target_tick>prev_tick?int(j.target_tick-prev_tick):0;
       std::string gp_block;
       if(!bind_gp_and_ppo(j,j.target_tick,target_sim,p1::monotonic_ns(),s.state,ref,
           {s.anchor.n[0],s.anchor.n[1]},true,latest_prop,
-          has_prev?&prev_x:nullptr,has_prev?&prev_u:nullptr,shift,&gp_block,&prep_timing,s.dob?&*s.dob:nullptr)){
+          has_prev?&prev_x:nullptr,has_prev?&prev_u:nullptr,rollout_shift,&gp_block,&prep_timing,s.dob?&*s.dob:nullptr)){
         sink_->add({{"type","job_not_submitted"},{"target_tick",p.tick+1},{"reason",gp_block},{"processed_ns",p1::monotonic_ns()}});continue;}}
     const int64_t prep_t3=p1::monotonic_ns();
     int64_t submit_commit_ns;
@@ -855,6 +856,11 @@ expected_worker_pid_=declare_parameter<int64_t>("worker_pid",0);
     auto logged_job=p1::job_json(j);
     logged_job["reference_projection_mode"]=meta.projection_mode;
     logged_job["reference_lead_s"]=meta.lead_s;
+    if(s.dob) {
+      const auto force=s.dob->force_world();
+      logged_job["dob_wrench_world"]={force[0],force[1],s.dob->moment_r()};
+      logged_job["gp_rollout_tick_shift"]=rollout_shift;
+    }
     if(reference_monotonic_window_) {
       logged_job["reference_search_start_index"]=reference_options.search_start_index;
       reference_task=s.version.task;

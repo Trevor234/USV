@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import importlib.util
 import inspect
+import csv
 import json
 import math
 import queue
@@ -13,14 +14,181 @@ from unittest.mock import Mock
 import numpy as np
 import pytest
 
+import calibrate_phase_b as phase_b
 import closed_loop_metrics as metrics
 import eval_fusion_arms as fusion
 import eval_r2_calib as r2
 import fusion_env
 import ppo_proposal_node
+import report_phase_b_gate2 as gate2_report
 import select_ppo_candidate as selector
 from fusion_controller import FusionController, build_frozen_reference
 from verify_fusion_clone import _generation_contents, _reference_options, gate_reference
+
+
+def test_speed_normalized_hydro_effort_uses_two_thrusters_and_clamps_speed():
+    # At 0.6 m/s, total drag is 1.8 N. At 0.1 m/s, it is 0.15 N.
+    steady = phase_b.hydro_steady_energy_per_meter
+    normalize = phase_b.speed_normalized_energy_per_meter
+    assert steady(0.6, -1, -10 / 3) == pytest.approx(2.7)
+    assert steady(-5, -1, -5) == pytest.approx(0.1125)
+    assert normalize(31, 0) == pytest.approx(31)
+    assert normalize(10, -0.4, xu=-2, xuu=-5) == pytest.approx(250 / 3)
+    assert normalize(10, -20, xu=-2, xuu=-5) == pytest.approx(240)
+
+
+@pytest.fixture
+def unbiased_cruise_rows():
+    base = dict(
+        success_pct=100, solver_failure_ticks=0, solver_ms_mean=0.8, along_track_progress_m=46,
+        signed_surge_error_mps=0.05, energy_per_meter=80, cross_track_rmse_m=0.10,
+        diff_mode_l2_dt=500, opposing_thrust_fraction=0.2, tv_per_step=0.7,
+    )
+    current = dict(
+        base, along_track_progress_m=40, signed_surge_error_mps=-0.03, energy_per_meter=60,
+        cross_track_rmse_m=0.08, diff_mode_l2_dt=400, opposing_thrust_fraction=0.3, tv_per_step=0.5,
+    )
+    candidate = dict(
+        current, along_track_progress_m=42, signed_surge_error_mps=0.004, energy_per_meter=65,
+        cross_track_rmse_m=0.073, diff_mode_l2_dt=399, opposing_thrust_fraction=0.29, tv_per_step=0.57,
+    )
+    regimes, e0, e2 = (
+        {name: dict(row) for name in phase_b.CALIBRATION_REGIMES} for row in (candidate, base, current)
+    )
+    # R0 uses normalized DM or absolute DM and does not gate opposing fraction.
+    regimes["R0_clean"].update(diff_mode_l2_dt=415, opposing_thrust_fraction=0.4)
+    return regimes, e0, e2
+
+
+def test_unbiased_cruise_gate_passes_with_lower_progress_than_overspeed_baseline(unbiased_cruise_rows):
+    checks = phase_b.gate_checks(*unbiased_cruise_rows)
+    assert phase_b._failed_checks(checks) == []
+
+
+@pytest.mark.parametrize(
+    ("name", "target", "overrides", "failure"),
+    [
+        ("R0_clean", 0, {"signed_surge_error_mps": 0.00501}, "clean_surge_within_limit"),
+        ("R0_clean", 0, {"along_track_progress_m": 39.99}, "clean_progress_vs_e2"),
+        ("R0_clean", 0, {"energy_per_meter": 68.01}, "clean_norm_energy_vs_e2"),
+        # The candidate still passes the 15% raw saving criterion in this case.
+        ("R0_clean", 2, {"signed_surge_error_mps": 0.0}, "clean_norm_energy_vs_e2"),
+        ("R0_clean", 0, {"cross_track_rmse_m": 0.077}, "R0_clean.cte_vs_e2"),
+        ("R2_wrench_strong", 0, {"diff_mode_l2_dt": 400}, "R2_wrench_strong.dm_and_opposing_vs_e2"),
+        ("R5_combined_harsh", 0, {"opposing_thrust_fraction": 0.3}, "R5_combined_harsh.dm_and_opposing_vs_e2"),
+        ("R4_combined_nominal", 0, {"tv_per_step": 0.5751}, "R4_combined_nominal.tv_within_limit"),
+        ("R4_combined_nominal", 1, {"tv_per_step": 0.57}, "R4_combined_nominal.tv_within_limit"),
+        ("R4_combined_nominal", 0, {"solver_ms_mean": 1.5}, "solver_ms_below_limit"),
+        ("R4_combined_nominal", 0, {"solver_failure_ticks": 1}, "all_episodes_successful"),
+    ],
+)
+def test_unbiased_cruise_gate_failures(unbiased_cruise_rows, name, target, overrides, failure):
+    unbiased_cruise_rows[target][name].update(overrides)
+    assert failure in phase_b._failed_checks(phase_b.gate_checks(*unbiased_cruise_rows))
+
+
+def test_unbiased_cruise_grid_balances_lead_gain_and_penalty():
+    grid = phase_b.coarse_grid()
+    assert len(set(grid)) == len(grid) == 48
+    assert phase_b.Weights(30, 85, 0.06, 0.20, 0.85, 0.70, 0.26) in grid
+    assert {(w.q_lag, w.q_ct) for w in grid} == {(25, 75), (25, 80), (30, 80), (30, 85)}
+    assert {(w.r_cm, w.r_dm) for w in grid} == {(0.06, 0.18), (0.06, 0.20), (0.08, 0.20)}
+    for lead in (0.25, 0.26, 0.27, 0.28):
+        for gain in (0.85, 1.0):
+            for rd in (0.70, 0.75):
+                assert sum((w.reference_lead_s, w.drag_ff_gain, w.rd) == (lead, gain, rd) for w in grid) == 3
+
+
+@pytest.mark.parametrize(("eligible_count", "expected_ids"), [
+    (16, [0, 1, 2, 3, 4, 5, 8, 9, 10, 11, 6, 7]),
+    (8, list(range(8))),
+    (0, []),
+])
+def test_stage2_shortlist_combines_both_rankings_and_backfills(eligible_count, expected_ids):
+    energy_order = (4, 5, 8, 9, 10, 11, 6, 7, 0, 1, 2, 3, 12, 13, 14, 15)
+    stage1 = [
+        {"id": index, "eligible": index < eligible_count, "rank": (index,),
+         "mean_norm_energy_plus_cte_ratio_vs_e2": energy_order.index(index)}
+        for index in reversed(range(16))
+    ]
+    assert [row["id"] for row in phase_b.stage2_shortlist(stage1)] == expected_ids
+
+
+@pytest.mark.parametrize(("v2", "e0", "e2", "passes"), [
+    (-0.010, 0.011, -0.012, True),
+    (0.01001, 0.020, 0.020, False),
+    (0.006, -0.006, 0.010, False),
+    (0.006, 0.010, -0.006, False),
+    (-0.006, 0.005, -0.010, False),
+    (0.006, 0.010, -0.005, False),
+    (0.0, 0.0, 0.010, False),
+    (None, 0.010, 0.010, False),
+    (0.006, 0.010, None, False),
+])
+def test_heldout_surge_cap_requires_strict_reduction_against_each_baseline(v2, e0, e2, passes):
+    assert phase_b.MAX_SURGE_ERROR == 0.005
+    assert gate2_report.HELDOUT_MAX_SURGE_ERROR == 0.010
+    assert gate2_report.heldout_surge_passes(v2, e0, e2) is passes
+
+
+@pytest.mark.parametrize(("split", "seed_offsets", "count", "frozen_lead", "row_count"), [
+    ("calibration", [0], 12, 0.25, 10),
+    ("final_test", [0, 1, 2], 36, 0.26, 12),
+])
+def test_pareto_schema_round_trips_and_renders_reference_rows(
+    tmp_path, unbiased_cruise_rows, split, seed_offsets, count, frozen_lead, row_count,
+):
+    _, e0, e2 = unbiased_cruise_rows
+    hydro = {"u_nom": 0.6, "xu": -2.272063, "xuu": -11.571784}
+    selected = {"weights": {"reference_lead_s": frozen_lead}, "contract": {"sha256": "frozen"}}
+    leads = phase_b.pareto_leads(frozen_lead)
+    assert leads == sorted({0.10, 0.15, 0.20, 0.25, 0.30, frozen_lead})
+    metadata = {
+        "split": split, "seed_offsets": seed_offsets, "episodes_per_arm_regime": count,
+        "hydro_params": hydro, "arms": {phase_b.ARM: {}}, "artifacts": {"contract": selected["contract"]},
+        "regimes": phase_b.COARSE_REGIMES, "reference_leads_s": leads,
+        "smoke": False, "ticks": phase_b.robustness.DEFAULT_TICKS, "plant_profile_mode": "manifest",
+    }
+    references = {}
+    rows = []
+    for regime in phase_b.COARSE_REGIMES:
+        references[regime] = {
+            name: dict(row[regime], episodes=count,
+                       energy_per_meter_speed_norm=phase_b._normalized_energy(row[regime], **hydro))
+            for name, row in (("E0_base", e0), ("E2_current", e2))
+        }
+        for lead in leads:
+            values = dict(
+                references[regime]["E2_current"], reference_lead_s=lead, regime=regime,
+                contract_sha256="frozen" if lead == frozen_lead else "sweep",
+            )
+            rows.append({key: values[key] for key in phase_b.PARETO_FIELDS})
+    sweep = tmp_path / "pareto_sweep"
+    phase_b._write_pareto(sweep, {"schema": phase_b.PARETO_SCHEMA, "metadata": metadata, "rows": rows})
+    doc = json.loads(sweep.with_suffix(".json").read_text())
+    with sweep.with_suffix(".csv").open(newline="") as file:
+        csv_rows = list(csv.DictReader(file))
+    assert list(csv_rows[0]) == list(phase_b.PARETO_FIELDS)
+    assert len(csv_rows) == len(doc["rows"]) == row_count
+    calibration = {"metadata": {"hydro_params": hydro}, "selected": selected}
+    rendered = gate2_report._pareto_table(doc, split, calibration, references)
+    assert all(label in rendered for label in ("E/m_norm", "E0_base", "E2_current", "E2_v2 frozen"))
+    assert rendered.count("E2_v2 frozen") == 2
+    doc["rows"][0][phase_b.NORM_ENERGY_KEY] += 1
+    with pytest.raises(ValueError, match=f"invalid {split} Pareto"):
+        gate2_report._pareto_table(doc, split, calibration, references)
+
+
+def test_signed_surge_error_uses_nearest_projected_profile_sample():
+    path = np.array([[0., 0., 0.], [2., 0., 0.], [4., 0., 0.]])
+    profile = np.array([[0.5, 0., 0.], [0.8, 0., 0.], [1.2, 0., 0.]])
+    states = np.array([[0.4, 0.1, 0., 0.7], [1.7, 0.3, 0., 0.5], [3.6, 0.2, 0., 1.6]])
+    values = metrics.path_polyline_metrics(states, path, profile)
+    errors = np.array([0.2, -0.3, 0.4])
+    assert values["signed_surge_error_mps"] == pytest.approx(errors.mean())
+    assert values["speed_rmse_mps"] == pytest.approx(np.sqrt(np.mean(errors ** 2)))
+    assert values["along_track_progress_m"] == pytest.approx(3.6)
+    assert math.isnan(metrics.path_polyline_metrics(states, path)["signed_surge_error_mps"])
 
 
 def test_active_energy_policy_matches_runner_defaults_and_artifacts() -> None:

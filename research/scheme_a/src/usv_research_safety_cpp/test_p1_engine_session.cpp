@@ -143,6 +143,28 @@ TEST(P1EngineSession, RejectsContractThatIsNotTheRegisteredM0)
   EXPECT_THROW(p1::WorkerEngine(params, registry, grid, 1), std::runtime_error);
 }
 
+TEST(P1EngineSession, CalibratedEnergyV2ControlledSimContent)
+{
+  const auto model = std::filesystem::path(__FILE__).parent_path() / "model";
+  std::ifstream file(model / "contract_controlled_sim_energy_v2.json");
+  ASSERT_TRUE(file.good());
+  const auto contract = p1::parse_unique_contract({std::istreambuf_iterator<char>(file), {}});
+  EXPECT_EQ(p1::validate_contract_fields(contract), p1::ContractProfile::ControlledSim);
+  model_reference::Content content;
+  std::string error;
+  ASSERT_TRUE(p1::content_from_controlled_sim_contract(contract, &content, &error)) << error;
+  EXPECT_EQ(content.size(), 31u);
+  size_t index = 19;
+  for (const auto * key : {"Q", "R", "Rd"}) {
+    for (const auto & weight : contract.at(key)) {
+      EXPECT_DOUBLE_EQ(content[index++], weight.get<double>());
+    }
+  }
+  EXPECT_DOUBLE_EQ(content[29], contract.at("Qf_scale").get<double>());
+  EXPECT_DOUBLE_EQ(content[30], contract.at("drag_ff_gain").get<double>());
+  EXPECT_GT(content[30], 0.0);
+}
+
 TEST(P1EngineSession, ControlledSimKeepsContractWeightsAcrossModelTransactions)
 {
   const auto fixtures = std::filesystem::path(__FILE__).parent_path() / "model";

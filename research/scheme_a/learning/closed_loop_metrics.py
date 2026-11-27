@@ -104,7 +104,7 @@ def path_polyline_metrics(
     path_xy_psi: np.ndarray,
     profile_uvr: np.ndarray | None = None,
 ) -> dict[str, Any]:
-    """Compute geometric cross-track error, heading error, speed RMSE, and progress."""
+    """Compute geometric tracking, signed surge error, and progress."""
     if len(states) == 0 or len(path_xy_psi) < 2:
         return {
             "samples": 0,
@@ -113,6 +113,7 @@ def path_polyline_metrics(
             "heading_rmse_rad": float("nan"),
             "heading_max_rad": float("nan"),
             "speed_rmse_mps": float("nan"),
+            "signed_surge_error_mps": float("nan"),
             "along_track_progress_m": 0.0,
             "path_length_m": 0.0,
             "completion_ratio": 0.0,
@@ -124,6 +125,7 @@ def path_polyline_metrics(
     seg_len = np.sqrt(np.maximum(seg_len_sq, 0.0))
     cum_s = np.concatenate([[0.0], np.cumsum(seg_len)])
     total_len = float(cum_s[-1])
+    usable = seg_len_sq > 1e-12
 
     ctes: list[float] = []
     herrs: list[float] = []
@@ -138,22 +140,22 @@ def path_polyline_metrics(
         best_s = 0.0
         best_psi = float(path_xy_psi[0, 2])
         best_idx = 0
-        for i in range(len(segs)):
-            L2 = float(seg_len_sq[i])
-            if L2 <= 1e-12:
-                tau = 0.0
+        along = np.sum((p - pts[:-1]) * segs, axis=1)
+        tau = np.clip(
+            np.divide(along, seg_len_sq, out=np.zeros_like(along, dtype=np.float64), where=usable), 0.0, 1.0,
+        )
+        proj = pts[:-1] + tau[:, None] * segs
+        d2 = np.sum((p - proj) ** 2, axis=1)
+        # argmin retains the first segment in a tie, as in the scalar search.
+        i = int(np.argmin(np.where(np.isfinite(d2), d2, np.inf)))
+        if np.isfinite(d2[i]):
+            best_d2 = float(d2[i])
+            best_s = float(cum_s[i] + tau[i] * seg_len[i])
+            if usable[i]:
+                best_psi = math.atan2(float(segs[i, 1]), float(segs[i, 0]))
             else:
-                tau = float(np.clip(np.dot(p - pts[i], segs[i]) / L2, 0.0, 1.0))
-            proj = pts[i] + tau * segs[i]
-            d2 = float(np.sum((p - proj) ** 2))
-            if d2 < best_d2:
-                best_d2 = d2
-                best_s = float(cum_s[i] + tau * seg_len[i])
-                if L2 > 1e-12:
-                    best_psi = math.atan2(float(segs[i, 1]), float(segs[i, 0]))
-                else:
-                    best_psi = float(path_xy_psi[i, 2])
-                best_idx = i if tau < 0.5 else min(i + 1, len(path_xy_psi) - 1)
+                best_psi = float(path_xy_psi[i, 2])
+            best_idx = i if tau[i] < 0.5 else i + 1
         ctes.append(math.sqrt(best_d2))
         herrs.append(abs(wrap_angle(psi - best_psi)))
         s_vals.append(best_s)
@@ -175,6 +177,7 @@ def path_polyline_metrics(
             if u_errs
             else float("nan")
         ),
+        "signed_surge_error_mps": float(np.mean(u_errs)) if u_errs else float("nan"),
         "along_track_progress_m": float(progress_m),
         "path_length_m": float(total_len),
         "completion_ratio": float(comp),

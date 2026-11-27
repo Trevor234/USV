@@ -6,7 +6,7 @@ import argparse
 from concurrent.futures import ProcessPoolExecutor
 from contextlib import nullcontext
 from dataclasses import asdict, dataclass, replace
-from functools import cache
+from functools import cache, partial
 import hashlib
 import json
 import math
@@ -21,7 +21,9 @@ from closed_loop_metrics import path_polyline_metrics, sha256_file
 from diagnose_gp_regression import paired_wilcoxon_and_bootstrap
 from eval_fusion_arms import SPLIT_MANIFEST, WORKTREE
 from eval_r2_calib import R2_GP_DIR
-from fusion_controller import FusionController, WorldFrameDOB, WorldFrameDOBConfig, load_pooled_gp
+from fusion_controller import (
+    FusionController, WorldFrameDOB, WorldFrameDOBConfig, load_pooled_gp, reference_window_options,
+)
 from fusion_solver import DEFAULT_LIB_PATH, FusionSolver, FusionSolverError
 from los_pid_controller import LosPidController
 from maneuver_reference import generate_maneuver_path_and_profile
@@ -315,6 +317,7 @@ TRACKING_METRICS = {
     "cross_track_max_m": "Max CTE (m)",
     "heading_rmse_rad": "Heading RMSE (rad)",
     "speed_rmse_mps": "Speed RMSE (m/s)",
+    "signed_surge_error_mps": "Signed surge error (m/s)",
     "along_track_progress_m": "Progress (m)",
 }
 EFFORT_METRICS = {
@@ -364,6 +367,7 @@ def run_robustness_episode(
     keep_trajectory: bool = False,
     plant_profile: str = "manifest",
     arm_override: Arm | None = None,
+    contract_path: Path = CONTRACT,
 ) -> dict[str, Any]:
     """Run one delayed-control episode with isolated plant and observation paths."""
     if ticks < 1:
@@ -373,7 +377,7 @@ def run_robustness_episode(
     if wrench is None:
         wrench = ExternalWrenchProfile.from_preset(wrench_level, ep["seed"])
     noise = NavigationNoiseModel.from_preset(noise_level, ep["seed"], ticks)
-    contract = _read_json(CONTRACT)
+    contract = _read_json(contract_path)
     nominal_hydro = HydroParams(**contract["hydro"])
     actual_hydro = _plant_hydro(ep, nominal_hydro, plant_profile)
     plant_dyn = USVDynamicModel(dt=DT, params=actual_hydro)
@@ -400,15 +404,19 @@ def run_robustness_episode(
     dob = WorldFrameDOB(nominal_hydro, dob_config) if dob_config and dob_config.enabled else None
     prev_obs = prev_executed = prev_gp_res = None
     is_nmpc = arm.controller_type == "nmpc"
-    with (FusionSolver.from_contract(CONTRACT) if is_nmpc else nullcontext()) as solver:
+    with (FusionSolver.from_contract(contract_path) if is_nmpc else nullcontext()) as solver:
         if is_nmpc:
+            monotonic_window, window_back, window_ahead = reference_window_options(contract)
             controller = FusionController(
                 solver, gp=_pooled_gp(GP_POOLED) if arm.gp else None, hydro=nominal_hydro,
                 # The controller's horizon diagnostics use the callback for nominal residuals.
                 gp_predict=None if arm.gp else _zero_residual,
                 t_min=-THRUST_LIMIT, t_max=THRUST_LIMIT, dt_max=THRUST_RATE,
                 cruise=contract["cruise_speed"], reference_offset=contract["reference_start_offset"],
-                projection_mode=contract["reference_projection_mode"], lead_s=contract["reference_lead_s"],
+                projection_mode=contract.get("reference_projection_mode", "discrete_offset"),
+                lead_s=contract.get("reference_lead_s"),
+                monotonic_window=monotonic_window, search_window_back=window_back,
+                search_window_ahead=window_ahead,
                 symmetrize_z2=arm.symmetrize_z2, smooth_ood=arm.smooth_ood,
                 dob=dob, gp_rti_max_passes=arm.gp_rti_max_passes,
             )
@@ -521,11 +529,14 @@ def run_robustness_episode(
     return result
 
 
-def _run_task(task: tuple[dict[str, Any], str, str, int, str, Arm | None]) -> dict[str, Any]:
+def _run_task(
+    task: tuple[dict[str, Any], str, str, int, str, Arm | None], *, contract_path: Path = CONTRACT,
+) -> dict[str, Any]:
     ep, arm_name, regime_id, ticks, plant_profile, arm_override = task
     try:
         return run_robustness_episode(
             ep, arm_name, regime_id, ticks=ticks, plant_profile=plant_profile, arm_override=arm_override,
+            contract_path=contract_path,
         )
     except Exception as exc:
         raise RuntimeError(f"{regime_id}/{arm_name}/{ep['episode_name']} seed {ep['seed']}: {exc}") from exc
@@ -563,10 +574,12 @@ def _artifact(path: Path) -> dict[str, str]:
     return {"path": str(path), "sha256": sha256_file(path)}
 
 
-def _metadata(args, seeds: list[int], episodes: list[dict], arms: list[str]) -> dict[str, Any]:
+def _metadata(
+    args, seeds: list[int], episodes: list[dict], arms: list[str], *, contract_path: Path = CONTRACT,
+) -> dict[str, Any]:
     artifacts = {
         "script": _artifact(Path(__file__).resolve()),
-        "contract": _artifact(CONTRACT),
+        "contract": _artifact(contract_path),
         "split_manifest": _artifact(SPLIT_MANIFEST),
         "plants": {},
         "policies": {},
@@ -803,6 +816,7 @@ def _selection(raw: str, available: dict) -> list[str]:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--contract", type=Path, default=CONTRACT)
     parser.add_argument("--split", default="final_test")
     parser.add_argument("--seeds", default="0,1,2", help="comma-separated seed offsets")
     parser.add_argument("--regimes", help="comma-separated regime IDs or all (default)")
@@ -839,14 +853,15 @@ def main(argv: list[str] | None = None) -> int:
         (ep, arm, regime, args.ticks, args.plant_profile, None)
         for regime in regimes for arm in arms for ep in episodes
     ]
-    metadata = _metadata(args, seeds, episodes, arms)
+    contract_path = args.contract.resolve()
+    metadata = _metadata(args, seeds, episodes, arms, contract_path=contract_path)
     for variable in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS"):
         os.environ[variable] = "1"
     workers = min(args.workers, len(tasks))
     print(f"Evaluating {len(tasks)} runs ({len(episodes)} paired episodes, {workers} workers)", flush=True)
     runs = []
     with ProcessPoolExecutor(max_workers=workers, mp_context=multiprocessing.get_context("spawn")) as pool:
-        for run in pool.map(_run_task, tasks):
+        for run in pool.map(partial(_run_task, contract_path=contract_path), tasks):
             runs.append(run)
             if len(runs) % (len(episodes) * len(arms)) == 0:
                 print(f"Completed {run['regime']} ({len(runs)}/{len(tasks)} runs)", flush=True)

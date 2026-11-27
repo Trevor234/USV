@@ -90,6 +90,16 @@ class WorldFrameDOB:
     def enabled(self) -> bool:
         return self.config.enabled
 
+    @classmethod
+    def from_wrench_estimate(cls, hydro, wrench_world) -> WorldFrameDOB:
+        """Restore the frozen wrench used for a recorded horizon rollout."""
+        fx, fy, moment = map(float, wrench_world)
+        if not all(math.isfinite(value) for value in (fx, fy, moment)):
+            raise ValueError("invalid world-frame wrench estimate")
+        dob = cls(hydro, WorldFrameDOBConfig(enabled=True))
+        dob._fx, dob._fy, dob._moment = fx, fy, moment
+        return dob
+
     @property
     def force_world(self) -> np.ndarray:
         return np.array([self._fx, self._fy])

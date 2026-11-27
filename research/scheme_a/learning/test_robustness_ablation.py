@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from contextlib import nullcontext
 from dataclasses import asdict, replace
+import json
 import math
 from pathlib import Path
 from types import SimpleNamespace
@@ -11,6 +12,7 @@ import numpy as np
 import pytest
 
 import eval_robustness_ablation as robustness
+from calibrate_phase_b import E2_V2
 from fusion_controller import (
     FusionController, WorldFrameDOB, WorldFrameDOBConfig, build_frozen_reference, build_gp_rollout_guess,
 )
@@ -585,3 +587,26 @@ def test_plant_profile_cli_records_applied_mode(mode, tmp_path):
     assert episode["plant_profile"] == mode
     assert episode["plant_model_file"] is None
     assert episode["success"]
+
+
+def test_energy_v2_contract_runs_native_solver_and_cli(tmp_path):
+    if not Path(DEFAULT_LIB_PATH).is_file():
+        pytest.skip("native acados solver is unavailable")
+    contract = json.loads(E2_V2.read_text(encoding="utf-8"))
+    with FusionSolver.from_contract(E2_V2) as solver:
+        ref = np.zeros((6, 21))
+        ref[0] = np.arange(21) * contract["cruise_speed"] * DT
+        ref[3] = contract["cruise_speed"]
+        control, _ = solver.solve(np.zeros(6), ref, np.zeros((3, 21)), np.zeros(2), 0.0)
+    assert np.isfinite(control).all()
+    assert robustness.main([
+        "--split", "calibration", "--out", str(tmp_path), "--contract", str(E2_V2),
+        "--arms", "nominal_nmpc", "--seeds", "0", "--workers", "1", "--smoke", "--ticks", "4",
+    ]) == 0
+    doc = robustness._read_json(tmp_path / "robustness_summary.json")
+    assert doc["metadata"]["artifacts"]["contract"] == {
+        "path": str(E2_V2), "sha256": robustness.sha256_file(E2_V2),
+    }
+    episode, = doc["runs"]
+    assert episode["success"]
+    assert episode["signed_surge_error_mps"] < 0.0
