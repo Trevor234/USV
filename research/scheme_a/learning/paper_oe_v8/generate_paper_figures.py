@@ -272,7 +272,8 @@ def fig2_equivariance_bilevel(source):
     text(sym, .006, .109,
          r"Exact mirror relations  $\bar\mu(P_{\mathbb{Z}_2}o)=S_{\mathbb{Z}_2}\bar\mu(o)$"
          r"  and  $\bar V(P_{\mathbb{Z}_2}o)=\bar V(o)$", va="center")
-    text(sym, .006, .037, r"Relative path geometry removes $\mathrm{SE}(2)$ pose. The observation also carries absolute heading.",
+    text(sym, .006, .037, r"Relative path geometry removes $\mathrm{SE}(2)$ pose; "
+         r"absolute heading channels ($\sin\psi, \cos\psi$) are masked before the policy.",
          size=8.2, color=MUTED, va="center")
 
     fusion = plain_canvas(fig, (.03, .068, .51, .415))
@@ -337,13 +338,22 @@ def fig3_energy_pareto(source):
         for anchor, data in anchors.items():
             row = data[regime]
             specs = series_style(anchor)
-            x_anchor = metric([row], SURGE)
+            x_anchor = metric([row], SURGE).item()
+            raw, norm = finite([row[RAW], row[NORM]], f"{anchor} effort")
             marker = {
                 "marker": specs["marker"], "ms": 8, "mec": specs["color"],
                 "mew": 1.35, "mfc": "none", "linestyle": "none", "zorder": 6,
             }
-            effort.plot(x_anchor, metric([row], RAW), **marker)
-            effort.plot(x_anchor, metric([row], NORM), **marker)
+            effort.plot([x_anchor, x_anchor], [raw, norm], **marker)
+            if anchor == "E0_base":
+                effort.add_patch(FancyArrowPatch(
+                    (x_anchor, norm), (x_anchor, raw), arrowstyle="-",
+                    shrinkA=3, shrinkB=3, color=MUTED, linewidth=.8, linestyle=":",
+                ))
+                for label, value in (("Raw", raw), ("Norm", norm)):
+                    effort.annotate(label, (x_anchor, value), xytext=(-7, 0), textcoords="offset points",
+                                    fontsize=7, color=INK, ha="right", va="center",
+                                    bbox={"facecolor": "white", "edgecolor": "none", "pad": .4})
             tracking.plot(x_anchor, metric([row], CTE, 1000), **marker)
             if column == 0:
                 anchor_handles.append(Line2D([], [], label=specs["label"], **marker))
