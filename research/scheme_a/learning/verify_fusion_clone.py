@@ -277,15 +277,26 @@ def gate_residuals(
         "smooth_ood": options.get("gp_smooth_ood", False),
     }
     dob_enabled = options.get("dob_enabled", False)
+    trust_enabled = options.get("gp_trust_enabled", False)
+    invalid_beta_jobs = []
     logged_jobs = logged_jobs or {}
     activated_targets = set(activated.values()) if activated is not None else set()
     for cur in cands:
         job = cur["job"]
         tick = int(job["target_tick"])
         dob = None
-        if dob_enabled:
+        gp_residual_scale = 1.0
+        if dob_enabled or trust_enabled:
             eligible += 1
             evidence = logged_jobs.get(int(job["job_id"]), {}).get("job", {})
+            if trust_enabled:
+                try:
+                    gp_residual_scale = float(evidence["gp_trust_beta"])
+                    if not 0.0 <= gp_residual_scale <= 1.0:
+                        raise ValueError("gp_trust_beta outside [0, 1]")
+                except (KeyError, TypeError, ValueError, OverflowError):
+                    invalid_beta_jobs.append(int(job["job_id"]))
+                    continue
             shift = evidence.get("gp_rollout_tick_shift")
             if type(shift) is not int or shift < 0 or "dob_wrench_world" not in evidence:
                 continue
@@ -312,7 +323,8 @@ def gate_residuals(
             np.asarray(job["anchor_n"], dtype=np.float64),
             hydro, gp, prev_x=_x_from_record(prev) if prev is not None else None,
             prev_u=_u_from_record(prev) if prev is not None else None,
-            tick_shift=shift, gp_predict=gp_predict, return_eval=True, dob=dob, **gp_options,
+            tick_shift=shift, gp_predict=gp_predict, return_eval=True, dob=dob,
+            gp_residual_scale=gp_residual_scale, **gp_options,
         )
         want = _res_from_job(job)
         diff = float(np.max(np.abs(got - want)))
@@ -320,10 +332,14 @@ def gate_residuals(
         if diff > worst:
             worst, worst_tick = diff, int(job["target_tick"])
     coverage = checked / eligible if eligible else 0.0
-    return {"max_abs_diff": worst, "worst_target_tick": worst_tick,
-            "checked": checked, "eligible": eligible, "coverage": coverage,
-            "passed": (checked > 0 and worst <= RES_GATE and coverage >= MIN_RESIDUAL_COVERAGE),
-            "gate": RES_GATE}
+    result = {"max_abs_diff": worst, "worst_target_tick": worst_tick,
+              "checked": checked, "eligible": eligible, "coverage": coverage,
+              "passed": (checked > 0 and worst <= RES_GATE and coverage >= MIN_RESIDUAL_COVERAGE
+                         and not invalid_beta_jobs),
+              "gate": RES_GATE}
+    if invalid_beta_jobs:
+        result["missing_or_invalid_gp_trust_beta_job_ids"] = invalid_beta_jobs
+    return result
 
 
 def _activated_candidates(run_dir: Path) -> dict[int, int] | None:

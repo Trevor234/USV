@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <optional>
 #include <stdexcept>
 
 #include "usv_nmpc/usv_model_dynamic.hpp"
@@ -54,10 +55,33 @@ public:
     }
   }
 
+  static WorldFrameDob from_wrench_estimate(
+      const usv_mpc::HydroParams & hydro, const Eigen::Vector3d & wrench_world,
+      const WorldFrameDobConfig & base_config = {},
+      const std::optional<Eigen::Vector3d> & velocity = std::nullopt)
+  {
+    if (!wrench_world.allFinite() || (velocity && !velocity->allFinite()))
+    {
+      throw std::invalid_argument("invalid world-frame ESO snapshot");
+    }
+    auto config = base_config;
+    config.enabled = true;
+    WorldFrameDob dob(hydro, config);
+    dob.fx_world_ = wrench_world[0];
+    dob.fy_world_ = wrench_world[1];
+    dob.moment_r_ = wrench_world[2];
+    if (velocity)
+    {
+      dob.nu_hat_ = *velocity;
+      dob.has_nu_hat_ = true;
+    }
+    return dob;
+  }
+
   bool update(
       const usv_mpc::Vector6d & prev_state, const Eigen::Vector2d & prev_control,
       const usv_mpc::Vector6d & curr_state, const Eigen::Vector3d & gp_residual_prev,
-      double dt_s)
+      double dt_s, Eigen::Vector3d * out_innovation = nullptr)
   {
     if (!enabled() || !std::isfinite(dt_s) || dt_s < config_.min_dt_s ||
         dt_s > config_.max_dt_s || !prev_state.allFinite() || !prev_control.allFinite() ||
@@ -85,15 +109,21 @@ public:
       return false;
     }
 
-    nu_hat_ = nu_hat;
-    has_nu_hat_ = true;
     clamp_force(fx, fy, config_.max_innov_force_n);
     moment = std::clamp(moment, -config_.max_innov_moment_nm, config_.max_innov_moment_nm);
-    fx_world_ += l2_force_ * fx;
-    fy_world_ += l2_force_ * fy;
-    moment_r_ += l2_moment_ * moment;
-    clamp_force(fx_world_, fy_world_, config_.max_force_n);
-    moment_r_ = std::clamp(moment_r_, -config_.max_moment_nm, config_.max_moment_nm);
+    fx = fx_world_ + l2_force_ * fx;
+    fy = fy_world_ + l2_force_ * fy;
+    moment = std::clamp(moment_r_ + l2_moment_ * moment, -config_.max_moment_nm,
+                        config_.max_moment_nm);
+    clamp_force(fx, fy, config_.max_force_n);
+    if (!std::isfinite(fx) || !std::isfinite(fy)) return false;
+
+    if (out_innovation != nullptr) *out_innovation = e;
+    nu_hat_ = nu_hat;
+    has_nu_hat_ = true;
+    fx_world_ = fx;
+    fy_world_ = fy;
+    moment_r_ = moment;
     ++updates_;
     return true;
   }

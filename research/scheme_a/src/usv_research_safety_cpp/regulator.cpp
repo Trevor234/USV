@@ -24,6 +24,7 @@
 #include "usv_research_interfaces/msg/plant_receipt.hpp"
 #include "usv_research_interfaces/msg/plant_hold_close.hpp"
 #include "p1_receipt_anchor.hpp"
+#include "p1_gp_trust_gate.hpp"
 #include "p1_smooth_gate.hpp"
 #include "plant/p1_plant_model_loader.hpp"
 #include "usv_nmpc/p1_input_core.hpp"
@@ -122,6 +123,24 @@ class Regulator final:public rclcpp::Node {
     dob_config.filter_velocity_for_mpc =
         declare_parameter<bool>("dob_filter_velocity", dob_config.filter_velocity_for_mpc);
     dob_ = p1_dob::WorldFrameDob(params_.hydro, dob_config);
+    p1_gp_trust::GpTrustGateConfig trust_config;
+    trust_config.enabled = declare_parameter<bool>("gp_trust_enabled", trust_config.enabled);
+    trust_config.alpha_max = declare_parameter<double>("gp_trust_alpha_max", trust_config.alpha_max);
+    trust_config.d0 = declare_parameter<double>("gp_trust_d0", trust_config.d0);
+    trust_config.s_score = declare_parameter<double>("gp_trust_s_score", trust_config.s_score);
+    trust_config.tau0 = declare_parameter<double>("gp_trust_tau0", trust_config.tau0);
+    trust_config.alpha_beta = declare_parameter<double>("gp_trust_alpha_beta", trust_config.alpha_beta);
+    trust_config.beta_min = declare_parameter<double>("gp_trust_beta_min", trust_config.beta_min);
+    trust_config.beta_init = declare_parameter<double>("gp_trust_beta_init", trust_config.beta_init);
+    trust_config.score_clip = declare_parameter<double>("gp_trust_score_clip", trust_config.score_clip);
+    trust_config.sigma_u = declare_parameter<double>("gp_trust_sigma_u", trust_config.sigma_u);
+    trust_config.sigma_v = declare_parameter<double>("gp_trust_sigma_v", trust_config.sigma_v);
+    trust_config.sigma_r = declare_parameter<double>("gp_trust_sigma_r", trust_config.sigma_r);
+    trust_config.gamma_d = declare_parameter<double>("gp_trust_gamma_d", trust_config.gamma_d);
+    trust_config.alpha_min_wrench = declare_parameter<double>("gp_trust_alpha_min_wrench", trust_config.alpha_min_wrench);
+    trust_config.f_ref_n = declare_parameter<double>("gp_trust_f_ref_n", trust_config.f_ref_n);
+    trust_config.m_ref_nm = declare_parameter<double>("gp_trust_m_ref_nm", trust_config.m_ref_nm);
+    if (trust_config.enabled) gp_trust_.emplace(params_.hydro, dob_config, trust_config);
     {const auto gp_snap_file=declare_parameter<std::string>("gp_snapshot_file","");
      const auto gp_snap_sha=declare_parameter<std::string>("gp_snapshot_sha256","");
      const auto gp_sched_file=declare_parameter<std::string>("gp_schedule_file","");
@@ -261,6 +280,9 @@ expected_worker_pid_=declare_parameter<int64_t>("worker_pid",0);
   static int64_t stamp(const builtin_interfaces::msg::Time & t){return int64_t(t.sec)*1000000000+t.nanosec;}
   struct Snapshot {usv_mpc::Vector6d state=usv_mpc::Vector6d::Zero();std::shared_ptr<const usv_mpc::ReferenceInput> ref;std::vector<usv_mpc::HeldInputEvent> history;std::deque<p1::PublicationEvent> publication_history;p1::Anchor anchor;RunVersion version;uint64_t odom_seq=0,imu_seq=0;int64_t odom_stamp=0,imu_stamp=0,odom_receive=0,imu_receive=0,clock_receive=0,sim=0,freeze=0;bool mixed=false,paused=false,rtf_valid=false;double rtf=0;std::string anchor_producer,anchor_run,anchor_source;
     std::optional<p1_dob::WorldFrameDob> dob;
+    std::optional<Eigen::Vector3d> dob_filtered_vel;
+    std::optional<double> gp_trust_beta, gp_trust_score, gp_trust_d2;
+    std::array<double, 3> gp_trust_wrench_no_gp{}, gp_trust_wrench_with_gp{};
     std::uint64_t dob_reset_generation = 0;
   };
   struct Preparation {Snapshot s;uint64_t tick;int64_t origin;};
@@ -279,11 +301,26 @@ expected_worker_pid_=declare_parameter<int64_t>("worker_pid",0);
     a.time={receipts_.anchor_steady_ns(),receipts_.anchor_steady_ns()};
     a.known={true,true};
     return a;}
-  Snapshot snapshot_locked(int64_t now){Snapshot s;s.state=state_;s.ref=ref_;s.history.assign(history_.begin(),history_.end());s.anchor=anchor_;
-    if(dob_.enabled()){
+  void snapshot_dob_locked(Snapshot & s) const {
+    s.dob_reset_generation=dob_reset_generation_;
+    if(!gp_trust_){
       s.dob=dob_;
-      s.dob_reset_generation=dob_reset_generation_;
+      return;
     }
+    const auto & trust=*gp_trust_;
+    s.dob=trust.blended_dob();
+    s.dob_filtered_vel.reset();
+    if(s.dob->has_velocity_estimate())s.dob_filtered_vel=s.dob->filtered_velocity();
+    s.gp_trust_beta=trust.beta_gp();
+    s.gp_trust_score=trust.score();
+    s.gp_trust_d2=trust.last_d2();
+    const auto no_gp=trust.dob_no_gp().force_world();
+    const auto with_gp=trust.dob_with_gp().force_world();
+    s.gp_trust_wrench_no_gp={no_gp[0],no_gp[1],trust.dob_no_gp().moment_r()};
+    s.gp_trust_wrench_with_gp={with_gp[0],with_gp[1],trust.dob_with_gp().moment_r()};
+  }
+  Snapshot snapshot_locked(int64_t now){Snapshot s;s.state=state_;s.ref=ref_;s.history.assign(history_.begin(),history_.end());s.anchor=anchor_;
+    if(dob_.enabled())snapshot_dob_locked(s);
     if(mode_=="controlled_sim"){
       s.anchor=receipt_anchor();
       const std::int64_t origin=receipts_.steady_origin_ns();
@@ -415,6 +452,7 @@ expected_worker_pid_=declare_parameter<int64_t>("worker_pid",0);
   void reset_dob_locked(){
     if(!dob_.enabled())return;
     dob_.reset();
+    if(gp_trust_)gp_trust_->reset();
     dob_prev_.reset();
     ++dob_reset_generation_;
   }
@@ -643,7 +681,7 @@ expected_worker_pid_=declare_parameter<int64_t>("worker_pid",0);
   void update_dob_locked(Snapshot & s, std::uint64_t observation_tick)
   {
     if(dob_prev_&&s.odom_seq<=dob_prev_->odom_seq){
-      s.dob=dob_;
+      snapshot_dob_locked(s);
       return;
     }
     if(dob_prev_&&s.odom_stamp<=dob_prev_->stamp_ns)reset_dob_locked();
@@ -655,22 +693,26 @@ expected_worker_pid_=declare_parameter<int64_t>("worker_pid",0);
         if(const auto command=dob_transition_control_locked(s,prev.stamp_ns)){
           // The ESO always propagates its internal velocity, independently of the MPC filter.
           auto prev_hat=prev.state;
-          if(dob_.has_velocity_estimate())prev_hat.tail<3>()=dob_.filtered_velocity();
+          if(gp_trust_)prev_hat.tail<3>()=gp_trust_->h1_filtered_or_prev_velocity(prev.state);
+          else if(dob_.has_velocity_estimate())prev_hat.tail<3>()=dob_.filtered_velocity();
           Eigen::Vector3d gp=gp_velocity_residual(prev.gp,prev_hat,*command)*(dt/params_.dt);
           if(oracle_spec_.enabled){
             const auto nom=usv_mpc::USVDynamicModel(dt,4,oracle_spec_.nominal).forward(prev_hat,*command);
             const auto act=usv_mpc::USVDynamicModel(dt,4,oracle_spec_.actual).forward(prev_hat,*command);
             gp=act.tail<3>()-nom.tail<3>();
           }
-          updated=dob_.update(prev.state,*command,s.state,gp,dt);
+          updated=gp_trust_?gp_trust_->update(prev.state,*command,s.state,gp,dt):
+            dob_.update(prev.state,*command,s.state,gp,dt);
         }
       }
       // The next transition starts at this observation, so discard estimates that could not reach it.
-      if(!updated)dob_.reset();
+      if(!updated){
+        if(gp_trust_)gp_trust_->reset();
+        else dob_.reset();
+      }
     }
     dob_prev_=DobSample{s.state,s.odom_seq,s.odom_stamp,gp_registry_.resolve(observation_tick).entry};
-    s.dob=dob_;
-    s.dob_reset_generation=dob_reset_generation_;
+    snapshot_dob_locked(s);
   }
 
   bool predict(Snapshot & s,int64_t target_sim,std::uint64_t target_tick){
@@ -678,9 +720,12 @@ expected_worker_pid_=declare_parameter<int64_t>("worker_pid",0);
     const auto & hist=s.history;
     for(const auto & e:hist)if(e.sim_ns<=s.odom_stamp){initial[e.channel]=e.value;found[e.channel]=true;}
     if(mode_!="no_output"&&(!found[0]||!found[1]))return false;
-    const auto & hydro=oracle_spec_.enabled?oracle_spec_.actual:params_.hydro;
-    if(s.dob&&s.dob->enabled()&&s.dob->config().filter_velocity_for_mpc&&s.dob->has_velocity_estimate())
-      s.state.tail<3>()=s.dob->filtered_velocity();
+    const bool trusted_oracle=oracle_spec_.enabled&&s.gp_trust_beta.has_value();
+    const auto & hydro=oracle_spec_.enabled&&!trusted_oracle?oracle_spec_.actual:params_.hydro;
+    if(s.dob&&s.dob->enabled()&&s.dob->config().filter_velocity_for_mpc){
+      if(s.dob_filtered_vel)s.state.tail<3>()=*s.dob_filtered_vel;
+      else if(s.dob->has_velocity_estimate())s.state.tail<3>()=s.dob->filtered_velocity();
+    }
     const bool compensate=s.dob&&s.dob->config().compensate_delay_prediction&&target_sim>s.odom_stamp;
     const usv_mpc::Vector6d observed=compensate?s.state:usv_mpc::Vector6d::Zero().eval();
     if(!usv_mpc::propagate_publisher_nominal(s.state,s.odom_stamp,target_sim,initial,hist,hydro))
@@ -689,7 +734,14 @@ expected_worker_pid_=declare_parameter<int64_t>("worker_pid",0);
       const double dt=(target_sim-s.odom_stamp)/1e9;
       const auto selected=gp_registry_.resolve(target_tick);
       const auto & model=selected?selected.entry->model:zero_gp_;
-      const Eigen::Vector3d gp=gp_velocity_residual(selected.entry,observed,initial)*(dt/params_.dt);
+      Eigen::Vector3d gp=gp_velocity_residual(selected.entry,observed,initial)*(dt/params_.dt);
+      if(trusted_oracle){
+        auto actual=observed;
+        if(!usv_mpc::propagate_publisher_nominal(actual,s.odom_stamp,target_sim,initial,hist,oracle_spec_.actual))
+          return false;
+        gp=actual.tail<3>()-s.state.tail<3>();
+      }
+      if(s.gp_trust_beta)gp*=*s.gp_trust_beta;
       s.state.tail<3>()+=p1_gp_snap::add_dob_residual(model,gp,*s.dob,observed[2],dt);
       return s.state.allFinite();
     }
@@ -739,7 +791,7 @@ expected_worker_pid_=declare_parameter<int64_t>("worker_pid",0);
       const std::optional<ProposalEntry> & latest_prop,
       const Eigen::MatrixXd * prev_x, const Eigen::MatrixXd * prev_u,
       int tick_shift, std::string * gp_block_reason, PrepTiming * timing = nullptr,
-      const p1_dob::WorldFrameDob * dob = nullptr){
+      const p1_dob::WorldFrameDob * dob = nullptr, double gp_residual_scale = 1.0){
     const auto gp_sel=gp_registry_.resolve(target_tick);
     if(!gp_sel){if(gp_block_reason)*gp_block_reason="gp_plan_resolve:"+gp_sel.reason;return false;}
     Eigen::MatrixXd traj_x,traj_u;
@@ -749,7 +801,7 @@ expected_worker_pid_=declare_parameter<int64_t>("worker_pid",0);
     p1_gp_snap::build_gp_rollout_guess(
         x0,ref,anchor,params_.hydro,params_.dt,params_.T_min,params_.T_max,
         params_.dT_max,gp_sel.entry->model,gp_allow_ood_fallback_zero_,
-        prev_x,prev_u,tick_shift,traj_x,traj_u,oracle_ptr,&gp_eval,gp_options_,dob);
+        prev_x,prev_u,tick_shift,traj_x,traj_u,oracle_ptr,&gp_eval,gp_options_,dob,gp_residual_scale);
     const int64_t t_r1 = p1::monotonic_ns();
     // The rollout timing includes residual evaluation.
     if(timing){
@@ -846,8 +898,7 @@ expected_worker_pid_=declare_parameter<int64_t>("worker_pid",0);
         std::lock_guard<std::mutex> l(mutex_);
         if(s.dob_reset_generation!=dob_reset_generation_)continue;
         reset_dob_locked();
-        s.dob=dob_;
-        s.dob_reset_generation=dob_reset_generation_;
+        snapshot_dob_locked(s);
       }
       s.state=x;
       if(!predict(s,target_sim,p.tick+1))continue;
@@ -871,7 +922,8 @@ expected_worker_pid_=declare_parameter<int64_t>("worker_pid",0);
       std::string gp_block;
       if(!bind_gp_and_ppo(j,j.target_tick,target_sim,p1::monotonic_ns(),s.state,ref,
           {s.anchor.n[0],s.anchor.n[1]},true,latest_prop,
-          has_prev?&prev_x:nullptr,has_prev?&prev_u:nullptr,rollout_shift,&gp_block,&prep_timing,s.dob?&*s.dob:nullptr)){
+          has_prev?&prev_x:nullptr,has_prev?&prev_u:nullptr,rollout_shift,&gp_block,&prep_timing,
+          s.dob?&*s.dob:nullptr,s.gp_trust_beta.value_or(1.0))){
         sink_->add({{"type","job_not_submitted"},{"target_tick",p.tick+1},{"reason",gp_block},{"processed_ns",p1::monotonic_ns()}});continue;}}
     const int64_t prep_t3=p1::monotonic_ns();
     int64_t submit_commit_ns;
@@ -891,6 +943,13 @@ expected_worker_pid_=declare_parameter<int64_t>("worker_pid",0);
       const auto force=s.dob->force_world();
       logged_job["dob_wrench_world"]={force[0],force[1],s.dob->moment_r()};
       logged_job["gp_rollout_tick_shift"]=rollout_shift;
+    }
+    if(s.gp_trust_beta){
+      logged_job["gp_trust_beta"]=*s.gp_trust_beta;
+      logged_job["gp_trust_score"]=*s.gp_trust_score;
+      logged_job["gp_trust_d2"]=*s.gp_trust_d2;
+      logged_job["gp_trust_wrench_no_gp"]=s.gp_trust_wrench_no_gp;
+      logged_job["gp_trust_wrench_with_gp"]=s.gp_trust_wrench_with_gp;
     }
     if(reference_monotonic_window_) {
       logged_job["reference_search_start_index"]=reference_options.search_start_index;
@@ -1600,6 +1659,7 @@ expected_worker_pid_=declare_parameter<int64_t>("worker_pid",0);
   std::mutex mutex_,prep_mutex_;std::condition_variable prep_cv_;std::optional<Preparation> pending_;std::thread prep_,tick_;std::atomic<bool> prep_stop_{false},finished_{false},stopping_{false},normal_complete_{true},worker_unusable_{false},worker_valid_{false};std::unique_ptr<Sink> sink_;
   std::string diag_file_;std::unique_ptr<p1_clock_diag::BoundedTrace<kCallbackTraceCapacity>> diag_callbacks_;std::unique_ptr<p1_clock_diag::BoundedTrace<kTickTraceCapacity>> diag_tick_;std::unique_ptr<p1_clock_diag::Diagnostics> diag_;
   p1_dob::WorldFrameDob dob_;
+  std::optional<p1_gp_trust::DualHypothesisGpTrustGate> gp_trust_;
   std::optional<DobSample> dob_prev_;
   std::uint64_t dob_reset_generation_ = 0;
   const p1_gp::GpResidualModel zero_gp_{};

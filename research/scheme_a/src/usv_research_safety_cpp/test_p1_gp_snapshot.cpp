@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <cstring>
 #include <fstream>
+#include <limits>
 #include <stdexcept>
 #include <string>
 
@@ -381,6 +382,69 @@ TEST(GpSnapshotTest, ZeroFallbackStillRollsOutHeadingRotatedDob)
     }
   }
   EXPECT_GT(std::abs(rollout.residuals[58]), 1e-3);
+}
+
+TEST(GpSnapshotTest, ScalesGpAndOracleBeforeDobClippingAndRollout)
+{
+  const auto hydro = contract_hydro();
+  const auto nom_sha = p1_gp_snap::canonical_nominal_hydro_sha256(hydro);
+  const auto model = p1_gp::GpResidualModel::from_json_string(
+      make_signed_snapshot("scaled", nom_sha, 0.22).dump(), nom_sha);
+  const auto dob = p1_dob::WorldFrameDob::from_wrench_estimate(hydro, {20.0, 0.0, 0.1});
+  p1_gp_snap::OracleHydroSpec oracle{true, hydro, hydro, 0.2, 4};
+  oracle.actual.mass *= 0.8;
+  const usv_mpc::USVDynamicModel nominal(0.2, 4, hydro);
+  const usv_mpc::USVDynamicModel actual(0.2, 4, oracle.actual);
+  const Eigen::Vector2d anchor(6.0, 6.0);
+  usv_mpc::Vector6d x0 = usv_mpc::Vector6d::Zero();
+  x0[3] = 0.6;
+  Eigen::MatrixXd ref = Eigen::MatrixXd::Zero(6, 21);
+  ref.row(3).setConstant(0.6);
+  Eigen::MatrixXd x, u;
+  p1_gp_snap::StageResidualEvalResult rollout;
+  const auto build = [&](const p1_gp_snap::OracleHydroSpec * source,
+      const p1_dob::WorldFrameDob * observer, double scale) {
+    p1_gp_snap::build_gp_rollout_guess(x0, ref, anchor, hydro, 0.2, -25.0, 25.0, 80.0,
+      model, true, nullptr, nullptr, 0, x, u, source, &rollout, {}, observer, scale);
+  };
+  for (const auto * source : {static_cast<const p1_gp_snap::OracleHydroSpec *>(nullptr),
+      static_cast<const p1_gp_snap::OracleHydroSpec *>(&oracle)})
+  {
+    constexpr double scale = 0.25;
+    build(source, &dob, scale);
+    const auto direct = p1_gp_snap::evaluate_gp_horizon(model, x, u, true, source, {}, &dob, scale);
+    EXPECT_EQ(direct.digest, rollout.digest);
+    for (int k = 0; k < p1_gp_snap::kHorizonSteps; ++k)
+    {
+      const auto xk = x.col(k);
+      const auto uk = u.col(k);
+      const auto next_nominal = nominal.forward(xk, uk);
+      Eigen::Vector3d raw;
+      if (source != nullptr) {
+        raw = actual.forward(xk, uk).tail<3>() - next_nominal.tail<3>();
+      } else {
+        const auto pred = model.predict({xk[3], xk[4], xk[5], uk[0], uk[1]});
+        raw = Eigen::Map<const Eigen::Vector3d>(pred.mean.data());
+      }
+      const auto disturbance = dob.stage_velocity_residual(xk[2], 0.2);
+      for (int c = 0; c < 3; ++c)
+      {
+        const double expected = std::clamp(scale * raw[c] + disturbance[c], -0.35, 0.35);
+        EXPECT_NEAR(rollout.residuals[3 * k + c], expected, 1e-14);
+        EXPECT_NEAR(x(3 + c, k + 1), next_nominal[3 + c] + expected, 1e-14);
+      }
+    }
+  }
+  build(&oracle, nullptr, 0.0);
+  EXPECT_EQ((x.col(1) - nominal.forward(x0, u.col(0))).norm(), 0.0);
+  EXPECT_EQ(rollout.residuals, (std::array<double, p1_gp_snap::kStageResidualFloats>{}));
+  for (double invalid : {-0.01, 1.01, std::numeric_limits<double>::infinity(),
+      std::numeric_limits<double>::quiet_NaN()})
+  {
+    EXPECT_THROW(build(nullptr, &dob, invalid), std::invalid_argument);
+    EXPECT_THROW(p1_gp_snap::evaluate_gp_horizon(model, x, u, true, nullptr, {}, &dob, invalid),
+      std::invalid_argument);
+  }
 }
 
 TEST(GpSnapshotTest, RejectsMismatchedNominalHashExpectedShaAndOverlap)

@@ -16,7 +16,8 @@ from __future__ import annotations
 
 import math
 from collections.abc import Callable
-from dataclasses import dataclass
+from copy import copy
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -159,13 +160,22 @@ class WorldFrameDOB:
         return self.config.enabled
 
     @classmethod
-    def from_wrench_estimate(cls, hydro, wrench_world) -> WorldFrameDOB:
+    def from_wrench_estimate(
+        cls, hydro, wrench_world, base_config: WorldFrameDOBConfig = WorldFrameDOBConfig(),
+        velocity=None,
+    ) -> WorldFrameDOB:
         """Restore the frozen wrench used for a recorded horizon rollout."""
         fx, fy, moment = map(float, wrench_world)
         if not all(math.isfinite(value) for value in (fx, fy, moment)):
             raise ValueError("invalid world-frame wrench estimate")
-        dob = cls(hydro, WorldFrameDOBConfig(enabled=True))
+        dob = cls(hydro, replace(base_config, enabled=True))
         dob._fx, dob._fy, dob._moment = fx, fy, moment
+        if velocity is not None:
+            nu_hat = np.asarray(velocity, dtype=np.float64)
+            if nu_hat.shape != (3,) or not np.isfinite(nu_hat).all():
+                raise ValueError("invalid world-frame velocity estimate")
+            dob._nu_hat = nu_hat.copy()
+            dob._has_nu_hat = True
         return dob
 
     @property
@@ -200,24 +210,31 @@ class WorldFrameDOB:
             return fx * scale, fy * scale
         return fx, fy
 
-    def update(self, prev_state6, prev_control2, curr_state6, gp_residual_prev3, dt_s) -> bool:
+    def update(
+        self, prev_state6, prev_control2, curr_state6, gp_residual_prev3, dt_s,
+        return_innovation: bool = False,
+    ) -> bool | tuple[bool, np.ndarray]:
         from usv_rl.dynamics import USVDynamicModel
 
         cfg = self.config
         if not self.enabled or not math.isfinite(dt_s) or not cfg.min_dt_s <= dt_s <= cfg.max_dt_s:
-            return False
+            return (False, np.zeros(3)) if return_innovation else False
         prev, control, curr, gp = (
             np.asarray(values, dtype=np.float64)
             for values in (prev_state6, prev_control2, curr_state6, gp_residual_prev3)
         )
-        if not all(np.isfinite(values).all() for values in (prev, control, curr, gp)):
-            return False
+        if ((prev.shape, control.shape, curr.shape, gp.shape) != ((6,), (2,), (6,), (3,))
+                or not all(np.isfinite(values).all() for values in (prev, control, curr, gp))):
+            return (False, np.zeros(3)) if return_innovation else False
         x_prev_hat = prev.copy()
         if self._has_nu_hat:
             x_prev_hat[3:6] = self._nu_hat
         nominal = USVDynamicModel(dt=dt_s, rk4_substeps=RK4_SUBSTEPS, params=self.hydro)
-        nu_pred = (nominal.forward(x_prev_hat, control)[3:6] + gp
-                   + self.stage_velocity_residual(float(prev[2]), dt_s))
+        try:
+            nu_pred = (nominal.forward(x_prev_hat, control)[3:6] + gp
+                       + self.stage_velocity_residual(float(prev[2]), dt_s))
+        except (ValueError, OverflowError, FloatingPointError):
+            return (False, np.zeros(3)) if return_innovation else False
         innovation = curr[3:6] - nu_pred
         nu_hat = nu_pred + self._l1 * innovation
         e_u, e_v, e_r = map(float, innovation)
@@ -227,18 +244,20 @@ class WorldFrameDOB:
         c, s = math.cos(prev[2]), math.sin(prev[2])
         fx, fy = c * f_u - s * f_v, s * f_u + c * f_v
         if not np.isfinite(nu_hat).all() or not math.isfinite(math.hypot(fx, fy)) or not math.isfinite(moment):
-            return False
-        self._nu_hat = nu_hat
-        self._has_nu_hat = True
+            return (False, np.zeros(3)) if return_innovation else False
         fx, fy = self._clamp_force(fx, fy, cfg.max_innov_force_n)
         moment = _clip(moment, -cfg.max_innov_moment_nm, cfg.max_innov_moment_nm)
-        self._fx += self._l2_force * fx
-        self._fy += self._l2_force * fy
-        self._moment += self._l2_moment * moment
-        self._fx, self._fy = self._clamp_force(self._fx, self._fy, cfg.max_force_n)
-        self._moment = _clip(self._moment, -cfg.max_moment_nm, cfg.max_moment_nm)
+        fx, fy = self._clamp_force(
+            self._fx + self._l2_force * fx, self._fy + self._l2_force * fy, cfg.max_force_n,
+        )
+        moment = _clip(self._moment + self._l2_moment * moment, -cfg.max_moment_nm, cfg.max_moment_nm)
+        if not math.isfinite(fx) or not math.isfinite(fy):
+            return (False, np.zeros(3)) if return_innovation else False
+        self._nu_hat = nu_hat
+        self._has_nu_hat = True
+        self._fx, self._fy, self._moment = fx, fy, moment
         self._updates += 1
-        return True
+        return (True, innovation.copy()) if return_innovation else True
 
     def stage_velocity_residual(self, psi_rad: float, dt_s: float) -> np.ndarray:
         if not self.enabled or not math.isfinite(psi_rad) or not math.isfinite(dt_s) or dt_s <= 0.0:
@@ -251,6 +270,156 @@ class WorldFrameDOB:
             dt_s * (self._m33 * f_v - self._m23 * self._moment) / self._det2,
             dt_s * (-self._m32 * f_v + self._m22 * self._moment) / self._det2,
         ])
+
+
+@dataclass(frozen=True)
+class GpTrustGateConfig:
+    enabled: bool = False
+    alpha_max: float = 0.16
+    d0: float = 0.45
+    s_score: float = 0.18
+    tau0: float = 0.0
+    alpha_beta: float = 0.25
+    beta_min: float = 0.0
+    beta_init: float = 0.5
+    score_clip: float = 2.0
+    sigma_u: float = 0.02
+    sigma_v: float = 0.02
+    sigma_r: float = 0.01
+    gamma_d: float = 0.0
+    alpha_min_wrench: float = 0.02
+    f_ref_n: float = 4.0
+    m_ref_nm: float = 1.0
+
+    def __post_init__(self) -> None:
+        positive = (self.d0, self.s_score, self.score_clip, self.sigma_u,
+                    self.sigma_v, self.sigma_r, self.f_ref_n, self.m_ref_nm)
+        if self.enabled and (
+            not 0.0 < self.alpha_max <= 1.0
+            or not all(math.isfinite(value) and value > 0.0 for value in positive)
+            or not math.isfinite(self.tau0)
+            or not 0.0 < self.alpha_beta <= 1.0
+            or not 0.0 <= self.beta_min <= self.beta_init <= 1.0
+            or not (math.isfinite(self.gamma_d) and self.gamma_d >= 0.0)
+            or not 0.0 <= self.alpha_min_wrench <= self.alpha_max
+        ):
+            raise ValueError("invalid GP trust gate configuration")
+
+
+class DualHypothesisGpTrustGate:
+    """Compare two independent WF-ESOs that propagate without and with the GP."""
+
+    def __init__(
+        self, hydro=None, dob_config: WorldFrameDOBConfig = WorldFrameDOBConfig(),
+        config: GpTrustGateConfig = GpTrustGateConfig(),
+    ) -> None:
+        if config.enabled and not dob_config.enabled:
+            raise ValueError("gp_trust_enabled requires dob_enabled")
+        self.config = config
+        self.dob_config = dob_config
+        self.dob_no_gp = WorldFrameDOB(hydro, dob_config)
+        self.hydro = self.dob_no_gp.hydro
+        self.dob_with_gp = WorldFrameDOB(self.hydro, dob_config)
+        self.reset()
+
+    @property
+    def enabled(self) -> bool:
+        return self.config.enabled
+
+    def reset(self) -> None:
+        self.dob_no_gp.reset()
+        self.dob_with_gp.reset()
+        self.score = self.j0 = self.j1 = self.last_d2 = self.last_delta = 0.0
+        self.beta_gp = self.config.beta_init
+        self.updates = 0
+
+    def _wrench_cost(self, dob: WorldFrameDOB) -> float:
+        f = math.hypot(*dob.force_world) / self.config.f_ref_n
+        m = dob.moment_r / self.config.m_ref_nm
+        return self.config.gamma_d * (f * f + m * m)
+
+    def update(self, prev_state, prev_control, curr_state, gp_residual_h1, dt_s) -> bool:
+        if not self.enabled:
+            return False
+
+        # WorldFrameDOB.update replaces its velocity array, so staging shallow copies is safe.
+        no_gp, with_gp = copy(self.dob_no_gp), copy(self.dob_with_gp)
+        ok0, e0 = no_gp.update(prev_state, prev_control, curr_state, np.zeros(3), dt_s, True)
+        ok1, e1 = with_gp.update(prev_state, prev_control, curr_state, gp_residual_h1, dt_s, True)
+        if not ok0 or not ok1:
+            return False
+
+        cfg = self.config
+        sigma = (cfg.sigma_u, cfg.sigma_v, cfg.sigma_r)
+        w0 = tuple(float(e) / s for e, s in zip(e0, sigma))
+        w1 = tuple(float(e) / s for e, s in zip(e1, sigma))
+        d_u, d_v, d_r = (a - b for a, b in zip(w0, w1))
+        r0 = (w0[0] * w0[0] + w0[1] * w0[1]) + w0[2] * w0[2]
+        r1 = (w1[0] * w1[0] + w1[1] * w1[1]) + w1[2] * w1[2]
+        d2 = (d_u * d_u + d_v * d_v) + d_r * d_r
+        cost_difference = self._wrench_cost(no_gp) - self._wrench_cost(with_gp) if cfg.gamma_d > 0.0 else 0.0
+        denominator = d2 + cfg.d0
+        if not all(math.isfinite(v) for v in (r0, r1, denominator, cost_difference)):
+            return False
+
+        lambda_t = cfg.alpha_max * d2 / denominator
+        lambda_eff = max(lambda_t, cfg.alpha_min_wrench) if cfg.gamma_d > 0.0 else lambda_t
+        delta = _clip(((r0 - r1) + cost_difference) / denominator, -cfg.score_clip, cfg.score_clip)
+        retain = 1.0 - lambda_eff
+        score = retain * self.score + lambda_eff * delta
+        j0 = retain * self.j0 + lambda_eff * r0
+        j1 = retain * self.j1 + lambda_eff * r1
+        if not all(math.isfinite(v) for v in (score, j0, j1)):
+            return False
+
+        z = (score - cfg.tau0) / cfg.s_score
+        exp_z = math.exp(-abs(z))
+        beta_raw = (1.0 if z >= 0.0 else exp_z) / (1.0 + exp_z)
+
+        self.dob_no_gp, self.dob_with_gp = no_gp, with_gp
+        self.score, self.j0, self.j1 = score, j0, j1
+        self.last_d2, self.last_delta = d2, delta
+        self.beta_gp = _clip((1.0 - cfg.alpha_beta) * self.beta_gp + cfg.alpha_beta * beta_raw,
+                             cfg.beta_min, 1.0)
+        self.updates += 1
+        return True
+
+    def has_velocity_estimate(self) -> bool:
+        return self.dob_no_gp.has_velocity_estimate() and self.dob_with_gp.has_velocity_estimate()
+
+    def _blend(self, no_gp, with_gp):
+        return (1.0 - self.beta_gp) * no_gp + self.beta_gp * with_gp
+
+    def filtered_velocity(self) -> np.ndarray:
+        return self._blend(self.dob_no_gp.filtered_velocity(), self.dob_with_gp.filtered_velocity())
+
+    @property
+    def force_world(self) -> np.ndarray:
+        return self._blend(self.dob_no_gp.force_world, self.dob_with_gp.force_world)
+
+    @property
+    def moment_r(self) -> float:
+        return self._blend(self.dob_no_gp.moment_r, self.dob_with_gp.moment_r)
+
+    def stage_velocity_residual(self, psi_rad: float, dt_s: float) -> np.ndarray:
+        return self._blend(self.dob_no_gp.stage_velocity_residual(psi_rad, dt_s),
+                           self.dob_with_gp.stage_velocity_residual(psi_rad, dt_s))
+
+    def blended_dob(self) -> WorldFrameDOB:
+        velocity = self.filtered_velocity() if self.has_velocity_estimate() else None
+        return WorldFrameDOB.from_wrench_estimate(
+            self.hydro, (*self.force_world, self.moment_r), self.dob_config, velocity,
+        )
+
+    def h1_filtered_or_prev_velocity(self, prev_state) -> np.ndarray:
+        if self.dob_with_gp.has_velocity_estimate():
+            return self.dob_with_gp.filtered_velocity()
+        return np.asarray(prev_state, dtype=np.float64)[3:6].copy()
+
+    def obs_filtered_or_state(self, obs_state) -> np.ndarray:
+        if self.has_velocity_estimate():
+            return self.filtered_velocity()
+        return np.asarray(obs_state, dtype=np.float64)[3:6].copy()
 
 
 # ----------------------------------------------------------------------
@@ -444,6 +613,11 @@ def _unwrap_reference_heading(ref: np.ndarray, heading: float) -> None:
 # ----------------------------------------------------------------------
 # 初猜 rollout + GP 残差
 # ----------------------------------------------------------------------
+def _validate_gp_residual_scale(scale: float) -> None:
+    if not (math.isfinite(scale) and 0.0 <= scale <= 1.0):
+        raise ValueError("gp_residual_scale must be finite and in [0, 1]")
+
+
 def build_gp_rollout_guess(
     x0: np.ndarray,
     ref: np.ndarray,
@@ -465,11 +639,13 @@ def build_gp_rollout_guess(
     smooth_ood_inner_ratio: float = 0.75,
     dob: WorldFrameDOB | None = None,
     return_stage0_std: bool = False,
+    gp_residual_scale: float = 1.0,
 ) -> (tuple[np.ndarray, np.ndarray] | tuple[np.ndarray, np.ndarray, np.ndarray, int]
       | tuple[np.ndarray, np.ndarray, np.ndarray, int, float]):
     """Return the rollout, including the nominal preview used by Python callers without a GP."""
     from usv_rl.dynamics import USVDynamicModel
 
+    _validate_gp_residual_scale(gp_residual_scale)
     out_x = np.zeros((6, N_HORIZON + 1), dtype=np.float64)
     out_u = np.zeros((2, N_HORIZON), dtype=np.float64)
     residuals = np.zeros((3, N_HORIZON + 1), dtype=np.float64) if return_eval else None
@@ -521,6 +697,8 @@ def build_gp_rollout_guess(
         )
         if k == 0:
             stage0_std_rms = std_rms
+        if gp_residual_scale != 1.0:
+            mean = mean * gp_residual_scale
         if dob is not None and dob.enabled:
             mean = _add_dob_residual(gp, mean, dob, float(x[2]), dt)
         if residuals is not None:
@@ -580,8 +758,10 @@ def evaluate_gp_horizon_with_ood(
     gp, x: np.ndarray, u: np.ndarray, gp_predict=None, *,
     symmetrize_z2: bool = False, smooth_ood: bool = False, smooth_ood_inner_ratio: float = 0.75,
     dt: float = DT, dob: WorldFrameDOB | None = None,
+    gp_residual_scale: float = 1.0,
 ) -> tuple[np.ndarray, int]:
     """返回 (residuals(3,N+1), ood_stage_count)。训练环境需要 OOD 作为诊断指标。"""
+    _validate_gp_residual_scale(gp_residual_scale)
     res = np.zeros((3, N_HORIZON + 1), dtype=np.float64)
     ood = 0
     if gp is None and gp_predict is None and (dob is None or not dob.enabled):
@@ -592,6 +772,8 @@ def evaluate_gp_horizon_with_ood(
             gp, gp_predict, z, with_ood=True, symmetrize_z2=symmetrize_z2, smooth_ood=smooth_ood,
             smooth_ood_inner_ratio=smooth_ood_inner_ratio,
         )
+        if gp_residual_scale != 1.0:
+            res[:, k] *= gp_residual_scale
         if dob is not None and dob.enabled:
             res[:, k] = _add_dob_residual(gp, res[:, k], dob, float(x[2, k]), dt)
         ood += stage_ood
@@ -603,8 +785,10 @@ def evaluate_gp_horizon(
     gp, x: np.ndarray, u: np.ndarray, gp_predict=None, *,
     symmetrize_z2: bool = False, smooth_ood: bool = False, smooth_ood_inner_ratio: float = 0.75,
     dt: float = DT, dob: WorldFrameDOB | None = None,
+    gp_residual_scale: float = 1.0,
 ) -> np.ndarray:
     """返回 (3, N+1) 残差；末列显式清零（终端阶段不参与动力学）。"""
+    _validate_gp_residual_scale(gp_residual_scale)
     res = np.zeros((3, N_HORIZON + 1), dtype=np.float64)
     if gp is None and gp_predict is None and (dob is None or not dob.enabled):
         return res
@@ -614,6 +798,8 @@ def evaluate_gp_horizon(
             symmetrize_z2=symmetrize_z2, smooth_ood=smooth_ood,
             smooth_ood_inner_ratio=smooth_ood_inner_ratio,
         )
+        if gp_residual_scale != 1.0:
+            res[:, k] *= gp_residual_scale
         if dob is not None and dob.enabled:
             res[:, k] = _add_dob_residual(gp, res[:, k], dob, float(x[2, k]), dt)
     res[:, N_HORIZON] = 0.0
@@ -649,10 +835,13 @@ class FusionController:
         dob: WorldFrameDOB | None = None,
         gp_rti_max_passes: int = 1,
         gp_rti_relinearize_tol: float = 1e-3,
+        gp_trust: DualHypothesisGpTrustGate | None = None,
     ) -> None:
         self.solver = solver
         self.gp = gp
-        self.hydro = dob.hydro if hydro is None and dob is not None and dob.enabled else hydro
+        self.gp_trust = gp_trust if gp_trust is not None and gp_trust.enabled else None
+        observer = self.gp_trust if self.gp_trust is not None else dob
+        self.hydro = observer.hydro if hydro is None and observer is not None and observer.enabled else hydro
         self.t_min = float(t_min)
         self.t_max = float(t_max)
         self.dt_max = float(dt_max)
@@ -688,31 +877,46 @@ class FusionController:
 
     def observer_state(self, x_obs: np.ndarray) -> np.ndarray:
         x_in = x_obs.copy()
-        if (self.dob is not None and self.dob.enabled and self.dob.config.filter_velocity_for_mpc
+        if self.gp_trust is not None:
+            if self.gp_trust.dob_config.filter_velocity_for_mpc:
+                x_in[3:6] = self.gp_trust.obs_filtered_or_state(x_obs)
+        elif (self.dob is not None and self.dob.enabled and self.dob.config.filter_velocity_for_mpc
                 and self.dob.has_velocity_estimate()):
             x_in[3:6] = self.dob.filtered_velocity()
         return x_in
 
     def observer_gp_residual(self, x_obs: np.ndarray, u_held: np.ndarray) -> np.ndarray:
         """GP correction for the ESO's current velocity estimate and executed thrust."""
+        if self.gp_trust is not None:
+            x_gp = x_obs.copy()
+            x_gp[3:6] = self.gp_trust.h1_filtered_or_prev_velocity(x_obs)
+            return self.gp_step_residual(x_gp, u_held)
         x_gp = self.observer_state(x_obs)
         if (self.dob is not None and self.dob.has_velocity_estimate()
                 and not self.dob.config.filter_velocity_for_mpc):
             x_gp[3:6] = self.dob.filtered_velocity()
         return self.gp_step_residual(x_gp, u_held)
 
+    def _residual_options(self, scale: float) -> tuple[WorldFrameDOB | None, float]:
+        _validate_gp_residual_scale(scale)
+        if self.gp_trust is None:
+            return self.dob, scale
+        return self.gp_trust.blended_dob(), scale * self.gp_trust.beta_gp
+
     def predict_delayed_state(
-        self, x_obs: np.ndarray, u_held: np.ndarray, dt: float = DT,
+        self, x_obs: np.ndarray, u_held: np.ndarray, dt: float = DT, gp_residual_scale: float = 1.0,
     ) -> np.ndarray:
         from usv_rl.dynamics import USVDynamicModel
 
+        dob, scale = self._residual_options(gp_residual_scale)
         nominal = USVDynamicModel(dt=dt, rk4_substeps=RK4_SUBSTEPS, params=self.hydro)
         x_in = self.observer_state(x_obs)
         x_nom = nominal.forward(x_in, u_held)
-        if (self.dob is not None and self.dob.enabled
-                and self.dob.config.compensate_delay_prediction and math.isfinite(dt) and dt > 0.0):
+        if dob is not None and dob.enabled and dob.config.compensate_delay_prediction and math.isfinite(dt) and dt > 0.0:
             mean = self.gp_step_residual(x_in, u_held) * (dt / DT)
-            x_nom[3:6] += _add_dob_residual(self.gp, mean, self.dob, float(x_in[2]), dt)
+            if scale != 1.0:
+                mean *= scale
+            x_nom[3:6] += _add_dob_residual(self.gp, mean, dob, float(x_in[2]), dt)
         return x_nom
 
     def last_stage_residual(self, stage: int = 0) -> np.ndarray:
@@ -733,7 +937,9 @@ class FusionController:
         tick_shift: int = 0,
         smooth_gate: SmoothGateConfig | None = None,
         projection_observer: Callable[[int, int, float], None] | None = None,
+        gp_residual_scale: float = 1.0,
     ) -> tuple[np.ndarray, dict[str, Any]]:
+        dob, scale = self._residual_options(gp_residual_scale)
         if self.monotonic_window and not np.array_equal(path_xypsi, self._progress_path):
             self._progress_path = np.array(path_xypsi, dtype=np.float64, copy=True)
             self._reference_progress = -1
@@ -752,7 +958,8 @@ class FusionController:
             np.asarray(state6, dtype=np.float64), ref, anchor, self.hydro, self.gp,
             prev_x=prev_x, prev_u=prev_u, tick_shift=int(tick_shift),
             dt=DT, t_min=self.t_min, t_max=self.t_max, dt_max=self.dt_max,
-            gp_predict=self.gp_predict, return_eval=True, dob=self.dob, return_stage0_std=True,
+            gp_predict=self.gp_predict, return_eval=True, dob=dob, return_stage0_std=True,
+            gp_residual_scale=scale,
             symmetrize_z2=self.symmetrize_z2, smooth_ood=self.smooth_ood,
             smooth_ood_inner_ratio=self.smooth_ood_inner_ratio,
         )
@@ -767,7 +974,7 @@ class FusionController:
             resid_2, ood_2 = evaluate_gp_horizon_with_ood(
                 self.gp, pred_x, pred_u, self.gp_predict,
                 symmetrize_z2=self.symmetrize_z2, smooth_ood=self.smooth_ood,
-                smooth_ood_inner_ratio=self.smooth_ood_inner_ratio, dob=self.dob,
+                smooth_ood_inner_ratio=self.smooth_ood_inner_ratio, dob=dob, gp_residual_scale=scale,
             )
             local_approx_diff = float(np.max(np.abs(resid_2[:, :N_HORIZON] - resid[:, :N_HORIZON])))
             if local_approx_diff > self.gp_rti_relinearize_tol:
@@ -780,7 +987,7 @@ class FusionController:
         self._last_residuals = resid.copy()
         self._pending = {"x": x_guess, "u": u_guess, "u0": u0}
         self._reference_progress = max(self._reference_progress, nearest)
-        return u0, {
+        info = {
             "reference": ref,
             "rollout_x": x_guess,
             "rollout_u": u_guess,
@@ -795,6 +1002,10 @@ class FusionController:
             "gp_rti_passes": rti_passes,
             "gp_local_approx_diff": local_approx_diff,
         }
+        if self.gp_trust is not None:
+            info.update(gp_trust_beta=self.gp_trust.beta_gp, gp_trust_score=self.gp_trust.score,
+                        gp_trust_d2=self.gp_trust.last_d2)
+        return u0, info
 
     def commit(self, executed_anchor) -> None:
         """求解成功后提交：左移热启动链，并把执行推力写成新 anchor。"""
@@ -809,6 +1020,8 @@ class FusionController:
         self._last_residuals.fill(0.0)
         if self.dob is not None and self.dob.enabled:
             self.dob.reset()
+        if self.gp_trust is not None:
+            self.gp_trust.reset()
 
 
 def load_pooled_gp(pooled_snapshot: Path):

@@ -360,6 +360,14 @@ const GpScheduleEntry * GpSnapshotRegistry::find(std::uint64_t generation) const
 namespace
 {
 
+void validate_gp_residual_scale(double scale)
+{
+  if (!(std::isfinite(scale) && scale >= 0.0 && scale <= 1.0))
+  {
+    throw std::invalid_argument("gp_residual_scale must be finite and in [0, 1]");
+  }
+}
+
 void record_gp_stage(StageResidualEvalResult & out, int k, const p1_gp::GpPrediction & pred)
 {
   std::copy(pred.mean.begin(), pred.mean.end(), out.residuals.begin() + kResidualDims * k);
@@ -402,8 +410,10 @@ StageResidualEvalResult evaluate_gp_horizon(
     bool ood_fallback_zero,
     const OracleHydroSpec * oracle,
     p1_gp::GpPredictOptions gp_options,
-    const p1_dob::WorldFrameDob * dob)
+    const p1_dob::WorldFrameDob * dob,
+    double gp_residual_scale)
 {
+  validate_gp_residual_scale(gp_residual_scale);
   StageResidualEvalResult out;
   gp_options.ood_fallback_zero = ood_fallback_zero;
   gp_options.compute_variance = false;
@@ -431,6 +441,14 @@ StageResidualEvalResult evaluate_gp_horizon(
           traj_x(3, k), traj_x(4, k), traj_x(5, k), traj_u(0, k), traj_u(1, k)};
       const auto pred = model.predict(z, gp_options);
       record_gp_stage(out, k, pred);
+    }
+  }
+  if (gp_residual_scale != 1.0 &&
+      ((oracle != nullptr && oracle->enabled) || !model.is_zero_fallback()))
+  {
+    for (int i = 0; i < kResidualDims * kHorizonSteps; ++i)
+    {
+      out.residuals[i] *= gp_residual_scale;
     }
   }
   if (dob != nullptr && dob->enabled())
@@ -466,8 +484,10 @@ void build_gp_rollout_guess(
     const OracleHydroSpec * oracle,
     StageResidualEvalResult * out_eval,
     p1_gp::GpPredictOptions gp_options,
-    const p1_dob::WorldFrameDob * dob)
+    const p1_dob::WorldFrameDob * dob,
+    double gp_residual_scale)
 {
+  validate_gp_residual_scale(gp_residual_scale);
   gp_options.ood_fallback_zero = ood_fallback_zero;
   gp_options.compute_variance = false;
   out_x.resize(6, kHorizonSteps + 1);
@@ -479,7 +499,9 @@ void build_gp_rollout_guess(
   }
   const bool use_oracle = (oracle != nullptr && oracle->enabled);
   const bool use_dob = dob != nullptr && dob->enabled();
-  if (model.is_zero_fallback() && !use_oracle && !use_dob)
+  const bool use_gp = !model.is_zero_fallback();
+  const bool scale_residual = gp_residual_scale != 1.0 && (use_oracle || use_gp);
+  if (!use_gp && !use_oracle && !use_dob)
   {
     out_x.setZero();
     out_x.col(0) = x0;
@@ -503,13 +525,14 @@ void build_gp_rollout_guess(
   }
 
   const double dT_step = dt_max * dt;
-  usv_mpc::USVDynamicModel dyn(dt, 4, use_oracle && !use_dob ? oracle->actual : hydro);
+  const bool roll_out_actual = use_oracle && !use_dob && !scale_residual;
+  usv_mpc::USVDynamicModel dyn(dt, 4, roll_out_actual ? oracle->actual : hydro);
   std::optional<usv_mpc::USVDynamicModel> oracle_nom_dyn;
   std::optional<usv_mpc::USVDynamicModel> oracle_act_dyn;
-  if (use_oracle && (out_eval != nullptr || use_dob))
+  if (use_oracle && (out_eval != nullptr || !roll_out_actual))
   {
     oracle_nom_dyn.emplace(oracle->dt, oracle->rk4_substeps, oracle->nominal);
-    if (use_dob || oracle->dt != dt || oracle->rk4_substeps != 4)
+    if (!roll_out_actual || oracle->dt != dt || oracle->rk4_substeps != 4)
     {
       oracle_act_dyn.emplace(oracle->dt, oracle->rk4_substeps, oracle->actual);
     }
@@ -567,15 +590,16 @@ void build_gp_rollout_guess(
       if (out_eval != nullptr) record_oracle_stage(*out_eval, k, next_nom, next_act);
       residual = next_act.tail<3>() - next_nom.tail<3>();
     }
+    if (scale_residual) residual *= gp_residual_scale;
     if (use_dob)
     {
       residual = add_dob_residual(model, residual, *dob, x(2), dt);
-      if (out_eval != nullptr)
-      {
-        Eigen::Map<Eigen::Vector3d>(out_eval->residuals.data() + kResidualDims * k) = residual;
-      }
     }
-    if (!use_oracle || use_dob) x_next.tail<3>() += residual;
+    if (out_eval != nullptr && (scale_residual || use_dob))
+    {
+      Eigen::Map<Eigen::Vector3d>(out_eval->residuals.data() + kResidualDims * k) = residual;
+    }
+    if (!roll_out_actual) x_next.tail<3>() += residual;
     x = x_next;
     out_x.col(k + 1) = x;
     u_prev = u_cand;

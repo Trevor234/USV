@@ -451,6 +451,24 @@ def production_diff(before: dict, after: dict) -> list[str]:
     return changed
 
 
+GP_TRUST_DEFAULTS = {
+    "alpha_max": 0.16,
+    "d0": 0.45,
+    "s_score": 0.18,
+    "tau0": 0.0,
+    "alpha_beta": 0.25,
+    "beta_min": 0.0,
+    "beta_init": 0.5,
+    "score_clip": 2.0,
+    "sigma_u": 0.02,
+    "sigma_v": 0.02,
+    "sigma_r": 0.01,
+    "gamma_d": 0.0,
+    "alpha_min_wrench": 0.02,
+    "f_ref_n": 4.0,
+    "m_ref_nm": 1.0,
+}
+
 PPO_SMOOTH_GATE_DEFAULTS = {
     name: value for name, value in vars(SmoothGateConfig()).items() if name != "enabled"
 }
@@ -501,6 +519,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--dob-enabled", action="store_true")
     p.add_argument("--dob-pole-force", type=float, default=0.85)
     p.add_argument("--dob-pole-moment", type=float, default=0.85)
+    p.add_argument("--gp-trust-enabled", action="store_true")
+    for name, default in GP_TRUST_DEFAULTS.items():
+        p.add_argument("--gp-trust-" + name.replace("_", "-"), type=float, default=default)
     p.add_argument("--gp-schedule", default=None)
     p.add_argument("--gp-schedule-sha256", default="")
     p.add_argument("--ppo-proposal", action="store_true")
@@ -520,13 +541,18 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def regulator_fusion_options(args: argparse.Namespace) -> dict:
-    return {
+    options = {
         "gp_symmetrize_z2": args.gp_symmetrize_z2,
         "gp_smooth_ood": args.gp_smooth_ood,
         "dob_enabled": args.dob_enabled,
         "dob_pole_force": args.dob_pole_force,
         "dob_pole_moment": args.dob_pole_moment,
     }
+    if getattr(args, "gp_trust_enabled", False):
+        options["gp_trust_enabled"] = True
+        options.update({f"gp_trust_{name}": getattr(args, f"gp_trust_{name}")
+                        for name in GP_TRUST_DEFAULTS})
+    return options
 
 
 class Runner:
@@ -1003,7 +1029,8 @@ class Runner:
         if self.diag:
             plant_params["clock_diagnostics_file"] = str(
                 self.out / "plant.clock-diagnostics.jsonl")
-            worker_params_extra.clear()
+            if not args.gp_trust_enabled:
+                worker_params_extra.clear()
             regulator_params_extra["clock_diagnostics_file"] = str(
                 self.out / "regulator.clock-diagnostics.jsonl")
         self.spawn("plant", executables["plant"], plant_params)
@@ -1018,6 +1045,8 @@ class Runner:
             worker_params = {**base,
                              "source_file": str(self.out / "worker.source.jsonl"),
                              "mode": "controlled_sim", **worker_params_extra}
+            if args.gp_trust_enabled:
+                worker_params["dob_enabled"] = True
             if args.worker_block_ms:
                 worker_params["test_native_block_ms"] = args.worker_block_ms
             self.spawn("worker", executables["worker"], worker_params)
@@ -1552,6 +1581,8 @@ def candidate_preflight(args: argparse.Namespace, out: Path, root: Path) -> dict
 
 def main() -> int:
     args = build_parser().parse_args()
+    if args.gp_trust_enabled and not args.dob_enabled:
+        raise SystemExit("--gp-trust-enabled requires --dob-enabled")
     out = Path(args.out).resolve()
     preflight = None
     if args.clock_diagnostics:

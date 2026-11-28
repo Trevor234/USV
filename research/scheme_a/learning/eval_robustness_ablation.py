@@ -22,8 +22,8 @@ from diagnose_gp_regression import paired_wilcoxon_and_bootstrap
 from eval_fusion_arms import SPLIT_MANIFEST, WORKTREE
 from eval_r2_calib import R2_GP_DIR
 from fusion_controller import (
-    FusionController, SmoothGateConfig, WorldFrameDOB, WorldFrameDOBConfig, load_pooled_gp,
-    reference_window_options,
+    DualHypothesisGpTrustGate, FusionController, GpTrustGateConfig, SmoothGateConfig,
+    WorldFrameDOB, WorldFrameDOBConfig, load_pooled_gp, reference_window_options,
 )
 from fusion_solver import DEFAULT_LIB_PATH, FusionSolver, FusionSolverError
 from los_pid_controller import LosPidController
@@ -88,6 +88,8 @@ class Arm:
     ppo_predict_1tick: bool = False
     ppo_smooth_gate: bool = False
     ppo_smooth_gate_config: SmoothGateConfig | None = None
+    gp_trust_enabled: bool = False
+    gp_trust_config: GpTrustGateConfig | None = None
 
     @property
     def manifest(self) -> Path | None:
@@ -343,6 +345,7 @@ PAIRED_METRICS = (
     "energy_per_meter", "tv_per_step",
 )
 METRICS = TRACKING_METRICS | EFFORT_METRICS | RUNTIME_METRICS
+GP_TRUST_METRICS = tuple(f"gp_trust_beta_{stat}" for stat in ("mean", "final", "p10", "p90", "tv"))
 BASELINES = ("gp_only", "nominal_nmpc")
 
 
@@ -380,6 +383,8 @@ def run_robustness_episode(
     if ticks < 1:
         raise ValueError("ticks must be positive")
     arm = ARMS[arm_name] if arm_override is None else arm_override
+    if arm.gp_trust_enabled and arm.controller_type != "nmpc":
+        raise ValueError("GP trust gate requires the NMPC controller")
     wrench_level, noise_level = REGIMES[regime_id]
     if wrench is None:
         wrench = ExternalWrenchProfile.from_preset(wrench_level, ep["seed"])
@@ -421,7 +426,17 @@ def run_robustness_episode(
             enabled=True, pole_force=arm.dob_pole_force, pole_moment=arm.dob_pole_moment,
             filter_velocity_for_mpc=arm.dob_filter_velocity,
         )
-    dob = WorldFrameDOB(nominal_hydro, dob_config) if dob_config and dob_config.enabled else None
+    dob = gp_trust = None
+    trust_options = {}
+    gp_trust_beta_trace = []
+    if arm.gp_trust_enabled:
+        gp_trust = DualHypothesisGpTrustGate(
+            nominal_hydro, dob_config or WorldFrameDOBConfig(),
+            replace(arm.gp_trust_config or GpTrustGateConfig(), enabled=True),
+        )
+        trust_options["gp_trust"] = gp_trust
+    elif dob_config and dob_config.enabled:
+        dob = WorldFrameDOB(nominal_hydro, dob_config)
     prev_obs = prev_executed = prev_gp_res = None
     is_nmpc = arm.controller_type == "nmpc"
     with (FusionSolver.from_contract(contract_path) if is_nmpc else nullcontext()) as solver:
@@ -443,6 +458,7 @@ def run_robustness_episode(
                 search_window_ahead=window_ahead,
                 symmetrize_z2=arm.symmetrize_z2, smooth_ood=arm.smooth_ood,
                 dob=dob, gp_rti_max_passes=arm.gp_rti_max_passes,
+                **trust_options,
             )
         elif arm.controller_type == "los_pid":
             los_pid = LosPidController(
@@ -480,6 +496,13 @@ def run_robustness_episode(
                     active_ppo_ticks += 1
 
             if is_nmpc:
+                if gp_trust is not None:
+                    if prev_obs is not None:
+                        gp_h1 = controller.observer_gp_residual(prev_obs, prev_executed)
+                        if not gp_trust.update(prev_obs, prev_executed, x_obs, gp_h1, DT):
+                            gp_trust.reset()
+                    prev_obs, prev_executed = x_obs, u_held
+                    gp_trust_beta_trace.append(gp_trust.beta_gp)
                 if dob is not None and prev_obs is not None:
                     if not dob.update(prev_obs, prev_executed, x_obs, prev_gp_res, DT):
                         dob.reset()
@@ -500,6 +523,8 @@ def run_robustness_episode(
                         first_solver_error = str(exc)
                     prev_x = prev_u = prev_cmd_tick = None
                     _update_native_solver(controller.reset_warmstart)
+                    if gp_trust is not None:
+                        prev_obs = prev_executed = None
                     u_raw = np.zeros(2)
                 else:
                     prev_x = diag.get("pred_x", diag.get("rollout_x"))
@@ -555,6 +580,17 @@ def run_robustness_episode(
     }
     if keep_trajectory:
         result.update(states_end=states_end, u_exec=u_exec)
+    if gp_trust_beta_trace:
+        p10, p90 = np.percentile(gp_trust_beta_trace, [10, 90])
+        result.update(
+            gp_trust_beta_mean=float(np.mean(gp_trust_beta_trace)),
+            gp_trust_beta_final=gp_trust_beta_trace[-1],
+            gp_trust_beta_p10=float(p10),
+            gp_trust_beta_p90=float(p90),
+            gp_trust_beta_tv=float(np.abs(np.diff(gp_trust_beta_trace)).sum()),
+        )
+        if keep_trajectory:
+            result["gp_trust_beta_trace"] = gp_trust_beta_trace
     if keep_projection:
         result["projections"] = projections
     return result
@@ -580,6 +616,10 @@ def _aggregate(runs: list[dict[str, Any]]) -> dict[str, Any]:
     for key in METRICS:
         values = [run[key] for run in runs if run[key] is not None]
         summary[key] = math.fsum(values) / len(values) if values else None
+    for key in GP_TRUST_METRICS:
+        values = [run[key] for run in runs if run.get(key) is not None]
+        if values:
+            summary[key] = math.fsum(values) / len(values)
     return summary
 
 
@@ -645,7 +685,8 @@ def _metadata(
         "artifacts": artifacts,
         "arms": {
             name: {
-                **asdict(ARMS[name]),
+                **{key: value for key, value in asdict(ARMS[name]).items()
+                   if ARMS[name].gp_trust_enabled or key not in ("gp_trust_enabled", "gp_trust_config")},
                 "onnx": str(ARMS[name].onnx) if ARMS[name].onnx is not None else None,
                 "gate": {**GATE_DEFAULTS, "gate_mode": ARMS[name].gate_mode},
             }

@@ -124,7 +124,8 @@ StageResidualEvalResult evaluate_gp_horizon(
     bool ood_fallback_zero = true,
     const OracleHydroSpec * oracle = nullptr,
     p1_gp::GpPredictOptions gp_options = {},
-    const p1_dob::WorldFrameDob * dob = nullptr);
+    const p1_dob::WorldFrameDob * dob = nullptr,
+    double gp_residual_scale = 1.0);
 
 /// Build a physically consistent 6x21 / 2x20 trajectory guess for GP evaluation,
 /// either by shifting a nearby previous accepted MPC trajectory or rolling out
@@ -149,6 +150,7 @@ void build_gp_rollout_guess(
     const OracleHydroSpec * oracle = nullptr,
     StageResidualEvalResult * out_eval = nullptr,
     p1_gp::GpPredictOptions gp_options = {},
-    const p1_dob::WorldFrameDob * dob = nullptr);
+    const p1_dob::WorldFrameDob * dob = nullptr,
+    double gp_residual_scale = 1.0);
 
 }  // namespace p1_gp_snap

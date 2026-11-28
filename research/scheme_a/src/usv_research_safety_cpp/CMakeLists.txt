@@ -65,6 +65,11 @@ target_include_directories(p1_dob_eval_cli PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/s
 target_link_libraries(p1_dob_eval_cli usv_nmpc::mpc_core_lib nlohmann_json::nlohmann_json)
 install(TARGETS p1_dob_eval_cli DESTINATION lib/${PROJECT_NAME})
 
+add_executable(p1_gp_trust_eval_cli gp_trust_eval_cli.cpp)
+target_include_directories(p1_gp_trust_eval_cli PRIVATE . ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_link_libraries(p1_gp_trust_eval_cli usv_nmpc::mpc_core_lib nlohmann_json::nlohmann_json)
+install(TARGETS p1_gp_trust_eval_cli DESTINATION lib/${PROJECT_NAME})
+
 add_executable(p1_contract_validate contract_validate_cli.cpp)
 target_include_directories(p1_contract_validate PRIVATE . ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(p1_contract_validate usv_nmpc::mpc_core_lib OpenSSL::Crypto nlohmann_json::nlohmann_json)
@@ -118,6 +123,10 @@ if(BUILD_TESTING)
  ament_add_gtest(test_p1_world_dob test_p1_world_dob.cpp)
  target_include_directories(test_p1_world_dob PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
  target_link_libraries(test_p1_world_dob usv_nmpc::mpc_core_lib Eigen3::Eigen)
+
+ ament_add_gtest(test_p1_gp_trust_gate test_p1_gp_trust_gate.cpp)
+ target_include_directories(test_p1_gp_trust_gate PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+ target_link_libraries(test_p1_gp_trust_gate usv_nmpc::mpc_core_lib Eigen3::Eigen)
 
  ament_add_gtest(test_p1_smooth_gate test_p1_smooth_gate.cpp SKIP_LINKING_MAIN_LIBRARIES)
  target_link_libraries(test_p1_smooth_gate p1_model_runtime)
