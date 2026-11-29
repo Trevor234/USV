@@ -98,24 +98,25 @@ def test_compose_observation_v3_z2_reflection_and_se2_invariance():
 
 
 def test_action_v9_mapping_and_z2_parity():
-    # 4-D D12_sk residual mode: a = 0 -> (base_delta_psi, delta_n=0, delta_r=0, delta_lead_s=0.20-0.26, sk=0.50).
+    # Default 4-D exact-D12 residual mode: a = 0 -> (base_delta_psi, delta_n=0, delta_r=0, delta_lead_s=0.20-0.26, sk=0.0).
     base_psi = 0.08
-    h_zero = action_v9_to_horizon(np.zeros(ACTION_V9_DIM), base_delta_psi=base_psi, mode="d12sk_residual_4d")
+    h_zero = action_v9_to_horizon(np.zeros(ACTION_V9_DIM), base_delta_psi=base_psi)
     assert abs(h_zero.delta_psi_rad - base_psi) < 1e-12
     assert abs(h_zero.delta_n_m) == 0.0
     assert abs(h_zero.delta_r_radps) == 0.0
-    assert abs(h_zero.stage_kappa_gain - D12SK_STAGE_KAPPA_GAIN) < 1e-12
-    assert abs(h_zero.rho_eso - D12SK_RHO_ESO) < 1e-12
-    assert abs(h_zero.delta_lead_s - (D12SK_LEAD_S - DEFAULT_FROZEN_LEAD_S)) < 1e-12
+    assert abs(h_zero.stage_kappa_gain) == 0.0
+    assert abs(h_zero.rho_eso - D12_RHO_ESO) < 1e-12
+    assert abs(h_zero.delta_lead_s - (D12_LEAD_S - DEFAULT_FROZEN_LEAD_S)) < 1e-12
 
     a = np.array([0.4, -0.5, 0.2, 0.25])
-    h = action_v9_to_horizon(a, base_delta_psi=base_psi, mode="d12sk_residual_4d")
+    h = action_v9_to_horizon(a, base_delta_psi=base_psi)
     assert abs(h.delta_psi_rad - (base_psi + 0.08)) < 1e-12
     assert abs(h.delta_n_m - (-0.125)) < 1e-12
     assert abs(h.delta_r_radps - 0.05) < 1e-12
-    assert abs(h.rho_eso - D12SK_RHO_ESO) < 1e-12
+    assert abs(h.stage_kappa_gain) == 0.0
+    assert abs(h.rho_eso - D12_RHO_ESO) < 1e-12
     assert abs(h.delta_lead_s - (0.22 - DEFAULT_FROZEN_LEAD_S)) < 1e-12
-    h_mir = action_v9_to_horizon(a * ACTION_V9_PARITY, base_delta_psi=-base_psi, mode="d12sk_residual_4d")
+    h_mir = action_v9_to_horizon(a * ACTION_V9_PARITY, base_delta_psi=-base_psi)
     h_exp = mirror_horizon_action_z2(h)
     assert abs(h_mir.delta_psi_rad - h_exp.delta_psi_rad) < 1e-12
     assert abs(h_mir.delta_n_m - h_exp.delta_n_m) < 1e-12
@@ -124,6 +125,12 @@ def test_action_v9_mapping_and_z2_parity():
     assert abs(h_mir.rho_eso - h_exp.rho_eso) < 1e-12
     assert abs(h_mir.delta_lead_s - h_exp.delta_lead_s) < 1e-12
     assert DEFAULT_HORIZON_V9_CONFIG.min_rho_eso <= h.rho_eso <= 1.0
+
+    # Backward-compatible d12sk_residual_4d mode retains stage_kappa_gain.
+    h_sk = action_v9_to_horizon(np.zeros(ACTION_V9_DIM), base_delta_psi=base_psi, mode="d12sk_residual_4d")
+    assert abs(h_sk.stage_kappa_gain - D12SK_STAGE_KAPPA_GAIN) < 1e-12
+    assert abs(h_sk.rho_eso - D12SK_RHO_ESO) < 1e-12
+    assert abs(h_sk.delta_lead_s - (D12SK_LEAD_S - DEFAULT_FROZEN_LEAD_S)) < 1e-12
 
     # Legacy 3-D residual and absolute modes remain supported cleanly.
     a3 = np.array([0.4, -0.5, 0.25])
@@ -286,7 +293,8 @@ def test_equivariant_policy_and_snapshot_export_parity(tmp_path):
         assert meta["max_composed_z2_diff"] < 1e-12
         snap = HorizonPolicySnapshot.from_json(snap_path)
         assert snap.sha256 == meta["sha256"]
-        assert snap.mode == "d12sk_residual_4d"
+        assert snap.mode == "d12_residual_4d"
+        assert snap.stage_kappa_gain == 0.0
     finally:
         vn.close()
 

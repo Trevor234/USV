@@ -258,10 +258,10 @@ def _write_zero_prior_snapshot(out_path: Path, template_json: Path) -> Path:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--seed", type=int, default=42)
-    parser.add_argument("--run-prefix", default="v9r4_horizon")
+    parser.add_argument("--run-prefix", default="v9r5_horizon")
     parser.add_argument("--out-name", default=None)
     parser.add_argument("--workers", type=int, default=16)
-    parser.add_argument("--include-prior", action=argparse.BooleanOptionalAction, default=True)
+    parser.add_argument("--include-prior", action=argparse.BooleanOptionalAction, default=None)
     parser.add_argument("--out-dir", type=Path, default=WORKDIR_D / "d1_pilot")
     args = parser.parse_args()
     model_dir = WORKDIR_D / "rl_models" / f"{args.run_prefix}_s{args.seed}"
@@ -274,10 +274,12 @@ def main() -> int:
         raise FileNotFoundError(f"No horizon_policy.json found under {model_dir}")
     out_name = args.out_name or f"pilot_{args.run_prefix}_s{args.seed}_calibration_summary"
     first_snap = next(iter(snapshots.values()))
-    prior_label = "D12_sk" if HorizonPolicySnapshot.from_json(first_snap).mode == "d12sk_residual_4d" else "D12_zero"
+    first_mode = HorizonPolicySnapshot.from_json(first_snap).mode
+    include_prior = (first_mode == "d12sk_residual_4d") if args.include_prior is None else bool(args.include_prior)
+    prior_label = "D12_sk" if first_mode == "d12sk_residual_4d" else "D12_zero"
     with tempfile.TemporaryDirectory() as td:
         eval_snaps = dict(snapshots)
-        if args.include_prior:
+        if include_prior:
             prior_path = _write_zero_prior_snapshot(Path(td) / "zero_prior.json", first_snap)
             eval_snaps = {prior_label: prior_path, **eval_snaps}
         doc = evaluate_snapshots(
