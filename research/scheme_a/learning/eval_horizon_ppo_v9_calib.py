@@ -147,6 +147,7 @@ def evaluate_snapshots(
     out_dir: Path | None = None,
     out_name: str = "pilot_r2_s42_calibration_summary",
     title: str = "WP-D1a-r2 Pilot Calibration Evaluation (`N = 108` cases)",
+    multiseed_spec: tuple[list[int], list[str]] | None = None,
 ) -> dict:
     t0 = monotonic()
     cases = calibration_cases()
@@ -197,11 +198,130 @@ def evaluate_snapshots(
         "candidates": candidates_summary,
         "case_results": results,
     }
+    if multiseed_spec is not None:
+        doc["multiseed_summary"] = summarize_multiseed(doc, multiseed_spec[0], multiseed_spec[1])
     if out_dir is not None:
         out_dir.mkdir(parents=True, exist_ok=True)
         write_json(out_dir / f"{out_name}.json", doc)
         write_atomic(out_dir / f"{out_name}.md", render_markdown(doc, title=title))
     return doc
+
+
+def _mean_std(values: list[float]) -> tuple[float, float]:
+    """Return sample (mean, std) using ddof=1 when len(values) > 1, else 0.0."""
+    arr = np.asarray(values, dtype=np.float64)
+    return float(np.mean(arr)), (float(np.std(arr, ddof=1)) if len(arr) > 1 else 0.0)
+
+
+def _summarize_scope_metrics(
+    metrics_list: list[dict],
+    c02_scope: dict,
+    d12_scope: dict,
+) -> dict:
+    """Aggregate CTE, deltas vs anchors, progress, energy, and TV across seeds for one scope."""
+    c02_cte_mm = float(c02_scope[CTE]) * 1000.0
+    d12_cte_mm = float(d12_scope[CTE]) * 1000.0
+    ctes_mm = [float(m[CTE]) * 1000.0 for m in metrics_list]
+    dc02_mm = [v - c02_cte_mm for v in ctes_mm]
+    dd12_mm = [v - d12_cte_mm for v in ctes_mm]
+    progs_m = [float(m[PROGRESS]) for m in metrics_list]
+    energies = [float(m[NORM_ENERGY_KEY]) for m in metrics_list]
+    tvs = [float(m["tv_per_step"]) for m in metrics_list]
+
+    cte_mean_mm, cte_std_mm = _mean_std(ctes_mm)
+    dc02_mean_mm, dc02_std_mm = _mean_std(dc02_mm)
+    dd12_mean_mm, dd12_std_mm = _mean_std(dd12_mm)
+    prog_mean_m, prog_std_m = _mean_std(progs_m)
+    energy_mean, energy_std = _mean_std(energies)
+    tv_mean, tv_std = _mean_std(tvs)
+    return {
+        "cte_mean_mm": cte_mean_mm,
+        "cte_std_mm": cte_std_mm,
+        "cte_min_mm": float(min(ctes_mm)),
+        "cte_max_mm": float(max(ctes_mm)),
+        "cte_median_mm": float(np.median(ctes_mm)),
+        "delta_vs_c02_mean_mm": dc02_mean_mm,
+        "delta_vs_c02_std_mm": dc02_std_mm,
+        "delta_vs_d12_mean_mm": dd12_mean_mm,
+        "delta_vs_d12_std_mm": dd12_std_mm,
+        "prog_mean_m": prog_mean_m,
+        "prog_std_m": prog_std_m,
+        "energy_norm_mean": energy_mean,
+        "energy_norm_std": energy_std,
+        "tv_mean": tv_mean,
+        "tv_std": tv_std,
+    }
+
+
+def summarize_multiseed(doc: dict, seeds: list[int], checkpoints: list[str]) -> dict:
+    """Aggregate multi-seed calibration metrics and select median-CTE seed per checkpoint."""
+    c02 = doc["anchors"]["c02"]
+    d12 = doc["anchors"]["D12"]
+    candidates = doc["candidates"]
+    summary: dict[str, dict] = {}
+    c02_pooled_cte_mm = float(c02["pooled"][CTE]) * 1000.0
+    d12_pooled_cte_mm = float(d12["pooled"][CTE]) * 1000.0
+
+    for ckpt in checkpoints:
+        present: list[tuple[int, str, dict]] = []
+        for seed in seeds:
+            key = f"s{seed}_{ckpt}"
+            if key in candidates:
+                present.append((int(seed), key, candidates[key]))
+        if not present:
+            raise KeyError(f"No candidates found in doc for checkpoint '{ckpt}' and seeds {seeds}")
+
+        pooled_list = [item["pooled"] for _, _, item in present]
+        ckpt_doc = _summarize_scope_metrics(pooled_list, c02["pooled"], d12["pooled"])
+        ordered = sorted(present, key=lambda rec: (float(rec[2]["pooled"][CTE]), rec[0]))
+        med_seed, med_cand, med_item = ordered[len(ordered) // 2]
+
+        per_seed = []
+        for seed, key, item in present:
+            m = item["pooled"]
+            cte_mm = float(m[CTE]) * 1000.0
+            per_seed.append({
+                "seed": seed,
+                "candidate": key,
+                "cte_mm": cte_mm,
+                "delta_vs_c02_mm": cte_mm - c02_pooled_cte_mm,
+                "delta_vs_d12_mm": cte_mm - d12_pooled_cte_mm,
+                "prog_m": float(m[PROGRESS]),
+                "energy_norm": float(m[NORM_ENERGY_KEY]),
+                "tv_per_step": float(m["tv_per_step"]),
+                "solver_failures": int(m["solver_failures"]),
+            })
+
+        ckpt_doc.update({
+            "seeds": [seed for seed, _, _ in present],
+            "n_seeds": len(present),
+            "total_solver_failures": int(sum(int(m["solver_failures"]) for m in pooled_list)),
+            "seeds_beating_c02": int(sum(1 for row in per_seed if row["delta_vs_c02_mm"] < 0.0)),
+            "seeds_beating_d12": int(sum(1 for row in per_seed if row["delta_vs_d12_mm"] < 0.0)),
+            "median_seed": med_seed,
+            "median_candidate": med_cand,
+            "median_snapshot_path": med_item.get("snapshot_path", ""),
+            "median_snapshot_sha256": med_item.get("snapshot_sha256", ""),
+            "per_seed": per_seed,
+            "profiles": {
+                p: _summarize_scope_metrics(
+                    [item["profiles"][p] for _, _, item in present],
+                    c02["profiles"][p],
+                    d12["profiles"][p],
+                )
+                for p in PROFILES
+            },
+            "regimes": {
+                reg: _summarize_scope_metrics(
+                    [item["regimes"][reg] for _, _, item in present],
+                    c02["regimes"][reg],
+                    d12["regimes"][reg],
+                )
+                for reg in REGIMES
+            },
+        })
+        summary[ckpt] = ckpt_doc
+    return summary
 
 
 def render_markdown(doc: dict, title: str = "WP-D1a-r4 Pilot Calibration Evaluation (`N = 108` cases)") -> str:
@@ -210,6 +330,47 @@ def render_markdown(doc: dict, title: str = "WP-D1a-r4 Pilot Calibration Evaluat
     lines = [
         f"# {title}",
         "",
+    ]
+    ms = doc.get("multiseed_summary")
+    if ms:
+        lines += [
+            "## Multi-Seed Pooled Summary",
+            "",
+            "| Checkpoint | Seeds | Mean ± Std CTE (mm) | Median (seed) | Min / Max (mm) | $\\Delta$ vs `c02` (mm) | $\\Delta$ vs `D12` (mm) | Progress (m) | `E/m norm` | `TV/step` (N) | Total Fails | Beat `D12` |",
+            "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
+        ]
+        for ckpt, stats in ms.items():
+            seeds_str = ",".join(str(s) for s in stats["seeds"])
+            lines.append(
+                f"| {ckpt} | {seeds_str} | {stats['cte_mean_mm']:.3f} ± {stats['cte_std_mm']:.3f} | "
+                f"{stats['cte_median_mm']:.3f} (`s{stats['median_seed']}`) | "
+                f"{stats['cte_min_mm']:.3f} / {stats['cte_max_mm']:.3f} | "
+                f"{stats['delta_vs_c02_mean_mm']:+.3f} ± {stats['delta_vs_c02_std_mm']:.3f} | "
+                f"{stats['delta_vs_d12_mean_mm']:+.3f} ± {stats['delta_vs_d12_std_mm']:.3f} | "
+                f"{stats['prog_mean_m']:.2f} ± {stats['prog_std_m']:.2f} | "
+                f"{stats['energy_norm_mean']:.2f} | {stats['tv_mean']:.3f} | "
+                f"{stats['total_solver_failures']} | {stats['seeds_beating_d12']}/{stats['n_seeds']} |"
+            )
+        for sec, keys in (("profiles", PROFILES), ("regimes", REGIMES)):
+            lines += [
+                "",
+                f"## Multi-Seed By {sec}",
+                "",
+                "| Checkpoint | Scope | Mean ± Std CTE (mm) | $\\Delta$ vs `c02` (mm) | $\\Delta$ vs `D12` (mm) | Progress (m) | `E/m norm` | `TV/step` |",
+                "|---|---|---:|---:|---:|---:|---:|---:|",
+            ]
+            for ckpt, stats in ms.items():
+                for k in keys:
+                    sm = stats[sec][k]
+                    lines.append(
+                        f"| {ckpt} | {k} | {sm['cte_mean_mm']:.3f} ± {sm['cte_std_mm']:.3f} | "
+                        f"{sm['delta_vs_c02_mean_mm']:+.3f} ± {sm['delta_vs_c02_std_mm']:.3f} | "
+                        f"{sm['delta_vs_d12_mean_mm']:+.3f} ± {sm['delta_vs_d12_std_mm']:.3f} | "
+                        f"{sm['prog_mean_m']:.2f} | {sm['energy_norm_mean']:.2f} | {sm['tv_mean']:.3f} |"
+                    )
+        lines += ["", "## Individual Candidates", ""]
+
+    lines += [
         "| Arm / Snapshot | CTE (mm) | $\\Delta$ vs `c02` (mm) | $\\Delta$ vs `D12` (mm) | Progress (m) | `E/m norm` | `TV/step` (N) | Fails | Mean `|a|` |",
         "|---|---:|---:|---:|---:|---:|---:|---:|---|",
     ]
@@ -258,21 +419,48 @@ def _write_zero_prior_snapshot(out_path: Path, template_json: Path) -> Path:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--seeds", default=None, help="Comma-separated seed list for multi-seed evaluation.")
+    parser.add_argument(
+        "--checkpoints",
+        default=None,
+        help="Comma-separated checkpoint names (default: best_cte,final with --seeds; best,best_cte,final otherwise).",
+    )
     parser.add_argument("--run-prefix", default="v9r5_horizon")
     parser.add_argument("--out-name", default=None)
     parser.add_argument("--workers", type=int, default=16)
     parser.add_argument("--include-prior", action=argparse.BooleanOptionalAction, default=None)
     parser.add_argument("--out-dir", type=Path, default=WORKDIR_D / "d1_pilot")
     args = parser.parse_args()
-    model_dir = WORKDIR_D / "rl_models" / f"{args.run_prefix}_s{args.seed}"
-    snapshots = {}
-    for ckpt in ("best", "best_cte", "final"):
-        p = model_dir / ckpt / "horizon_policy.json"
-        if p.is_file():
-            snapshots[f"s{args.seed}_{ckpt}"] = p
-    if not snapshots:
-        raise FileNotFoundError(f"No horizon_policy.json found under {model_dir}")
-    out_name = args.out_name or f"pilot_{args.run_prefix}_s{args.seed}_calibration_summary"
+
+    snapshots: dict[str, Path] = {}
+    multiseed_spec: tuple[list[int], list[str]] | None = None
+    if args.seeds:
+        seeds = [int(x.strip()) for x in args.seeds.split(",") if x.strip()]
+        checkpoints = [x.strip() for x in (args.checkpoints or "best_cte,final").split(",") if x.strip()]
+        if not seeds or not checkpoints:
+            raise ValueError("--seeds and --checkpoints must both be non-empty")
+        for seed in seeds:
+            model_dir = WORKDIR_D / "rl_models" / f"{args.run_prefix}_s{seed}"
+            for ckpt in checkpoints:
+                p = model_dir / ckpt / "horizon_policy.json"
+                if not p.is_file():
+                    raise FileNotFoundError(f"Missing required multi-seed snapshot: {p}")
+                snapshots[f"s{seed}_{ckpt}"] = p
+        multiseed_spec = (seeds, checkpoints)
+        out_name = args.out_name or f"multiseed_{args.run_prefix}_calibration_summary"
+        title = f"{args.run_prefix} Multi-Seed Calibration Evaluation (`seeds={seeds}`, `N = 108` cases)"
+    else:
+        model_dir = WORKDIR_D / "rl_models" / f"{args.run_prefix}_s{args.seed}"
+        ckpts = [x.strip() for x in args.checkpoints.split(",") if x.strip()] if args.checkpoints else ["best", "best_cte", "final"]
+        for ckpt in ckpts:
+            p = model_dir / ckpt / "horizon_policy.json"
+            if p.is_file():
+                snapshots[f"s{args.seed}_{ckpt}"] = p
+        if not snapshots:
+            raise FileNotFoundError(f"No horizon_policy.json found under {model_dir}")
+        out_name = args.out_name or f"pilot_{args.run_prefix}_s{args.seed}_calibration_summary"
+        title = f"{args.run_prefix} Calibration Evaluation (`seed={args.seed}`, `N = 108` cases)"
+
     first_snap = next(iter(snapshots.values()))
     first_mode = HorizonPolicySnapshot.from_json(first_snap).mode
     include_prior = (first_mode == "d12sk_residual_4d") if args.include_prior is None else bool(args.include_prior)
@@ -287,10 +475,19 @@ def main() -> int:
             workers=args.workers,
             out_dir=args.out_dir,
             out_name=out_name,
-            title=f"{args.run_prefix} Calibration Evaluation (`seed={args.seed}`, `N = 108` cases)",
+            title=title,
+            multiseed_spec=multiseed_spec,
         )
     for name, item in doc["candidates"].items():
         print(f"{name}: cte={item['pooled'][CTE]*1000:.3f}mm prog={item['pooled'][PROGRESS]:.2f}m fails={item['pooled']['solver_failures']}")
+    if "multiseed_summary" in doc:
+        for ckpt, stats in doc["multiseed_summary"].items():
+            print(
+                f"MULTISEED[{ckpt}]: mean={stats['cte_mean_mm']:.3f}+/-{stats['cte_std_mm']:.3f}mm "
+                f"median=s{stats['median_seed']}({stats['cte_median_mm']:.3f}mm) "
+                f"dD12={stats['delta_vs_d12_mean_mm']:+.3f}mm fails={stats['total_solver_failures']} "
+                f"beat_D12={stats['seeds_beating_d12']}/{stats['n_seeds']}"
+            )
     return 0
 
 

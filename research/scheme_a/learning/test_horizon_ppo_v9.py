@@ -404,3 +404,90 @@ def test_train_seed_dual_checkpoint_export_smoke(tmp_path):
         snap_meta = summary[key]
         assert snap_meta["max_torch_diff"] < 1e-5
         assert snap_meta["max_composed_z2_diff"] < 1e-12
+
+
+def test_summarize_multiseed_aggregation_and_median_selection():
+    from eval_horizon_ppo_v9_calib import (
+        CTE,
+        NORM_ENERGY_KEY,
+        PROFILES,
+        PROGRESS,
+        REGIMES,
+        render_markdown,
+        summarize_multiseed,
+    )
+
+    def _scope(cte_mm: float, prog_m: float = 43.0, energy: float = 105.0, tv: float = 1.65, fails: int = 0) -> dict:
+        return {
+            CTE: cte_mm / 1000.0,
+            PROGRESS: prog_m,
+            NORM_ENERGY_KEY: energy,
+            "tv_per_step": tv,
+            "solver_failures": fails,
+        }
+
+    def _anchor(cte_mm: float) -> dict:
+        return {
+            "pooled": _scope(cte_mm, prog_m=43.1, energy=103.8, tv=1.60),
+            "profiles": {p: _scope(cte_mm + idx) for idx, p in enumerate(PROFILES)},
+            "regimes": {r: _scope(cte_mm + 2 * idx) for idx, r in enumerate(REGIMES)},
+        }
+
+    seeds = [42, 101, 202, 303, 404]
+    # Intentionally non-monotonic order so sorted median seed (42 @ 109.0 mm) != index-2 seed (202 @ 113.5 mm).
+    best_ctes_mm = {42: 109.0, 101: 107.0, 202: 113.5, 303: 108.0, 404: 110.0}
+    final_ctes_mm = {42: 108.5, 101: 107.5, 202: 111.0, 303: 109.5, 404: 110.5}
+
+    candidates = {}
+    for ckpt, mapping in (("best_cte", best_ctes_mm), ("final", final_ctes_mm)):
+        for seed in seeds:
+            cte_mm = mapping[seed]
+            candidates[f"s{seed}_{ckpt}"] = {
+                "snapshot_path": f"/tmp/rl/{ckpt}_s{seed}.json",
+                "snapshot_sha256": f"sha_{ckpt}_{seed}",
+                "pooled": _scope(cte_mm, fails=(1 if (ckpt == "final" and seed == 202) else 0)),
+                "profiles": {p: _scope(cte_mm + idx) for idx, p in enumerate(PROFILES)},
+                "regimes": {r: _scope(cte_mm + 2 * idx) for idx, r in enumerate(REGIMES)},
+                "action_stats": {"mean": [0.0] * 4, "std_within_ep": [0.1] * 4, "abs_mean": [0.15] * 4},
+            }
+
+    doc = {
+        "anchors": {"c02": _anchor(120.0), "D12": _anchor(113.0)},
+        "candidates": candidates,
+    }
+    ms = summarize_multiseed(doc, seeds, ["best_cte", "final"])
+    doc["multiseed_summary"] = ms
+
+    bc = ms["best_cte"]
+    expected_mean = float(np.mean(list(best_ctes_mm.values())))
+    expected_std = float(np.std(list(best_ctes_mm.values()), ddof=1))
+    assert bc["n_seeds"] == 5
+    assert bc["cte_mean_mm"] == pytest.approx(expected_mean, abs=1e-9)
+    assert bc["cte_std_mm"] == pytest.approx(expected_std, abs=1e-9)
+    assert bc["cte_min_mm"] == pytest.approx(107.0, abs=1e-9)
+    assert bc["cte_max_mm"] == pytest.approx(113.5, abs=1e-9)
+    assert bc["cte_median_mm"] == pytest.approx(109.0, abs=1e-9)
+    assert bc["delta_vs_c02_mean_mm"] == pytest.approx(expected_mean - 120.0, abs=1e-9)
+    assert bc["delta_vs_d12_mean_mm"] == pytest.approx(expected_mean - 113.0, abs=1e-9)
+    assert bc["median_seed"] == 42
+    assert bc["median_candidate"] == "s42_best_cte"
+    assert bc["median_snapshot_path"] == "/tmp/rl/best_cte_s42.json"
+    assert bc["median_snapshot_sha256"] == "sha_best_cte_42"
+    assert bc["total_solver_failures"] == 0
+    assert bc["seeds_beating_d12"] == 4
+    assert [row["seed"] for row in bc["per_seed"]] == seeds
+    assert bc["profiles"][PROFILES[1]]["delta_vs_d12_mean_mm"] == pytest.approx(expected_mean - 113.0, abs=1e-9)
+    assert bc["regimes"][REGIMES[2]]["cte_mean_mm"] == pytest.approx(expected_mean + 4.0, abs=1e-9)
+
+    fn = ms["final"]
+    assert fn["median_seed"] == 303
+    assert fn["median_candidate"] == "s303_final"
+    assert fn["total_solver_failures"] == 1
+    assert fn["seeds_beating_d12"] == 5
+
+    md = render_markdown(doc, title="Synthetic Multi-Seed Test")
+    assert "## Multi-Seed Pooled Summary" in md
+    assert "## Multi-Seed By profiles" in md
+    assert "## Multi-Seed By regimes" in md
+    assert "`s42`" in md
+    assert "`s303`" in md
