@@ -244,14 +244,14 @@ def render_markdown(doc: dict, title: str = "WP-D1a-r2 Pilot Calibration Evaluat
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--seed", type=int, default=42)
-    parser.add_argument("--run-prefix", default="v9r2_horizon")
+    parser.add_argument("--run-prefix", default="v9r3_horizon")
     parser.add_argument("--out-name", default=None)
     parser.add_argument("--workers", type=int, default=16)
     parser.add_argument("--out-dir", type=Path, default=WORKDIR_D / "d1_pilot")
     args = parser.parse_args()
     model_dir = WORKDIR_D / "rl_models" / f"{args.run_prefix}_s{args.seed}"
     snapshots = {}
-    for ckpt in ("best", "final"):
+    for ckpt in ("best", "best_cte", "final"):
         p = model_dir / ckpt / "horizon_policy.json"
         if p.is_file():
             snapshots[f"s{args.seed}_{ckpt}"] = p

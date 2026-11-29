@@ -7,8 +7,11 @@ from stable_baselines3 import PPO
 from stable_baselines3.common.vec_env import DummyVecEnv
 import torch
 
-from eval_robustness_ablation import CONTRACT, GP_POOLED
+from calibrate_phase_b import E2_V2
+from eval_robustness_ablation import GP_POOLED, REGIMES
 from fusion_controller import DualHypothesisGpTrustGate, HorizonShapingAction, mirror_horizon_action_z2
+
+CONTRACT = E2_V2
 from horizon_ppo_v9 import (
     ACTION_V9_DIM,
     ACTION_V9_PARITY,
@@ -254,3 +257,55 @@ def test_horizon_fusion_env_1tick_hold_and_deterministic_eval_cycle():
         assert info0_b["mismatch_bucket"] == "nominal"
     finally:
         env.close()
+
+
+def test_train_default_contract_is_energy_v2_and_coupled_regimes():
+    from train_horizon_ppo_v9 import DEFAULT_CONTRACT, EXPECTED_E2_V2_SHA256, _verify_contract_metadata
+
+    assert DEFAULT_CONTRACT.resolve() == E2_V2.resolve()
+    sha256, lead_s = _verify_contract_metadata(DEFAULT_CONTRACT)
+    assert sha256 == EXPECTED_E2_V2_SHA256
+    assert lead_s == pytest.approx(0.26)
+
+    env = HorizonFusionEnv(contract_path=DEFAULT_CONTRACT, gp_snapshot=GP_POOLED, maneuver_seconds=10.0)
+    try:
+        assert env.controller.lead_s == pytest.approx(0.26)
+        assert env.controller.monotonic_window is True
+        valid_pairs = {tuple(v) for v in REGIMES.values()}
+        seen_regimes = set()
+        for s in range(25):
+            _, info = env.reset(seed=500 + s)
+            assert info["regime"] in REGIMES
+            assert (info["wrench_level"], info["noise_level"]) == tuple(REGIMES[info["regime"]])
+            assert (info["wrench_level"], info["noise_level"]) in valid_pairs
+            seen_regimes.add(info["regime"])
+        assert len(seen_regimes) >= 4
+    finally:
+        env.close()
+
+
+def test_train_seed_dual_checkpoint_export_smoke(tmp_path):
+    from train_horizon_ppo_v9 import EXPECTED_E2_V2_SHA256, train_seed
+
+    summary = train_seed(
+        seed=7,
+        run_prefix="smoke_r3",
+        total_steps=16,
+        n_envs=1,
+        n_steps=8,
+        batch_size=8,
+        n_epochs=1,
+        eval_freq_steps=8,
+        n_eval_episodes=2,
+        device="cpu",
+        out_root=tmp_path,
+    )
+    assert summary["contract_sha256"] == EXPECTED_E2_V2_SHA256
+    assert summary["d12_eval_cte_mm"] > 0.0
+    assert summary["final_snapshot"] is not None
+    assert summary["best_snapshot"] is not None
+    assert summary["best_cte_snapshot"] is not None
+    for key in ("best_snapshot", "best_cte_snapshot", "final_snapshot"):
+        snap_meta = summary[key]
+        assert snap_meta["max_torch_diff"] < 1e-5
+        assert snap_meta["max_composed_z2_diff"] < 1e-12

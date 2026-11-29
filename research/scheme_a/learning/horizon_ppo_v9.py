@@ -666,16 +666,17 @@ class HorizonFusionEnv(gym.Env):
         contract_path: Path,
         gp_snapshot: Path,
         solver_lib: str | None = None,
-        wrench_levels: tuple[str, ...] = ("W0", "W1", "W2"),
-        noise_levels: tuple[str, ...] = ("N0", "N1", "N2"),
+        regimes: tuple[str, ...] | None = None,
+        wrench_levels: tuple[str, ...] | None = None,
+        noise_levels: tuple[str, ...] | None = None,
         mismatch_buckets: tuple[str, ...] = ("positive", "nominal", "negative"),
-        action_smooth_weight: float = 0.02,
+        action_smooth_weight: float = 0.01,
         surge_lag_weight: float = 15.0,
         eval_schedule: list[tuple[str, str, str, int]] | None = None,
         **env_kwargs: Any,
     ) -> None:
         super().__init__()
-        from eval_robustness_ablation import NOISE_PRESETS, WRENCH_PRESETS
+        from eval_robustness_ablation import NOISE_PRESETS, REGIMES, WRENCH_PRESETS
         from usv_rl.envs.usv_tracking_env import UsvTrackingEnv
 
         defaults = {
@@ -687,15 +688,16 @@ class HorizonFusionEnv(gym.Env):
             "init_vel_noise": 0.015,
             "early_termination": False,
             "q_ct": 1800.0,
+            "ct_linear_m": 0.30,
             "q_psi": 0.0,
             "q_u": 60.0,
             "q_v": 1.0,
-            "q_r": 8.0,
+            "q_r": 4.0,
             "r_thrust": 0.08,
-            "r_dthrust": 0.75,
+            "r_dthrust": 0.15,
             "use_mode_energy": True,
-            "r_cm": 0.08,
-            "r_dm": 0.20,
+            "r_cm": 0.02,
+            "r_dm": 0.05,
             "drag_ff_gain": 1.0,
             "w_progress": 0.0,
             "reward_scale": 0.2,
@@ -709,8 +711,34 @@ class HorizonFusionEnv(gym.Env):
         self.d_t_max = float(self._base.d_t_max)
         self.contract_path = Path(contract_path)
         self.gp_snapshot = Path(gp_snapshot)
-        self.wrench_levels = tuple(wrench_levels)
-        self.noise_levels = tuple(noise_levels)
+        if wrench_levels is None and noise_levels is None:
+            self.regimes: tuple[str, ...] | None = (
+                tuple(regimes)
+                if regimes is not None
+                else (
+                    "R0_clean",
+                    "R1_wrench_mod",
+                    "R2_wrench_strong",
+                    "R3_noise_rtk",
+                    "R4_combined_nominal",
+                    "R5_combined_harsh",
+                )
+            )
+            for r_name in self.regimes:
+                if r_name not in REGIMES:
+                    raise ValueError(f"unknown regime: {r_name!r}")
+            self._regimes_map: dict[str, tuple[str, str]] = {
+                r_name: (str(REGIMES[r_name][0]), str(REGIMES[r_name][1])) for r_name in self.regimes
+            }
+            self.wrench_levels = tuple(dict.fromkeys(self._regimes_map[r][0] for r in self.regimes))
+            self.noise_levels = tuple(dict.fromkeys(self._regimes_map[r][1] for r in self.regimes))
+        else:
+            if regimes is not None:
+                raise ValueError("pass either regimes or wrench_levels/noise_levels, not both")
+            self.regimes = None
+            self._regimes_map = {}
+            self.wrench_levels = tuple(wrench_levels) if wrench_levels is not None else ("W0", "W1", "W2")
+            self.noise_levels = tuple(noise_levels) if noise_levels is not None else ("N0", "N1", "N2")
         self.mismatch_buckets = tuple(mismatch_buckets)
         for lvl in self.wrench_levels:
             if lvl not in WRENCH_PRESETS:
@@ -775,6 +803,7 @@ class HorizonFusionEnv(gym.Env):
         self._prev_action = np.zeros(ACTION_V9_DIM, dtype=np.float64)
         self._wrench = None
         self._noise = None
+        self._regime: str | None = None
         self._wrench_level = "W0"
         self._noise_level = "N0"
         self._mismatch_bucket = "nominal"
@@ -806,6 +835,7 @@ class HorizonFusionEnv(gym.Env):
             plant_hydro = _sample_mismatch_hydro(
                 self.base_hydro, self._mismatch_bucket, np.random.default_rng(int(sched_seed) + 17),
             )
+            self._regime = None
             self._wrench_level = str(wrench_lvl)
             self._noise_level = str(noise_lvl)
             ep_seed = int(sched_seed)
@@ -813,8 +843,14 @@ class HorizonFusionEnv(gym.Env):
             base.reset(seed=seed, options=options)
             self._mismatch_bucket = str(base._rng.choice(self.mismatch_buckets))
             plant_hydro = _sample_mismatch_hydro(self.base_hydro, self._mismatch_bucket, base._rng)
-            self._wrench_level = str(base._rng.choice(self.wrench_levels))
-            self._noise_level = str(base._rng.choice(self.noise_levels))
+            if self.regimes is not None:
+                regime_name = str(base._rng.choice(self.regimes))
+                self._regime = regime_name
+                self._wrench_level, self._noise_level = self._regimes_map[regime_name]
+            else:
+                self._regime = None
+                self._wrench_level = str(base._rng.choice(self.wrench_levels))
+                self._noise_level = str(base._rng.choice(self.noise_levels))
             ep_seed = seed if seed is not None else int(base._rng.integers(2**31 - 1))
 
         base.model.params = plant_hydro
@@ -845,7 +881,9 @@ class HorizonFusionEnv(gym.Env):
         info = base._info(0.0)
         info.update(
             ds_prog=0.0,
+            traveled_s=0.0,
             mismatch_bucket=self._mismatch_bucket,
+            regime=self._regime,
             wrench_level=self._wrench_level,
             noise_level=self._noise_level,
             beta_gp=float(self.gp_trust.beta_gp),
@@ -954,7 +992,10 @@ class HorizonFusionEnv(gym.Env):
             kappa_ahead=float(kappa_ahead),
             horizon_action=asdict(horizon_act),
             beta_gp=float(self.gp_trust.beta_gp),
+            e_ct=float(base._last_e_ct),
+            traveled_s=float(base.traveled_s),
             mismatch_bucket=self._mismatch_bucket,
+            regime=self._regime,
             wrench_level=self._wrench_level,
             noise_level=self._noise_level,
             solver_ok=solver_ok,
