@@ -381,6 +381,7 @@ def run_robustness_episode(
     keep_projection: bool = False,
     horizon_policy: Callable[[FusionController, np.ndarray], HorizonShapingAction] | None = None,
     horizon_config: HorizonShapingConfig | None = None,
+    plant_switch: tuple[int, str] | None = None,
 ) -> dict[str, Any]:
     """Run one delayed-control episode with isolated plant and observation paths."""
     if ticks < 1:
@@ -398,6 +399,14 @@ def run_robustness_episode(
     nominal_hydro = HydroParams(**contract["hydro"])
     actual_hydro = _plant_hydro(ep, nominal_hydro, plant_profile)
     plant_dyn = USVDynamicModel(dt=DT, params=actual_hydro)
+    switch_tick, switched_plant = -1, None
+    if plant_switch is not None:
+        switch_tick, switched_profile = plant_switch
+        if not 0 < switch_tick < ticks:
+            raise ValueError("plant switch must occur inside the episode")
+        switched_plant = USVDynamicModel(
+            dt=DT, params=_plant_hydro(ep, nominal_hydro, switched_profile),
+        )
     path_xypsi, profile_rows = _reference(ep, ticks) if reference is None else reference
     projections: list[tuple[int, int, float]] = []
 
@@ -548,6 +557,8 @@ def run_robustness_episode(
                 operation = controller.commit if prev_cmd_tick == tick else solver.set_anchor
                 _update_native_solver(operation, u_next)
 
+            if tick == switch_tick:
+                plant_dyn = switched_plant
             x_true = forward_with_wrench(plant_dyn, x_true, u_held, wrench, t0_s=tick * DT)
             states_end.append(x_true)
             u_exec.append(u_held)
