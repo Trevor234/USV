@@ -1,0 +1,257 @@
+#!/usr/bin/env python3
+"""Evaluate exported Phase D (v9) HorizonPolicySnapshot candidates on the frozen 108-case calibration split."""
+from __future__ import annotations
+
+import os
+
+for _var in (
+    "OMP_NUM_THREADS",
+    "OPENBLAS_NUM_THREADS",
+    "MKL_NUM_THREADS",
+    "BLIS_NUM_THREADS",
+    "VECLIB_MAXIMUM_THREADS",
+    "NUMEXPR_NUM_THREADS",
+):
+    os.environ[_var] = "1"
+
+import argparse
+from concurrent.futures import ProcessPoolExecutor, as_completed
+from dataclasses import replace
+import json
+import math
+import multiprocessing
+from pathlib import Path
+from time import monotonic
+
+import numpy as np
+
+import eval_robustness_ablation as robustness
+from calibrate_phase_b import E2_V2, NORM_ENERGY_KEY, _normalized_energy, hydro_params
+from fusion_controller import FusionController, GpTrustGateConfig
+from horizon_ppo_v9 import (
+    C02_TRUST_CONFIG,
+    DEFAULT_HORIZON_V9_CONFIG,
+    HorizonPolicySnapshot,
+    compose_observation_v3,
+)
+from ppo_proposal_node import advance_progress, reference_arcs_and_curvature
+from probe_horizon_leverage_d0 import (
+    CASE_COUNT,
+    METRICS,
+    PROFILES,
+    REGIMES,
+    TICKS,
+    aggregate,
+    calibration_cases,
+    energy_contract,
+    reference,
+    require_calibration_case,
+    write_atomic,
+    write_json,
+)
+
+WORKDIR_D = Path(
+    "/home/trevor/MPC/03_方案A_研发全周期产物库/08_后续研发与新批次产物/"
+    "scheme_A_oe_paper_v9_horizon_ppo_work"
+)
+BASE_ARM = replace(
+    robustness.ARMS["gp_dob_nmpc"],
+    gp_trust_enabled=True,
+    gp_trust_config=C02_TRUST_CONFIG,
+    dob_pole_force=0.80,
+    dob_pole_moment=0.86,
+    gp_rti_max_passes=1,
+)
+CTE = "cross_track_rmse_m"
+PROGRESS = "along_track_progress_m"
+
+
+def _run_snapshot_case(snapshot_path_str: str, ep: dict, profile: str, regime: str) -> dict:
+    snapshot = HorizonPolicySnapshot.from_json(Path(snapshot_path_str))
+    ref_xypsi, ref_prof = reference(ep["maneuver"], ep["seed"], ep["cruise_speed"])
+    arcs, kappas = reference_arcs_and_curvature(
+        ref_xypsi[:, 0], ref_xypsi[:, 1], ref_prof[:, 0], ref_prof[:, 2],
+    )
+    prog_state = {"idx": 0}
+    action_log: list[list[float]] = []
+
+    def policy(controller: FusionController, state6: np.ndarray):
+        prog_state["idx"] = advance_progress(
+            ref_xypsi[:, 0], ref_xypsi[:, 1], float(state6[0]), float(state6[1]), prog_state["idx"],
+        )
+        prev_u = controller.last_committed_anchor
+        gp_res0 = controller.observer_gp_residual(state6, prev_u)
+        obs = compose_observation_v3(
+            state6,
+            ref_xypsi[:, 0],
+            ref_xypsi[:, 1],
+            ref_xypsi[:, 2],
+            kappas,
+            ref_prof[:, 0],
+            ref_prof[:, 2],
+            arcs,
+            prog_state["idx"],
+            prev_u,
+            controller.gp_trust,
+            gp_res0,
+        )
+        raw_act = snapshot.predict_raw_action(obs)
+        action_log.append([float(v) for v in raw_act])
+        from horizon_ppo_v9 import action_v9_to_horizon
+
+        return action_v9_to_horizon(raw_act)
+
+    row = robustness.run_robustness_episode(
+        ep,
+        "gp_dob_nmpc",
+        regime,
+        ticks=TICKS,
+        plant_profile=profile,
+        contract_path=E2_V2,
+        arm_override=BASE_ARM,
+        reference=(ref_xypsi, ref_prof),
+        horizon_policy=policy,
+        horizon_config=DEFAULT_HORIZON_V9_CONFIG,
+    )
+    row[NORM_ENERGY_KEY] = _normalized_energy(row, **hydro_params(energy_contract()))
+    acts = np.asarray(action_log, dtype=np.float64) if action_log else np.zeros((1, 3))
+    return {
+        "key": [ep["episode_name"], ep["seed"], profile, regime],
+        "ticks": row["ticks_executed"],
+        "success": bool(row["success"] and row["ticks_executed"] == TICKS),
+        "solver_failures": row["solver_failures"],
+        "first_solver_error": row["first_solver_error"],
+        "metrics": {
+            key: value if value is not None and math.isfinite(value) else None
+            for key in METRICS
+            for value in (row[key],)
+        },
+        "action_stats": {
+            "mean": [float(v) for v in np.mean(acts, axis=0)],
+            "std": [float(v) for v in np.std(acts, axis=0)],
+            "abs_mean": [float(v) for v in np.mean(np.abs(acts), axis=0)],
+        },
+    }
+
+
+def evaluate_snapshots(
+    snapshots: dict[str, Path],
+    *,
+    workers: int = 16,
+    out_dir: Path | None = None,
+) -> dict:
+    t0 = monotonic()
+    cases = calibration_cases()
+    for c in cases:
+        require_calibration_case(c)
+    d0_doc = json.loads((WORKDIR_D / "d0_probe/d0_leverage_summary.json").read_text(encoding="utf-8"))
+    c02_anchor = d0_doc["candidates"]["c02"]
+    d12_anchor = d0_doc["candidates"]["D12"]
+
+    results: dict[str, list[dict | None]] = {name: [None] * len(cases) for name in snapshots}
+    with ProcessPoolExecutor(max_workers=workers, mp_context=multiprocessing.get_context("spawn")) as pool:
+        futures = {}
+        for name, snap_path in snapshots.items():
+            for idx, case in enumerate(cases):
+                fut = pool.submit(_run_snapshot_case, str(snap_path), case.episode, case.profile, case.regime)
+                futures[fut] = (name, idx)
+        for fut in as_completed(futures):
+            name, idx = futures[fut]
+            results[name][idx] = fut.result()
+
+    candidates_summary = {}
+    for name, rows in results.items():
+        act_abs = np.mean([r["action_stats"]["abs_mean"] for r in rows], axis=0)
+        act_std = np.mean([r["action_stats"]["std"] for r in rows], axis=0)
+        act_mean = np.mean([r["action_stats"]["mean"] for r in rows], axis=0)
+        candidates_summary[name] = {
+            "snapshot_path": str(snapshots[name]),
+            "snapshot_sha256": HorizonPolicySnapshot.from_json(snapshots[name]).sha256,
+            "pooled": aggregate(rows),
+            "profiles": {p: aggregate([r for r in rows if r["key"][2] == p]) for p in PROFILES},
+            "regimes": {reg: aggregate([r for r in rows if r["key"][3] == reg]) for reg in REGIMES},
+            "action_stats": {
+                "mean": [float(v) for v in act_mean],
+                "std_within_ep": [float(v) for v in act_std],
+                "abs_mean": [float(v) for v in act_abs],
+            },
+        }
+
+    doc = {
+        "split": "calibration",
+        "cases": CASE_COUNT,
+        "wall_time_s": round(monotonic() - t0, 2),
+        "anchors": {
+            "c02": {k: c02_anchor[k] for k in ("pooled", "profiles", "regimes")},
+            "D12": {k: d12_anchor[k] for k in ("pooled", "profiles", "regimes")},
+        },
+        "candidates": candidates_summary,
+        "case_results": results,
+    }
+    if out_dir is not None:
+        out_dir.mkdir(parents=True, exist_ok=True)
+        write_json(out_dir / "pilot_s42_calibration_summary.json", doc)
+        write_atomic(out_dir / "pilot_s42_calibration_summary.md", render_markdown(doc))
+    return doc
+
+
+def render_markdown(doc: dict) -> str:
+    c02 = doc["anchors"]["c02"]
+    d12 = doc["anchors"]["D12"]
+    lines = [
+        "# WP-D1a Pilot Calibration Evaluation (`seed=42`, `N = 108` cases)",
+        "",
+        "| Arm / Snapshot | CTE (mm) | $\\Delta$ vs `c02` (mm) | $\\Delta$ vs `D12` (mm) | Progress (m) | `E/m norm` | `TV/step` (N) | Fails | Mean `|a0|, |a1|, |a2|` |",
+        "|---|---:|---:|---:|---:|---:|---:|---:|---|",
+    ]
+    rows = [("c02", c02["pooled"], "0.000, 0.000, 0.000"), ("D12", d12["pooled"], "analytic")]
+    for name, item in doc["candidates"].items():
+        abs_m = item["action_stats"]["abs_mean"]
+        rows.append((name, item["pooled"], f"{abs_m[0]:.3f}, {abs_m[1]:.3f}, {abs_m[2]:.3f}"))
+    for label, m, act_str in rows:
+        cte = m[CTE] * 1000.0
+        dc02 = (m[CTE] - c02["pooled"][CTE]) * 1000.0
+        dd12 = (m[CTE] - d12["pooled"][CTE]) * 1000.0
+        lines.append(
+            f"| {label} | {cte:.3f} | {dc02:+.3f} | {dd12:+.3f} | {m[PROGRESS]:.2f} | "
+            f"{m[NORM_ENERGY_KEY]:.2f} | {m['tv_per_step']:.3f} | {m['solver_failures']} | {act_str} |"
+        )
+    for sec, keys in (("profiles", PROFILES), ("regimes", REGIMES)):
+        lines += ["", f"## By {sec}", "",
+                  "| Candidate | Scope | CTE (mm) | $\\Delta$ vs `c02` (mm) | $\\Delta$ vs `D12` (mm) | Progress (m) | `E/m norm` | `TV/step` |",
+                  "|---|---|---:|---:|---:|---:|---:|---:|"]
+        for name, item in doc["candidates"].items():
+            for k in keys:
+                m = item[sec][k]
+                cte = m[CTE] * 1000.0
+                dc02 = (m[CTE] - c02[sec][k][CTE]) * 1000.0
+                dd12 = (m[CTE] - d12[sec][k][CTE]) * 1000.0
+                lines.append(
+                    f"| {name} | {k} | {cte:.3f} | {dc02:+.3f} | {dd12:+.3f} | "
+                    f"{m[PROGRESS]:.2f} | {m[NORM_ENERGY_KEY]:.2f} | {m['tv_per_step']:.3f} |"
+                )
+    return "\n".join(lines) + "\n"
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--workers", type=int, default=16)
+    parser.add_argument("--out-dir", type=Path, default=WORKDIR_D / "d1_pilot")
+    args = parser.parse_args()
+    model_dir = WORKDIR_D / "rl_models" / f"v9_horizon_s{args.seed}"
+    snapshots = {}
+    for ckpt in ("best", "final"):
+        p = model_dir / ckpt / "horizon_policy.json"
+        if p.is_file():
+            snapshots[f"s{args.seed}_{ckpt}"] = p
+    if not snapshots:
+        raise FileNotFoundError(f"No horizon_policy.json found under {model_dir}")
+    doc = evaluate_snapshots(snapshots, workers=args.workers, out_dir=args.out_dir)
+    for name, item in doc["candidates"].items():
+        print(f"{name}: cte={item['pooled'][CTE]*1000:.3f}mm prog={item['pooled'][PROGRESS]:.2f}m fails={item['pooled']['solver_failures']}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -368,6 +368,8 @@ class DualHypothesisGpTrustGate:
         self.dob_no_gp.reset()
         self.dob_with_gp.reset()
         self.score = self.j0 = self.j1 = self.last_d2 = self.last_delta = 0.0
+        self.last_r0 = self.last_r1 = 0.0
+        self.last_eps0 = np.zeros(3, dtype=np.float64)
         self.beta_gp = self.config.beta_init
         self.updates = 0
 
@@ -416,6 +418,8 @@ class DualHypothesisGpTrustGate:
 
         self.dob_no_gp, self.dob_with_gp = no_gp, with_gp
         self.score, self.j0, self.j1 = score, j0, j1
+        self.last_r0, self.last_r1 = float(r0), float(r1)
+        self.last_eps0 = np.asarray(e0, dtype=np.float64).copy()
         self.last_d2, self.last_delta = d2, delta
         self.beta_gp = _clip((1.0 - cfg.alpha_beta) * self.beta_gp + cfg.alpha_beta * beta_raw,
                              cfg.beta_min, 1.0)
@@ -942,6 +946,7 @@ class FusionController:
             raise ValueError("gp_rti_relinearize_tol must be finite and nonnegative")
         self._last_residuals = np.zeros((3, N_HORIZON + 1))
         self._pending: dict[str, Any] | None = None
+        self.last_committed_anchor = np.zeros(2, dtype=np.float64)
 
     def gp_step_residual(self, x: np.ndarray, u: np.ndarray) -> np.ndarray:
         """GP-only correction for one nominal tick at the supplied state and held command."""
@@ -1096,11 +1101,13 @@ class FusionController:
     def commit(self, executed_anchor) -> None:
         """求解成功后提交：左移热启动链，并把执行推力写成新 anchor。"""
         self.solver.accept(executed_anchor)
+        self.last_committed_anchor = np.asarray(executed_anchor, dtype=np.float64).reshape(2).copy()
         self._pending = None
 
     def reset_warmstart(self) -> None:
         self.solver.reset_warmstart()
         self._pending = None
+        self.last_committed_anchor.fill(0.0)
         self._reference_progress = -1
         self._progress_path = None
         self._last_residuals.fill(0.0)
