@@ -25,6 +25,7 @@ add_library(p1_model_runtime STATIC
   src/p1_worker_engine.cpp
   src/gp_predictor.cpp
   src/p1_gp_snapshot.cpp
+  src/p1_horizon_policy.cpp
 )
 target_include_directories(p1_model_runtime PUBLIC . ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(p1_model_runtime PUBLIC usv_acados::backend usv_nmpc::mpc_core_lib
@@ -69,6 +70,12 @@ add_executable(p1_gp_trust_eval_cli gp_trust_eval_cli.cpp)
 target_include_directories(p1_gp_trust_eval_cli PRIVATE . ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(p1_gp_trust_eval_cli usv_nmpc::mpc_core_lib nlohmann_json::nlohmann_json)
 install(TARGETS p1_gp_trust_eval_cli DESTINATION lib/${PROJECT_NAME})
+
+add_executable(p1_horizon_policy_eval_cli horizon_policy_eval_cli.cpp)
+target_include_directories(p1_horizon_policy_eval_cli PRIVATE . ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_link_libraries(p1_horizon_policy_eval_cli p1_model_runtime usv_nmpc::mpc_core_lib
+  Eigen3::Eigen OpenSSL::Crypto nlohmann_json::nlohmann_json)
+install(TARGETS p1_horizon_policy_eval_cli DESTINATION lib/${PROJECT_NAME})
 
 add_executable(p1_contract_validate contract_validate_cli.cpp)
 target_include_directories(p1_contract_validate PRIVATE . ${CMAKE_CURRENT_SOURCE_DIR}/src)
@@ -134,6 +141,11 @@ if(BUILD_TESTING)
  ament_add_gtest(test_p1_gp_snapshot test_p1_gp_snapshot.cpp src/gp_predictor.cpp src/p1_gp_snapshot.cpp)
  target_include_directories(test_p1_gp_snapshot PRIVATE . ${CMAKE_CURRENT_SOURCE_DIR}/src)
  target_link_libraries(test_p1_gp_snapshot usv_nmpc::mpc_core_lib Eigen3::Eigen OpenSSL::Crypto nlohmann_json::nlohmann_json)
+
+ ament_add_gtest(test_p1_horizon_policy test_p1_horizon_policy.cpp)
+ target_include_directories(test_p1_horizon_policy PRIVATE . ${CMAKE_CURRENT_SOURCE_DIR}/src)
+ target_link_libraries(test_p1_horizon_policy p1_model_runtime usv_nmpc::mpc_core_lib
+   Eigen3::Eigen OpenSSL::Crypto nlohmann_json::nlohmann_json)
 
  ament_add_gtest(test_p1_plant_admission test_p1_plant_admission.cpp)
  target_include_directories(test_p1_plant_admission PRIVATE . ${CMAKE_CURRENT_SOURCE_DIR}/src ${CMAKE_CURRENT_SOURCE_DIR}/plant)

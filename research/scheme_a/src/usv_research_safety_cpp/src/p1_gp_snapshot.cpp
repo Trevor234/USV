@@ -368,6 +368,14 @@ void validate_gp_residual_scale(double scale)
   }
 }
 
+void validate_eso_horizon_decay(double decay)
+{
+  if (!(std::isfinite(decay) && decay > 0.0 && decay <= 1.0))
+  {
+    throw std::invalid_argument("eso_horizon_decay must be finite and in (0, 1]");
+  }
+}
+
 void record_gp_stage(StageResidualEvalResult & out, int k, const p1_gp::GpPrediction & pred)
 {
   std::copy(pred.mean.begin(), pred.mean.end(), out.residuals.begin() + kResidualDims * k);
@@ -392,9 +400,14 @@ void record_oracle_stage(
 
 Eigen::Vector3d add_dob_residual(
     const p1_gp::GpResidualModel & model, const Eigen::Vector3d & residual,
-    const p1_dob::WorldFrameDob & dob, double psi, double dt)
+    const p1_dob::WorldFrameDob & dob, double psi, double dt, double eso_scale)
 {
-  Eigen::Vector3d combined = residual + dob.stage_velocity_residual(psi, dt);
+  Eigen::Vector3d eso = dob.stage_velocity_residual(psi, dt);
+  if (eso_scale != 1.0)
+  {
+    eso *= eso_scale;
+  }
+  Eigen::Vector3d combined = residual + eso;
   const auto & bounds = model.clip_bounds();
   for (int c = 0; c < kResidualDims; ++c)
   {
@@ -411,9 +424,11 @@ StageResidualEvalResult evaluate_gp_horizon(
     const OracleHydroSpec * oracle,
     p1_gp::GpPredictOptions gp_options,
     const p1_dob::WorldFrameDob * dob,
-    double gp_residual_scale)
+    double gp_residual_scale,
+    double eso_horizon_decay)
 {
   validate_gp_residual_scale(gp_residual_scale);
+  validate_eso_horizon_decay(eso_horizon_decay);
   StageResidualEvalResult out;
   gp_options.ood_fallback_zero = ood_fallback_zero;
   gp_options.compute_variance = false;
@@ -456,8 +471,9 @@ StageResidualEvalResult evaluate_gp_horizon(
     const double dt = oracle != nullptr && oracle->enabled ? oracle->dt : usv_nmpc::kDynamicDt;
     for (int k = 0; k < kHorizonSteps; ++k)
     {
+      const double eso_scale = (eso_horizon_decay == 1.0) ? 1.0 : std::pow(eso_horizon_decay, k);
       Eigen::Map<Eigen::Vector3d> stage(out.residuals.data() + kResidualDims * k);
-      stage = add_dob_residual(model, stage, *dob, traj_x(2, k), dt);
+      stage = add_dob_residual(model, stage, *dob, traj_x(2, k), dt, eso_scale);
     }
   }
   // The value-initialized terminal slot k=20 is never written.
@@ -485,9 +501,11 @@ void build_gp_rollout_guess(
     StageResidualEvalResult * out_eval,
     p1_gp::GpPredictOptions gp_options,
     const p1_dob::WorldFrameDob * dob,
-    double gp_residual_scale)
+    double gp_residual_scale,
+    double eso_horizon_decay)
 {
   validate_gp_residual_scale(gp_residual_scale);
+  validate_eso_horizon_decay(eso_horizon_decay);
   gp_options.ood_fallback_zero = ood_fallback_zero;
   gp_options.compute_variance = false;
   out_x.resize(6, kHorizonSteps + 1);
@@ -593,7 +611,8 @@ void build_gp_rollout_guess(
     if (scale_residual) residual *= gp_residual_scale;
     if (use_dob)
     {
-      residual = add_dob_residual(model, residual, *dob, x(2), dt);
+      const double eso_scale = (eso_horizon_decay == 1.0) ? 1.0 : std::pow(eso_horizon_decay, k);
+      residual = add_dob_residual(model, residual, *dob, x(2), dt, eso_scale);
     }
     if (out_eval != nullptr && (scale_residual || use_dob))
     {

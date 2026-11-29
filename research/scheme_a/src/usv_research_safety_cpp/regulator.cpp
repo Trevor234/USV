@@ -25,6 +25,7 @@
 #include "usv_research_interfaces/msg/plant_hold_close.hpp"
 #include "p1_receipt_anchor.hpp"
 #include "p1_gp_trust_gate.hpp"
+#include "p1_horizon_policy.hpp"
 #include "p1_smooth_gate.hpp"
 #include "plant/p1_plant_model_loader.hpp"
 #include "usv_nmpc/p1_input_core.hpp"
@@ -193,7 +194,17 @@ class Regulator final:public rclcpp::Node {
      ppo_expected_policy_sha_=declare_parameter<std::string>("ppo_expected_policy_sha256","");
      ppo_expected_obs_contract_=declare_parameter<std::string>("ppo_expected_obs_contract","ppo-obs-v2");
      ppo_max_age_ns_=declare_parameter<int64_t>("ppo_max_age_ns",450000000LL);
-     if(ppo_max_age_ns_<=0)throw std::runtime_error("ppo_max_age_ns must be > 0");}
+     if(ppo_max_age_ns_<=0)throw std::runtime_error("ppo_max_age_ns must be > 0");
+     horizon_ppo_enabled_=declare_parameter<bool>("horizon_ppo_enabled",false);
+     horizon_policy_file_=declare_parameter<std::string>("horizon_policy_file","");
+     horizon_policy_sha256_=declare_parameter<std::string>("horizon_policy_sha256","");
+     if(horizon_ppo_enabled_){
+       if(ppo_enabled_)throw std::runtime_error("horizon_ppo_enabled cannot be combined with legacy ppo_enabled");
+       if(!gp_trust_)throw std::runtime_error("horizon_ppo_enabled requires gp_trust_enabled");
+       if(horizon_policy_file_.empty())throw std::runtime_error("horizon_ppo_enabled requires horizon_policy_file");
+       horizon_policy_.emplace(p1_horizon::HorizonPolicySnapshot::from_json_file(
+           horizon_policy_file_, horizon_policy_sha256_));
+     }}
 expected_worker_pid_=declare_parameter<int64_t>("worker_pid",0);
     worker_liveness_=std::make_unique<p1::WorkerLiveness>(expected_worker_pid_);
     // 实船调试服务接管：唯一插入点。这里提前 return，跳过旧 observer /
@@ -283,6 +294,8 @@ expected_worker_pid_=declare_parameter<int64_t>("worker_pid",0);
     std::optional<Eigen::Vector3d> dob_filtered_vel;
     std::optional<double> gp_trust_beta, gp_trust_score, gp_trust_d2;
     std::array<double, 3> gp_trust_wrench_no_gp{}, gp_trust_wrench_with_gp{};
+    std::optional<p1_horizon::TrustDiagnostics> gp_trust_diag;
+    std::optional<Eigen::Vector3d> gp_h1_filtered_vel;
     std::uint64_t dob_reset_generation = 0;
   };
   struct Preparation {Snapshot s;uint64_t tick;int64_t origin;};
@@ -318,6 +331,11 @@ expected_worker_pid_=declare_parameter<int64_t>("worker_pid",0);
     const auto with_gp=trust.dob_with_gp().force_world();
     s.gp_trust_wrench_no_gp={no_gp[0],no_gp[1],trust.dob_no_gp().moment_r()};
     s.gp_trust_wrench_with_gp={with_gp[0],with_gp[1],trust.dob_with_gp().moment_r()};
+    s.gp_trust_diag=p1_horizon::TrustDiagnostics::from_gate(trust);
+    if(trust.dob_with_gp().has_velocity_estimate())
+      s.gp_h1_filtered_vel=trust.dob_with_gp().filtered_velocity();
+    else
+      s.gp_h1_filtered_vel.reset();
   }
   Snapshot snapshot_locked(int64_t now){Snapshot s;s.state=state_;s.ref=ref_;s.history.assign(history_.begin(),history_.end());s.anchor=anchor_;
     if(dob_.enabled())snapshot_dob_locked(s);
@@ -791,7 +809,8 @@ expected_worker_pid_=declare_parameter<int64_t>("worker_pid",0);
       const std::optional<ProposalEntry> & latest_prop,
       const Eigen::MatrixXd * prev_x, const Eigen::MatrixXd * prev_u,
       int tick_shift, std::string * gp_block_reason, PrepTiming * timing = nullptr,
-      const p1_dob::WorldFrameDob * dob = nullptr, double gp_residual_scale = 1.0){
+      const p1_dob::WorldFrameDob * dob = nullptr, double gp_residual_scale = 1.0,
+      double eso_horizon_decay = 1.0){
     const auto gp_sel=gp_registry_.resolve(target_tick);
     if(!gp_sel){if(gp_block_reason)*gp_block_reason="gp_plan_resolve:"+gp_sel.reason;return false;}
     Eigen::MatrixXd traj_x,traj_u;
@@ -801,7 +820,8 @@ expected_worker_pid_=declare_parameter<int64_t>("worker_pid",0);
     p1_gp_snap::build_gp_rollout_guess(
         x0,ref,anchor,params_.hydro,params_.dt,params_.T_min,params_.T_max,
         params_.dT_max,gp_sel.entry->model,gp_allow_ood_fallback_zero_,
-        prev_x,prev_u,tick_shift,traj_x,traj_u,oracle_ptr,&gp_eval,gp_options_,dob,gp_residual_scale);
+        prev_x,prev_u,tick_shift,traj_x,traj_u,oracle_ptr,&gp_eval,gp_options_,dob,gp_residual_scale,
+        eso_horizon_decay);
     const int64_t t_r1 = p1::monotonic_ns();
     // The rollout timing includes residual evaluation.
     if(timing){
@@ -858,6 +878,10 @@ expected_worker_pid_=declare_parameter<int64_t>("worker_pid",0);
   void prepare_loop(){
     uint64_t reference_task=0;
     int reference_progress=-1;
+    p1_horizon::ReferenceCache horizon_ref_cache;
+    uint64_t horizon_cache_task=0;
+    const usv_mpc::ReferenceInput * horizon_cache_ptr=nullptr;
+    int horizon_prog_idx=0;
     while(!prep_stop_){Preparation p;{std::unique_lock<std::mutex> l(prep_mutex_);prep_cv_.wait_for(l,std::chrono::milliseconds(100),[this]{return prep_stop_||pending_.has_value();});if(prep_stop_)break;if(!pending_)continue;p=*pending_;pending_.reset();}
     if(preparation_barrier_->take()){
       auto start=p1::monotonic_ns();preparation_barrier_active_=true;
@@ -886,7 +910,49 @@ expected_worker_pid_=declare_parameter<int64_t>("worker_pid",0);
     if(reference_monotonic_window_ && s.version.task==reference_task) {
       reference_options.search_start_index=reference_progress;
     }
+    if(horizon_ppo_enabled_ && (s.version.task!=horizon_cache_task || s.ref.get()!=horizon_cache_ptr)){
+      horizon_ref_cache=p1_horizon::ReferenceCache::build(*s.ref, c_.at("cruise_speed").get<double>());
+      horizon_cache_task=s.version.task;
+      horizon_cache_ptr=s.ref.get();
+      horizon_prog_idx=0;
+    }
+    bool horizon_active=false;
+    int candidate_horizon_prog=horizon_prog_idx;
+    Eigen::VectorXd horizon_raw_act;
+    p1_horizon::HorizonShapingAction horizon_act{};
+    double horizon_policy_ms=0.0;
     const auto build_reference=[&]{
+      horizon_active=false;
+      horizon_policy_ms=0.0;
+      if(horizon_ppo_enabled_ && horizon_policy_ && !horizon_ref_cache.empty() && s.gp_trust_diag.has_value()){
+        candidate_horizon_prog=p1_horizon::advance_progress(
+            horizon_ref_cache, s.state[0], s.state[1], horizon_prog_idx);
+        const auto gp_sel=gp_registry_.resolve(p.tick+1);
+        usv_mpc::Vector6d x_gp=s.state;
+        if(s.gp_h1_filtered_vel) x_gp.tail<3>()=*s.gp_h1_filtered_vel;
+        const Eigen::Vector2d prev_u(s.anchor.n[0], s.anchor.n[1]);
+        const Eigen::Vector3d gp_res0=gp_velocity_residual(gp_sel?gp_sel.entry:nullptr, x_gp, prev_u);
+        const auto obs_56=p1_horizon::compose_observation_v3(
+            s.state, horizon_ref_cache, candidate_horizon_prog, prev_u, *s.gp_trust_diag, gp_res0);
+        const int64_t t_h0=p1::monotonic_ns();
+        horizon_raw_act=horizon_policy_->predict_raw_action(obs_56);
+        const double kap_ahead=horizon_ref_cache.kappa_ahead[static_cast<std::size_t>(candidate_horizon_prog)];
+        horizon_act=horizon_policy_->raw_to_horizon_action(
+            horizon_raw_act, s.state, *s.gp_trust_diag, kap_ahead);
+        const int64_t t_h1=p1::monotonic_ns();
+        horizon_policy_ms=(t_h1-t_h0)/1e6;
+        auto eff_ref_options=reference_options;
+        const int ref_offset=c_.at("reference_start_offset").get<int>();
+        eff_ref_options.lead_s=horizon_act.effective_lead_s(
+            eff_ref_options.lead_s, ref_offset, params_.dt, horizon_policy_->horizon_config());
+        Eigen::MatrixXd out_ref=usv_mpc::build_frozen_reference(
+            s.state,*s.ref,20,.2,ref_offset,c_.at("cruise_speed"),eff_ref_options,&meta);
+        p1_horizon::shape_and_unwrap_reference(
+            out_ref, s.state[2], horizon_act, horizon_policy_->horizon_config(),
+            eff_ref_options.projection_mode=="polyline_time");
+        horizon_active=true;
+        return out_ref;
+      }
       return usv_mpc::build_frozen_reference(s.state,*s.ref,20,.2,c_.at("reference_start_offset"),
         c_.at("cruise_speed"),reference_options,&meta);
     };
@@ -905,6 +971,7 @@ expected_worker_pid_=declare_parameter<int64_t>("worker_pid",0);
       ref=build_reference();
       if(!ref.allFinite())continue;
     }
+    if(horizon_active) horizon_prog_idx=candidate_horizon_prog;
     const int64_t prep_t2=p1::monotonic_ns();
     p1::Job j;j.schema_version="p1-solve-job-v1";j.run_id=run_;j.boot_id=boot_;j.contract_hash=hash_;j.nominal_hash=nominal_;const auto selection=registry_.resolve(grid_,grid_,p.tick+1,model_options_);
     if(!selection){sink_->add({{"type","job_not_submitted"},{"target_tick",p.tick+1},{"reason","model_plan_resolve:"+selection.reason},{"processed_ns",p1::monotonic_ns()}});continue;}
@@ -920,10 +987,16 @@ expected_worker_pid_=declare_parameter<int64_t>("worker_pid",0);
        if(last_cand_x_.rows()==6&&last_cand_u_.rows()==2){has_prev=true;prev_x=last_cand_x_;prev_u=last_cand_u_;prev_tick=last_cand_tick_;}}
       rollout_shift=has_prev&&(!s.dob||!reset_warmstart)&&j.target_tick>prev_tick?int(j.target_tick-prev_tick):0;
       std::string gp_block;
+      const double eff_gp_beta=horizon_active
+          ? std::clamp(s.gp_trust_beta.value_or(1.0)+horizon_act.delta_beta_gp, 0.0, 1.0)
+          : s.gp_trust_beta.value_or(1.0);
+      const double eff_eso_decay=horizon_active
+          ? horizon_act.effective_rho_eso(horizon_policy_->horizon_config())
+          : 1.0;
       if(!bind_gp_and_ppo(j,j.target_tick,target_sim,p1::monotonic_ns(),s.state,ref,
           {s.anchor.n[0],s.anchor.n[1]},true,latest_prop,
           has_prev?&prev_x:nullptr,has_prev?&prev_u:nullptr,rollout_shift,&gp_block,&prep_timing,
-          s.dob?&*s.dob:nullptr,s.gp_trust_beta.value_or(1.0))){
+          s.dob?&*s.dob:nullptr,eff_gp_beta,eff_eso_decay)){
         sink_->add({{"type","job_not_submitted"},{"target_tick",p.tick+1},{"reason",gp_block},{"processed_ns",p1::monotonic_ns()}});continue;}}
     const int64_t prep_t3=p1::monotonic_ns();
     int64_t submit_commit_ns;
@@ -956,7 +1029,35 @@ expected_worker_pid_=declare_parameter<int64_t>("worker_pid",0);
       reference_task=s.version.task;
       reference_progress=std::max(reference_options.search_start_index,meta.nearest_index);
     }
-    if(!sink_->add({{"type","job"},{"job",std::move(logged_job)},{"reference_mode",meta.reference_mode},{"profile_t0",meta.profile_t0},{"nearest_index",meta.nearest_index},{"start_index",meta.start_index},{"submit_commit_ns",submit_commit_ns},{"publish_start_ns",p1::monotonic_ns()},{"prep_timing_ms",{{"predict_ms",(prep_t1-prep_t0)/1e6},{"reference_ms",(prep_t2-prep_t1)/1e6},{"gp_rollout_ms",prep_timing.rollout_ms},{"gp_eval_ms",prep_timing.eval_ms},{"bind_total_ms",(prep_t3-prep_t2)/1e6},{"prepare_to_submit_ms",(submit_commit_ns-prep_t0)/1e6}}}}))continue;
+    if(horizon_ppo_enabled_ && horizon_policy_){
+      logged_job["horizon_ppo_enabled"]=horizon_active;
+      logged_job["horizon_policy_sha256"]=horizon_policy_->sha256();
+      logged_job["horizon_policy_mode"]=horizon_policy_->mode();
+      if(horizon_active){
+        logged_job["horizon_prog_idx"]=horizon_prog_idx;
+        logged_job["horizon_raw_action"]=std::vector<double>(
+            horizon_raw_act.data(), horizon_raw_act.data()+horizon_raw_act.size());
+        logged_job["horizon_action"]={
+          {"delta_psi_rad", horizon_act.delta_psi_rad},
+          {"delta_beta_gp", horizon_act.delta_beta_gp},
+          {"rho_eso", horizon_act.effective_rho_eso(horizon_policy_->horizon_config())},
+          {"delta_lead_s", horizon_act.delta_lead_s},
+          {"delta_n_m", horizon_act.delta_n_m},
+          {"delta_r_radps", horizon_act.delta_r_radps},
+          {"stage_kappa_gain", horizon_act.stage_kappa_gain}
+        };
+      }
+    }
+    p1::Json prep_timing_json={
+      {"predict_ms",(prep_t1-prep_t0)/1e6},
+      {"reference_ms",(prep_t2-prep_t1)/1e6},
+      {"gp_rollout_ms",prep_timing.rollout_ms},
+      {"gp_eval_ms",prep_timing.eval_ms},
+      {"bind_total_ms",(prep_t3-prep_t2)/1e6},
+      {"prepare_to_submit_ms",(submit_commit_ns-prep_t0)/1e6}
+    };
+    if(horizon_ppo_enabled_) prep_timing_json["horizon_policy_ms"]=horizon_policy_ms;
+    if(!sink_->add({{"type","job"},{"job",std::move(logged_job)},{"reference_mode",meta.reference_mode},{"profile_t0",meta.profile_t0},{"nearest_index",meta.nearest_index},{"start_index",meta.start_index},{"submit_commit_ns",submit_commit_ns},{"publish_start_ns",p1::monotonic_ns()},{"prep_timing_ms",std::move(prep_timing_json)}}))continue;
     const auto publish_start=p1::monotonic_ns();try{job_pub_->publish(j);sink_->add({{"type","job_publish_result"},{"job_id",j.job_id},{"publish_start_ns",publish_start},{"publish_end_ns",p1::monotonic_ns()},{"success",true}});}catch(...){sink_->add({{"type","job_publish_result"},{"job_id",j.job_id},{"publish_start_ns",publish_start},{"publish_end_ns",p1::monotonic_ns()},{"success",false}});std::lock_guard<std::mutex> l(mutex_);unusable_locked("job_publication_failed",p1::monotonic_ns());}
   }}
   // 受控仿真：一拍一条类型化命令。sequence 严格递增，tick 与决策拍一致；
@@ -1665,7 +1766,9 @@ expected_worker_pid_=declare_parameter<int64_t>("worker_pid",0);
   const p1_gp::GpResidualModel zero_gp_{};
   p1_gp::GpPredictOptions gp_options_{};
   p1_smooth_gate::SmoothGateConfig ppo_smooth_gate_{};
-  p1::ResourceLimits resources_;model_reference::Registry registry_;model_reference::Grid grid_;model_reference::Options model_options_{};p1_gp_snap::GpSnapshotRegistry gp_registry_{};std::string nominal_hydro_sha_,oracle_plant_file_,oracle_actual_sha_;p1_gp_snap::OracleHydroSpec oracle_spec_{};bool gp_allow_ood_fallback_zero_=true;bool align_tick_to_plant_origin_=false;int64_t tick_phase_offset_ns_=10000000LL;bool ppo_enabled_=false;double ppo_lambda_pi_=0.0;std::string ppo_expected_policy_sha_,ppo_expected_obs_contract_;int64_t ppo_max_age_ns_=450000000LL;std::deque<ProposalEntry> proposals_;Eigen::MatrixXd last_cand_x_,last_cand_u_;uint64_t last_cand_tick_=0;RunVersion version_;p1::Anchor anchor_;p1::Admission admission_;std::shared_ptr<const p1::Candidate> candidate_;std::deque<p1::Job> jobs_;std::deque<usv_mpc::HeldInputEvent> history_;std::deque<p1::PublicationEvent> publication_history_;uint64_t legacy_sequence_=0;std::shared_ptr<const usv_mpc::ReferenceInput> ref_;usv_mpc::Vector6d state_=usv_mpc::Vector6d::Zero();
+  p1::ResourceLimits resources_;model_reference::Registry registry_;model_reference::Grid grid_;model_reference::Options model_options_{};p1_gp_snap::GpSnapshotRegistry gp_registry_{};std::string nominal_hydro_sha_,oracle_plant_file_,oracle_actual_sha_;p1_gp_snap::OracleHydroSpec oracle_spec_{};bool gp_allow_ood_fallback_zero_=true;bool align_tick_to_plant_origin_=false;int64_t tick_phase_offset_ns_=10000000LL;bool ppo_enabled_=false;double ppo_lambda_pi_=0.0;std::string ppo_expected_policy_sha_,ppo_expected_obs_contract_;int64_t ppo_max_age_ns_=450000000LL;
+  bool horizon_ppo_enabled_=false;std::string horizon_policy_file_,horizon_policy_sha256_;std::optional<p1_horizon::HorizonPolicySnapshot> horizon_policy_;
+  std::deque<ProposalEntry> proposals_;Eigen::MatrixXd last_cand_x_,last_cand_u_;uint64_t last_cand_tick_=0;RunVersion version_;p1::Anchor anchor_;p1::Admission admission_;std::shared_ptr<const p1::Candidate> candidate_;std::deque<p1::Job> jobs_;std::deque<usv_mpc::HeldInputEvent> history_;std::deque<p1::PublicationEvent> publication_history_;uint64_t legacy_sequence_=0;std::shared_ptr<const usv_mpc::ReferenceInput> ref_;usv_mpc::Vector6d state_=usv_mpc::Vector6d::Zero();
   uint64_t current_tick_=0,job_id_=0,decision_seq_=0,odom_received_=0,imu_received_=0,odom_seq_=0,imu_seq_=0,path_seq_=0,profile_seq_=0,worker_active_=0,last_controlled_receipt_seq_=0;int64_t worker_active_since_=0,odom_stamp_=0,imu_stamp_=0,odom_receive_=0,imu_receive_=0,clock_receive_=0,sim_=0,last_clock_advance_=0,last_accepted_=0;bool mixed_=false;std::atomic<bool> paused_{false},rtf_valid_{false};double rtf_=0;p1::ClockWindow clock_window_;std::deque<Declared> declared_history_;
   rclcpp::Publisher<p1::Job>::SharedPtr job_pub_;rclcpp::Publisher<usv_research_interfaces::msg::PlantCommand>::SharedPtr plant_pub_;uint64_t plant_sequence_=0;rclcpp::Subscription<usv_research_interfaces::msg::PlantReceipt>::SharedPtr receipt_sub_;rclcpp::Subscription<usv_research_interfaces::msg::PlantHoldClose>::SharedPtr hold_close_sub_;p1_receipt::ReceiptAnchor receipts_{};std::string plant_producer_;bool command_pending_=false;uint64_t pending_execution_before_=0;uint64_t pending_sequence_=0;rclcpp::Publisher<p1::Decision>::SharedPtr decision_pub_;rclcpp::Publisher<std_msgs::msg::Float64>::SharedPtr left_,right_;
   rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr odom_;rclcpp::Subscription<sensor_msgs::msg::Imu>::SharedPtr imu_;rclcpp::Subscription<nav_msgs::msg::Path>::SharedPtr path_;rclcpp::Subscription<std_msgs::msg::Float64MultiArray>::SharedPtr profile_;rclcpp::Subscription<rosgraph_msgs::msg::Clock>::SharedPtr clock_;rclcpp::Subscription<p1::Candidate>::SharedPtr candidates_;rclcpp::Subscription<p1::Capability>::SharedPtr capabilities_;rclcpp::Subscription<p1::Proposal>::SharedPtr proposal_sub_;rclcpp::Subscription<std_msgs::msg::Bool>::SharedPtr stop_;rclcpp::Subscription<usv_research_interfaces::msg::AppliedControl>::SharedPtr applied_;

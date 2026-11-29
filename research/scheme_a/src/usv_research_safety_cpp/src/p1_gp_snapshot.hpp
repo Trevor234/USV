@@ -109,10 +109,10 @@ struct OracleHydroSpec
   int rk4_substeps = 4;
 };
 
-/// Add the heading-rotated DOB correction and clip to the snapshot bounds.
+/// Add the heading-rotated DOB correction (optionally horizon-scaled) and clip to snapshot bounds.
 Eigen::Vector3d add_dob_residual(
     const p1_gp::GpResidualModel & model, const Eigen::Vector3d & residual,
-    const p1_dob::WorldFrameDob & dob, double psi, double dt);
+    const p1_dob::WorldFrameDob & dob, double psi, double dt, double eso_scale = 1.0);
 
 /// Evaluate GP model along k=0..19 for trajectory (traj_x: 6x21, traj_u: 2x20).
 /// Terminal slot k=20 (indices 60..62) is always zeroed as specified by WP6.
@@ -125,7 +125,8 @@ StageResidualEvalResult evaluate_gp_horizon(
     const OracleHydroSpec * oracle = nullptr,
     p1_gp::GpPredictOptions gp_options = {},
     const p1_dob::WorldFrameDob * dob = nullptr,
-    double gp_residual_scale = 1.0);
+    double gp_residual_scale = 1.0,
+    double eso_horizon_decay = 1.0);
 
 /// Build a physically consistent 6x21 / 2x20 trajectory guess for GP evaluation,
 /// either by shifting a nearby previous accepted MPC trajectory or rolling out
@@ -151,6 +152,7 @@ void build_gp_rollout_guess(
     StageResidualEvalResult * out_eval = nullptr,
     p1_gp::GpPredictOptions gp_options = {},
     const p1_dob::WorldFrameDob * dob = nullptr,
-    double gp_residual_scale = 1.0);
+    double gp_residual_scale = 1.0,
+    double eso_horizon_decay = 1.0);
 
 }  // namespace p1_gp_snap

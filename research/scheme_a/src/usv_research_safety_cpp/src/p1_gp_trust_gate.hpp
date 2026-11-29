@@ -58,7 +58,8 @@ public:
   {
     dob_no_gp_.reset();
     dob_with_gp_.reset();
-    score_ = j0_ = j1_ = last_d2_ = last_delta_ = 0.0;
+    score_ = j0_ = j1_ = last_d2_ = last_delta_ = last_r0_ = last_r1_ = 0.0;
+    last_eps0_.setZero();
     beta_gp_ = config_.beta_init;
     updates_ = 0;
   }
@@ -111,6 +112,9 @@ public:
     j1_ = j1;
     last_d2_ = d2;
     last_delta_ = delta;
+    last_r0_ = r0;
+    last_r1_ = r1;
+    last_eps0_ = e0;
     beta_gp_ = std::clamp(
       (1.0 - config_.alpha_beta) * beta_gp_ + config_.alpha_beta * beta_raw, config_.beta_min, 1.0);
     ++updates_;
@@ -124,6 +128,9 @@ public:
   double j1() const { return j1_; }
   double last_d2() const { return last_d2_; }
   double last_delta() const { return last_delta_; }
+  double last_r0() const { return last_r0_; }
+  double last_r1() const { return last_r1_; }
+  const Eigen::Vector3d & last_eps0() const { return last_eps0_; }
   std::uint64_t updates() const { return updates_; }
   const p1_dob::WorldFrameDob & dob_no_gp() const { return dob_no_gp_; }
   const p1_dob::WorldFrameDob & dob_with_gp() const { return dob_with_gp_; }
@@ -194,7 +201,8 @@ private:
   GpTrustGateConfig config_;
   usv_mpc::HydroParams hydro_;
   p1_dob::WorldFrameDob dob_no_gp_, dob_with_gp_;
-  double score_, beta_gp_, j0_, j1_, last_d2_, last_delta_;
+  double score_, beta_gp_, j0_, j1_, last_d2_, last_delta_, last_r0_, last_r1_;
+  Eigen::Vector3d last_eps0_;
   std::uint64_t updates_;
 };
 

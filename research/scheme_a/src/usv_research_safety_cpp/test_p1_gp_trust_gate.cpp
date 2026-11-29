@@ -73,6 +73,9 @@ TEST(GpTrustGate, InvalidStepsAreAtomicAndResetClearsBothObservers)
   EXPECT_EQ(gate.j1(), before.j1());
   EXPECT_EQ(gate.last_d2(), before.last_d2());
   EXPECT_EQ(gate.last_delta(), before.last_delta());
+  EXPECT_EQ(gate.last_r0(), before.last_r0());
+  EXPECT_EQ(gate.last_r1(), before.last_r1());
+  EXPECT_EQ(gate.last_eps0(), before.last_eps0());
 
   auto dob = gate.dob_no_gp();
   Eigen::Vector3d innovation = Eigen::Vector3d::Ones();
@@ -93,6 +96,9 @@ TEST(GpTrustGate, InvalidStepsAreAtomicAndResetClearsBothObservers)
   EXPECT_EQ(gate.moment_r(), 0.0);
   EXPECT_EQ(gate.beta_gp(), config.beta_init);
   EXPECT_EQ(gate.score(), 0.0);
+  EXPECT_EQ(gate.last_r0(), 0.0);
+  EXPECT_EQ(gate.last_r1(), 0.0);
+  EXPECT_TRUE(gate.last_eps0().isZero());
   EXPECT_EQ(gate.updates(), 0u);
   EXPECT_EQ(gate.dob_no_gp().updates(), 0u);
   EXPECT_EQ(gate.dob_with_gp().updates(), 0u);

@@ -491,3 +491,248 @@ def test_summarize_multiseed_aggregation_and_median_selection():
     assert "## Multi-Seed By regimes" in md
     assert "`s42`" in md
     assert "`s303`" in md
+
+
+def test_cpp_horizon_policy_parity_and_z2_symmetry():
+    import json
+    import subprocess
+    from pathlib import Path
+    from usv_rl.dynamics import HydroParams
+    from fusion_controller import (
+        DualHypothesisGpTrustGate,
+        WorldFrameDOB,
+        _add_dob_residual,
+        build_frozen_reference,
+    )
+    from horizon_ppo_v9 import (
+        C02_TRUST_CONFIG,
+        HorizonPolicySnapshot,
+        LOCKED_WF_ESO_CONFIG,
+        compose_observation_v3,
+    )
+    from ppo_proposal_node import advance_progress, reference_arcs_and_curvature
+    from probe_horizon_leverage_d0 import curvature_preview
+
+    root = Path(__file__).resolve().parents[3]
+    cli = (
+        root
+        / "install/scheme_a/usv_research_safety_cpp/lib/usv_research_safety_cpp"
+        / "p1_horizon_policy_eval_cli"
+    )
+    assert cli.is_file(), f"Missing Release CLI binary: {cli}"
+
+    snapshot_path = Path(
+        "/home/trevor/MPC/03_方案A_研发全周期产物库/08_后续研发与新批次产物/"
+        "scheme_A_oe_paper_v9_horizon_ppo_work/rl_models/v9r5_horizon_s42/best_cte/horizon_policy.json"
+    )
+    assert snapshot_path.is_file(), f"Missing locked snapshot: {snapshot_path}"
+    expected_sha = "1e0dfa032060003953cc5ba0829d95f6baf0313895a0ee97709147f2ab4f5b3f"
+    snap = HorizonPolicySnapshot.from_json(snapshot_path)
+    assert snap.sha256 == expected_sha
+    hcfg = snap.horizon_config()
+
+    from calibrate_phase_b import E2_V2
+    hydro_e2 = HydroParams(**json.loads(Path(E2_V2).read_text(encoding="utf-8"))["hydro"])
+
+    # Smooth curved reference trajectory + its Z2 port-starboard mirror.
+    n_pts = 120
+    s_grid = np.linspace(0.0, 30.0, n_pts)
+    ys = 1.6 * np.sin(0.18 * s_grid)
+    dys = 1.6 * 0.18 * np.cos(0.18 * s_grid)
+    d2ys = -1.6 * (0.18 ** 2) * np.sin(0.18 * s_grid)
+    psis = np.arctan2(dys, np.ones_like(s_grid))
+    speeds = np.full_like(s_grid, 0.65)
+    kappas_true = d2ys / ((1.0 + dys ** 2) ** 1.5)
+    yaw_rates = speeds * kappas_true
+    times = s_grid / speeds
+
+    path_xypsi = np.column_stack([s_grid, ys, psis])
+    prof_rows = np.column_stack([speeds, np.zeros_like(s_grid), yaw_rates, times])
+    path_m = np.column_stack([s_grid, -ys, -psis])
+    prof_m = np.column_stack([speeds, np.zeros_like(s_grid), -yaw_rates, times])
+
+    def _run_trajectory_side(traj_path: np.ndarray, traj_prof: np.ndarray, sign_lat: float):
+        arcs, kappas = reference_arcs_and_curvature(
+            traj_path[:, 0], traj_path[:, 1], traj_prof[:, 0], traj_prof[:, 2]
+        )
+        kap_ahead_arr = curvature_preview(traj_path)
+        gate = DualHypothesisGpTrustGate(
+            hydro=hydro_e2,
+            dob_config=LOCKED_WF_ESO_CONFIG,
+            config=C02_TRUST_CONFIG,
+        )
+        steps_payload = []
+        py_records = []
+        prog_idx = 0
+        for step_i in range(16):
+            idx_base = 4 + 3 * step_i
+            x_val = float(traj_path[idx_base, 0]) + 0.03
+            y_val = float(traj_path[idx_base, 1]) + sign_lat * (-0.09 + 0.02 * np.sin(step_i))
+            psi_val = float(traj_path[idx_base, 2]) + sign_lat * (0.06 * np.cos(0.5 * step_i))
+            u_val = 0.62 + 0.03 * np.sin(0.3 * step_i)
+            v_val = sign_lat * (-0.08 + 0.02 * np.cos(0.4 * step_i))
+            r_val = sign_lat * (0.09 * np.sin(0.35 * step_i))
+            state6 = np.array([x_val, y_val, psi_val, u_val, v_val, r_val], dtype=np.float64)
+            u_pair = [4.2 + 0.5 * np.sin(step_i), 3.6 + 0.4 * np.cos(step_i)]
+            prev_u = np.array(u_pair if sign_lat > 0 else u_pair[::-1], dtype=np.float64)
+            gp_res = np.array([0.012, sign_lat * -0.018, sign_lat * 0.009], dtype=np.float64)
+
+            if step_i > 0:
+                prev_state = py_records[-1]["state6"]
+                prev_cmd = py_records[-1]["prev_u"]
+                assert gate.update(prev_state, prev_cmd, state6, gp_res * 0.8, 0.2)
+
+            prog_idx = advance_progress(traj_path[:, 0], traj_path[:, 1], x_val, y_val, prog_idx)
+            obs_56 = compose_observation_v3(
+                state6,
+                traj_path[:, 0],
+                traj_path[:, 1],
+                traj_path[:, 2],
+                kappas,
+                traj_prof[:, 0],
+                traj_prof[:, 2],
+                arcs,
+                prog_idx,
+                prev_u,
+                gate,
+                gp_res,
+            )
+            raw_act = snap.predict_raw_action(obs_56)
+            h_act = snap.raw_to_horizon_action(
+                raw_act,
+                state6=state6,
+                gp_trust=gate,
+                kappa_ahead=float(kap_ahead_arr[prog_idx]),
+            )
+            ref_mat = build_frozen_reference(
+                state6,
+                traj_path,
+                traj_prof,
+                N=20,
+                dt=0.2,
+                offset=2,
+                cruise=0.6,
+                projection_mode="polyline_time",
+                lead_s=0.26,
+                horizon_action=h_act,
+                horizon_config=hcfg,
+            )
+            steps_payload.append({
+                "obs_56": [float(v) for v in obs_56],
+                "state6": state6.tolist(),
+                "prev_thrust": prev_u.tolist(),
+                "trust_diag": {
+                    "force_world": [float(v) for v in gate.force_world],
+                    "moment_r": float(gate.moment_r),
+                    "beta_gp": float(gate.beta_gp),
+                    "score": float(gate.score),
+                    "last_r0": float(gate.last_r0),
+                    "last_r1": float(gate.last_r1),
+                    "last_d2": float(gate.last_d2),
+                    "last_eps0": [float(v) for v in gate.last_eps0],
+                },
+                "gp_step_res": gp_res.tolist(),
+                "base_lead_s": 0.26,
+                "offset": 2,
+                "dt": 0.2,
+                "cruise": 0.6,
+                "projection_mode": "polyline_time",
+            })
+            py_records.append({
+                "state6": state6,
+                "prev_u": prev_u,
+                "prog_idx": prog_idx,
+                "obs_56": obs_56,
+                "raw_action": raw_act,
+                "horizon_action": h_act,
+                "ref": ref_mat,
+            })
+
+        req = {
+            "snapshot_file": str(snapshot_path),
+            "expected_sha256": expected_sha,
+            "path": traj_path.tolist(),
+            "profile": traj_prof.tolist(),
+            "steps": steps_payload,
+        }
+        if sign_lat > 0:
+            res_in = [[0.01 * (k % 3), -0.02, 0.005] for k in range(20)]
+            req["eso_decay_check"] = {
+                "force_world": [2.2, -1.5],
+                "moment_r": 0.35,
+                "rho_eso": 0.98,
+                "state_psi": 0.42,
+                "dt": 0.2,
+                "residuals_in": res_in,
+            }
+        proc = subprocess.run(
+            [str(cli)],
+            input=json.dumps(req),
+            text=True,
+            capture_output=True,
+            check=True,
+        )
+        return json.loads(proc.stdout), py_records, req
+
+    cpp_orig, py_orig, req_orig = _run_trajectory_side(path_xypsi, prof_rows, +1.0)
+    cpp_mirr, py_mirr, _ = _run_trajectory_side(path_m, prof_m, -1.0)
+
+    assert cpp_orig["sha256"] == expected_sha
+    assert cpp_orig["mode"] == "d12_residual_4d"
+
+    parity_vec = np.array([-1.0, -1.0, -1.0, 1.0], dtype=np.float64)
+    max_obs_diff = 0.0
+    max_direct_raw_diff = 0.0
+    max_e2e_raw_diff = 0.0
+    max_h_act_diff = 0.0
+    max_ref_diff = 0.0
+    max_cpp_z2_diff = 0.0
+
+    for c_rec, m_rec, p_rec in zip(cpp_orig["steps"], cpp_mirr["steps"], py_orig):
+        assert c_rec["prog_idx"] == p_rec["prog_idx"]
+        assert m_rec["prog_idx"] == c_rec["prog_idx"]
+
+        direct_diff = float(np.max(np.abs(np.asarray(c_rec["direct_raw_action"]) - p_rec["raw_action"])))
+        obs_diff = float(np.max(np.abs(np.asarray(c_rec["obs_56"]) - p_rec["obs_56"])))
+        e2e_raw_diff = float(np.max(np.abs(np.asarray(c_rec["raw_action"]) - p_rec["raw_action"])))
+
+        ch = c_rec["horizon_action"]
+        ph = p_rec["horizon_action"]
+        h_diff = max(
+            abs(ch["delta_psi_rad"] - ph.delta_psi_rad),
+            abs(ch["delta_beta_gp"] - ph.delta_beta_gp),
+            abs(ch["rho_eso"] - ph.rho_eso),
+            abs(ch["delta_lead_s"] - ph.delta_lead_s),
+            abs(ch["delta_n_m"] - ph.delta_n_m),
+            abs(ch["delta_r_radps"] - ph.delta_r_radps),
+            abs(ch["stage_kappa_gain"] - ph.stage_kappa_gain),
+        )
+        ref_diff = float(np.max(np.abs(np.asarray(c_rec["ref"]) - p_rec["ref"])))
+        z2_diff = float(np.max(np.abs(np.asarray(m_rec["raw_action"]) - np.asarray(c_rec["raw_action"]) * parity_vec)))
+
+        max_direct_raw_diff = max(max_direct_raw_diff, direct_diff)
+        max_obs_diff = max(max_obs_diff, obs_diff)
+        max_e2e_raw_diff = max(max_e2e_raw_diff, e2e_raw_diff)
+        max_h_act_diff = max(max_h_act_diff, h_diff)
+        max_ref_diff = max(max_ref_diff, ref_diff)
+        max_cpp_z2_diff = max(max_cpp_z2_diff, z2_diff)
+
+    assert max_direct_raw_diff <= 1e-12
+    assert max_obs_diff <= 1e-6
+    assert max_e2e_raw_diff <= 1e-5
+    assert max_h_act_diff <= 1e-5
+    assert max_ref_diff <= 1e-5
+    assert max_cpp_z2_diff <= 1e-12
+
+    # Verify ESO decay residuals parity (rho_eso = 0.98) within <= 1e-12 matching usv_mpc::HydroParams{}.
+    hydro_cpp_default = HydroParams(
+        Nr_dot=-1.621220, Nr=-4.286144, Nrr=-0.001, Yr_dot=0.0, Nv_dot=-0.363545
+    )
+    dob_py = WorldFrameDOB.from_wrench_estimate(
+        hydro_cpp_default, (2.2, -1.5, 0.35), LOCKED_WF_ESO_CONFIG,
+    )
+    max_eso_diff = 0.0
+    for k, (r_in, c_out) in enumerate(zip(req_orig["eso_decay_check"]["residuals_in"], cpp_orig["eso_decay_residuals"])):
+        py_out = _add_dob_residual(None, np.asarray(r_in, dtype=np.float64), dob_py, 0.42, 0.2, 0.98 ** k)
+        max_eso_diff = max(max_eso_diff, float(np.max(np.abs(np.asarray(c_out) - py_out))))
+    assert max_eso_diff <= 1e-12
