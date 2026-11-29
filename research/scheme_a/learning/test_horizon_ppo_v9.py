@@ -9,13 +9,19 @@ import torch
 
 from calibrate_phase_b import E2_V2
 from eval_robustness_ablation import GP_POOLED, REGIMES
-from fusion_controller import DualHypothesisGpTrustGate, HorizonShapingAction, mirror_horizon_action_z2
+from fusion_controller import (
+    DT, N_HORIZON, DualHypothesisGpTrustGate, FusionController, HorizonShapingAction,
+    HorizonShapingConfig, WorldFrameDOB, WorldFrameDOBConfig, mirror_horizon_action_z2,
+)
 
 CONTRACT = E2_V2
 from horizon_ppo_v9 import (
     ACTION_V9_DIM,
     ACTION_V9_PARITY,
     C02_TRUST_CONFIG,
+    D12SK_LEAD_S,
+    D12SK_RHO_ESO,
+    D12SK_STAGE_KAPPA_GAIN,
     D12_LEAD_S,
     D12_RHO_ESO,
     DEFAULT_FROZEN_LEAD_S,
@@ -28,6 +34,7 @@ from horizon_ppo_v9 import (
     SymmetricVecNormalizeV3,
     action_v9_to_horizon,
     analytic_d12_base,
+    analytic_d12sk_base,
     canonicalize_se2_v3_np,
     compose_observation_v3,
     export_horizon_policy_snapshot,
@@ -91,28 +98,103 @@ def test_compose_observation_v3_z2_reflection_and_se2_invariance():
 
 
 def test_action_v9_mapping_and_z2_parity():
-    # Residual mode around base_delta_psi = 0.08: a=0 -> D12 center (0.08, 0.98, 0.20 - 0.26).
+    # 4-D D12_sk residual mode: a = 0 -> (base_delta_psi, delta_n=0, delta_r=0, delta_lead_s=0.20-0.26, sk=0.50).
     base_psi = 0.08
-    h_zero = action_v9_to_horizon(np.zeros(3), base_delta_psi=base_psi, residual_mode=True)
+    h_zero = action_v9_to_horizon(np.zeros(ACTION_V9_DIM), base_delta_psi=base_psi, mode="d12sk_residual_4d")
     assert abs(h_zero.delta_psi_rad - base_psi) < 1e-12
-    assert abs(h_zero.rho_eso - D12_RHO_ESO) < 1e-12
-    assert abs(h_zero.delta_lead_s - (D12_LEAD_S - DEFAULT_FROZEN_LEAD_S)) < 1e-12
+    assert abs(h_zero.delta_n_m) == 0.0
+    assert abs(h_zero.delta_r_radps) == 0.0
+    assert abs(h_zero.stage_kappa_gain - D12SK_STAGE_KAPPA_GAIN) < 1e-12
+    assert abs(h_zero.rho_eso - D12SK_RHO_ESO) < 1e-12
+    assert abs(h_zero.delta_lead_s - (D12SK_LEAD_S - DEFAULT_FROZEN_LEAD_S)) < 1e-12
 
-    a = np.array([0.4, -0.5, 0.25])
-    h = action_v9_to_horizon(a, base_delta_psi=base_psi, residual_mode=True)
+    a = np.array([0.4, -0.5, 0.2, 0.25])
+    h = action_v9_to_horizon(a, base_delta_psi=base_psi, mode="d12sk_residual_4d")
     assert abs(h.delta_psi_rad - (base_psi + 0.08)) < 1e-12
-    assert abs(h.rho_eso - (0.98 - 0.02)) < 1e-12
+    assert abs(h.delta_n_m - (-0.125)) < 1e-12
+    assert abs(h.delta_r_radps - 0.05) < 1e-12
+    assert abs(h.rho_eso - D12SK_RHO_ESO) < 1e-12
     assert abs(h.delta_lead_s - (0.22 - DEFAULT_FROZEN_LEAD_S)) < 1e-12
-    h_mir = action_v9_to_horizon(a * ACTION_V9_PARITY, base_delta_psi=-base_psi, residual_mode=True)
-    assert abs(h_mir.delta_psi_rad - mirror_horizon_action_z2(h).delta_psi_rad) < 1e-12
-    assert abs(h_mir.rho_eso - mirror_horizon_action_z2(h).rho_eso) < 1e-12
-    assert abs(h_mir.delta_lead_s - mirror_horizon_action_z2(h).delta_lead_s) < 1e-12
+    h_mir = action_v9_to_horizon(a * ACTION_V9_PARITY, base_delta_psi=-base_psi, mode="d12sk_residual_4d")
+    h_exp = mirror_horizon_action_z2(h)
+    assert abs(h_mir.delta_psi_rad - h_exp.delta_psi_rad) < 1e-12
+    assert abs(h_mir.delta_n_m - h_exp.delta_n_m) < 1e-12
+    assert abs(h_mir.delta_r_radps - h_exp.delta_r_radps) < 1e-12
+    assert abs(h_mir.stage_kappa_gain - h_exp.stage_kappa_gain) < 1e-12
+    assert abs(h_mir.rho_eso - h_exp.rho_eso) < 1e-12
+    assert abs(h_mir.delta_lead_s - h_exp.delta_lead_s) < 1e-12
     assert DEFAULT_HORIZON_V9_CONFIG.min_rho_eso <= h.rho_eso <= 1.0
 
-    # Legacy absolute mode remains supported cleanly.
-    h_abs = action_v9_to_horizon(a, residual_mode=False)
+    # Legacy 3-D residual and absolute modes remain supported cleanly.
+    a3 = np.array([0.4, -0.5, 0.25])
+    h3 = action_v9_to_horizon(a3, base_delta_psi=base_psi, mode="d12_residual")
+    assert abs(h3.rho_eso - 0.96) < 1e-12
+    assert action_v9_to_horizon(a3 * np.array([-1.0, 1.0, 1.0]), base_delta_psi=-base_psi, mode="d12_residual") == mirror_horizon_action_z2(h3)
+    h_abs = action_v9_to_horizon(a3, residual_mode=False)
     assert abs(h_abs.delta_psi_rad - 0.14) < 1e-12
-    assert action_v9_to_horizon(a * ACTION_V9_PARITY, residual_mode=False) == mirror_horizon_action_z2(h_abs)
+    assert action_v9_to_horizon(a3 * np.array([-1.0, 1.0, 1.0]), residual_mode=False) == mirror_horizon_action_z2(h_abs)
+
+
+def test_fusion_controller_4d_horizon_shaping_z2_and_neutral_identity():
+    class _RecSolver:
+        def solve(self, state, reference, residuals, q_pi, lambda_pi):
+            self.state = np.repeat(state[:, None], N_HORIZON + 1, axis=1)
+            return np.zeros(2), 0.0
+
+        def get_prediction(self):
+            return self.state, np.zeros((2, N_HORIZON))
+
+        def relinearize_candidate(self):
+            pass
+
+    angle = np.arange(120) * 0.021
+    path = np.c_[6 * np.sin(angle), 6 * (1 - np.cos(angle)), angle]
+    profile = np.c_[
+        np.full(len(path), 0.63), np.zeros(len(path)), np.full(len(path), 0.105), np.arange(len(path)) * DT,
+    ]
+    hydro = HydroParams()
+    state = np.array([0.4, 0.21, 0.08, 0.6, -0.02, 0.09])
+    command = np.array([4.0, 5.0])
+    wrench = np.array([0.7, -1.9, 0.12])
+    cfg = DEFAULT_HORIZON_V9_CONFIG
+
+    def run_once(x, u, w, p, pr, action):
+        trust = DualHypothesisGpTrustGate(hydro, LOCKED_WF_ESO_CONFIG, C02_TRUST_CONFIG)
+        trust.dob_no_gp = WorldFrameDOB.from_wrench_estimate(hydro, w, LOCKED_WF_ESO_CONFIG)
+        trust.dob_with_gp = WorldFrameDOB.from_wrench_estimate(hydro, 0.8 * w, LOCKED_WF_ESO_CONFIG)
+        ctrl = FusionController(
+            _RecSolver(),
+            gp_predict=lambda z: np.array([0.02 * z[0], 0.03 * z[1] + 0.01 * (z[4] - z[3]), 0.04 * z[2]]),
+            gp_trust=trust,
+            projection_mode="polyline_time",
+            gp_rti_max_passes=1,
+        )
+        _, info = ctrl.step(x, p, pr, u, (0.0, 0.0), 0.0, horizon_action=action, horizon_config=cfg)
+        return info
+
+    # Neutral default HorizonShapingAction() matches None bit-for-bit.
+    info_none = run_once(state, command, wrench, path, profile, None)
+    info_zero = run_once(state, command, wrench, path, profile, HorizonShapingAction())
+    for key in ("reference", "rollout_x", "pred_x", "pred_u", "residuals"):
+        np.testing.assert_array_equal(info_none[key].tobytes(), info_zero[key].tobytes())
+
+    # Full 4-D shaping is exactly Z2-equivariant.
+    act = HorizonShapingAction(
+        delta_psi_rad=-0.14, rho_eso=0.98, delta_lead_s=-0.06,
+        delta_n_m=0.17, delta_r_radps=-0.11, stage_kappa_gain=0.50,
+    )
+    act_mir = mirror_horizon_action_z2(act)
+    vel_signs = np.array([1.0, -1.0, -1.0])
+    st_signs = np.tile(vel_signs, 2)
+    info_a = run_once(state, command, wrench, path, profile, act)
+    info_b = run_once(
+        state * st_signs, command[::-1], wrench * vel_signs,
+        path * vel_signs, profile * np.array([1.0, -1.0, -1.0, 1.0]), act_mir,
+    )
+    for key in ("reference", "rollout_x", "pred_x"):
+        np.testing.assert_allclose(info_b[key], info_a[key] * st_signs[:, None], atol=1e-12, rtol=0.0)
+    np.testing.assert_allclose(info_b["pred_u"], info_a["pred_u"][::-1], atol=1e-12, rtol=0.0)
+    np.testing.assert_allclose(info_b["residuals"], info_a["residuals"] * vel_signs[:, None], atol=1e-12, rtol=0.0)
 
 
 def test_analytic_d12_base_and_composed_z2_equivariance():
@@ -139,11 +221,16 @@ def test_analytic_d12_base_and_composed_z2_equivariance():
     assert base_a[1] == D12_RHO_ESO and base_b[1] == D12_RHO_ESO
     assert abs(base_a[2] - (D12_LEAD_S - DEFAULT_FROZEN_LEAD_S)) < 1e-12
 
-    raw_a = np.array([0.65, -0.35, 0.4])
-    h_a = action_v9_to_horizon(raw_a, base_delta_psi=base_a[0], residual_mode=True)
-    h_b = action_v9_to_horizon(raw_a * ACTION_V9_PARITY, base_delta_psi=base_b[0], residual_mode=True)
+    raw_a = np.array([0.65, -0.35, 0.2, 0.4])
+    base_sk_a = analytic_d12sk_base(curr_s, trust_a)
+    base_sk_b = analytic_d12sk_base(curr_s * state_refl, trust_b)
+    h_a = action_v9_to_horizon(raw_a, base_delta_psi=base_sk_a[0], mode="d12sk_residual_4d")
+    h_b = action_v9_to_horizon(raw_a * ACTION_V9_PARITY, base_delta_psi=base_sk_b[0], mode="d12sk_residual_4d")
     h_exp = mirror_horizon_action_z2(h_a)
     assert abs(h_b.delta_psi_rad - h_exp.delta_psi_rad) < 1e-12
+    assert abs(h_b.delta_n_m - h_exp.delta_n_m) < 1e-12
+    assert abs(h_b.delta_r_radps - h_exp.delta_r_radps) < 1e-12
+    assert abs(h_b.stage_kappa_gain - h_exp.stage_kappa_gain) < 1e-12
     assert abs(h_b.rho_eso - h_exp.rho_eso) < 1e-12
     assert abs(h_b.delta_lead_s - h_exp.delta_lead_s) < 1e-12
 
@@ -199,7 +286,7 @@ def test_equivariant_policy_and_snapshot_export_parity(tmp_path):
         assert meta["max_composed_z2_diff"] < 1e-12
         snap = HorizonPolicySnapshot.from_json(snap_path)
         assert snap.sha256 == meta["sha256"]
-        assert snap.mode == "d12_residual"
+        assert snap.mode == "d12sk_residual_4d"
     finally:
         vn.close()
 
@@ -219,7 +306,7 @@ def test_horizon_fusion_env_rollout_all_mismatch_buckets(bucket):
         assert obs.shape == (OBS_V3_DIM,)
         assert info["mismatch_bucket"] == bucket
         for step in range(5):
-            act = np.array([0.25 if step % 2 == 0 else -0.25, 0.5, -0.5], dtype=np.float32)
+            act = np.array([0.25 if step % 2 == 0 else -0.25, 0.5, -0.3, -0.5], dtype=np.float32)
             next_obs, reward, term, trunc, step_info = env.step(act)
             assert next_obs.shape == (OBS_V3_DIM,)
             assert np.all(np.isfinite(next_obs))

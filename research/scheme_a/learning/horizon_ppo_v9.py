@@ -53,7 +53,7 @@ from usv_rl.observation import apply_thrust_limits
 
 OBS_V3_CONTRACT_VERSION = "ppo-obs-v3"
 OBS_V3_DIM = 56
-ACTION_V9_DIM = 3
+ACTION_V9_DIM = 4
 
 # Base odd indices in 43-D ppo-obs-v2:
 #   v(1), r(2), sin(e_psi)(5), r_ref_p(8), 8 x [dy_b, kappa_k]
@@ -74,8 +74,8 @@ OBS_V3_PERM_MATRIX = np.eye(OBS_V3_DIM, dtype=np.float32)
 OBS_V3_PERM_MATRIX[ODD_OBS_V3_IDXS, ODD_OBS_V3_IDXS] = -1.0
 OBS_V3_PERM_MATRIX[41:43, 41:43] = np.array([[0.0, 1.0], [1.0, 0.0]], dtype=np.float32)
 
-# Action parities: delta_psi_rad is ODD (-1), rho_eso is EVEN (+1), delta_lead_s is EVEN (+1)
-ACTION_V9_PARITY = np.array([-1.0, 1.0, 1.0], dtype=np.float32)
+# Action parities: delta_psi(-1), delta_n(-1), delta_r(-1), delta_lead_s(+1)
+ACTION_V9_PARITY = np.array([-1.0, -1.0, -1.0, 1.0], dtype=np.float32)
 
 DEFAULT_FROZEN_LEAD_S = 0.26
 D12_K_CRAB = 0.05
@@ -84,8 +84,20 @@ D12_PSI_MAX_RAD = 0.25
 D12_RHO_ESO = 0.98
 D12_LEAD_S = 0.20
 
+D12SK_K_CRAB = 0.05
+D12SK_STAGE_KAPPA_GAIN = 0.50
+D12SK_PSI_MAX_RAD = 0.25
+D12SK_RHO_ESO = 0.98
+D12SK_LEAD_S = 0.20
+
 MAX_DELTA_PSI_RAD = 0.35
 RESIDUAL_DELTA_PSI_SCALE = 0.20
+MAX_DELTA_N_M = 0.25
+RESIDUAL_DELTA_N_SCALE = 0.25
+DEFAULT_DN_DECAY = 0.98
+MAX_DELTA_R_RADPS = 0.25
+RESIDUAL_DELTA_R_SCALE = 0.25
+MAX_STAGE_KAPPA_PSI_RAD = 0.30
 MIN_RHO_ESO = 0.92
 MAX_RHO_ESO = 1.00
 RESIDUAL_RHO_ESO_SCALE = 0.04
@@ -104,6 +116,10 @@ DEFAULT_HORIZON_V9_CONFIG = HorizonShapingConfig(
     min_rho_eso=MIN_RHO_ESO,
     min_lead_s=MIN_LEAD_S,
     max_lead_s=MAX_LEAD_S,
+    dn_decay=DEFAULT_DN_DECAY,
+    max_delta_n_m=MAX_DELTA_N_M,
+    max_delta_r_radps=MAX_DELTA_R_RADPS,
+    max_stage_kappa_psi_rad=MAX_STAGE_KAPPA_PSI_RAD,
 )
 
 C02_TRUST_CONFIG = GpTrustGateConfig(
@@ -175,13 +191,38 @@ def analytic_d12_base(
     return base_delta_psi, float(rho_eso), float(lead_s - frozen_lead_s)
 
 
+def analytic_d12sk_base(
+    state6: np.ndarray,
+    gp_trust: DualHypothesisGpTrustGate,
+    *,
+    k_crab: float = D12SK_K_CRAB,
+    psi_max_rad: float = D12SK_PSI_MAX_RAD,
+    rho_eso: float = D12SK_RHO_ESO,
+    lead_s: float = D12SK_LEAD_S,
+    stage_kappa_gain: float = D12SK_STAGE_KAPPA_GAIN,
+    frozen_lead_s: float = DEFAULT_FROZEN_LEAD_S,
+) -> tuple[float, float, float, float]:
+    """Return D12_sk physics prior `(base_delta_psi_rad, rho_eso, delta_lead_s, stage_kappa_gain)`."""
+    psi = float(state6[2])
+    fx_w, fy_w = (float(v) for v in gp_trust.force_world)
+    w_bv = -math.sin(psi) * fx_w + math.cos(psi) * fy_w
+    base_delta_psi = max(-psi_max_rad, min(psi_max_rad, k_crab * w_bv))
+    return base_delta_psi, float(rho_eso), float(lead_s - frozen_lead_s), float(stage_kappa_gain)
+
+
 def action_v9_to_horizon(
     action: np.ndarray,
     *,
     base_delta_psi: float = 0.0,
     residual_mode: bool = True,
+    mode: str | None = None,
     delta_psi_scale: float | None = None,
     max_delta_psi_rad: float = MAX_DELTA_PSI_RAD,
+    delta_n_scale: float = RESIDUAL_DELTA_N_SCALE,
+    max_delta_n_m: float = MAX_DELTA_N_M,
+    delta_r_scale: float = RESIDUAL_DELTA_R_SCALE,
+    max_delta_r_radps: float = MAX_DELTA_R_RADPS,
+    stage_kappa_gain: float = D12SK_STAGE_KAPPA_GAIN,
     d12_rho_eso: float = D12_RHO_ESO,
     rho_eso_scale: float = RESIDUAL_RHO_ESO_SCALE,
     min_rho_eso: float = MIN_RHO_ESO,
@@ -192,9 +233,36 @@ def action_v9_to_horizon(
     max_lead_s: float = MAX_LEAD_S,
     frozen_lead_s: float = DEFAULT_FROZEN_LEAD_S,
 ) -> HorizonShapingAction:
-    """Map normalized `a in [-1, 1]^3` to typed `HorizonShapingAction`."""
-    a = np.clip(np.asarray(action, dtype=np.float64).reshape(ACTION_V9_DIM), -1.0, 1.0)
-    if residual_mode:
+    """Map normalized `a in [-1, 1]^{4 or 3}` to typed `HorizonShapingAction`."""
+    flat = np.asarray(action, dtype=np.float64).reshape(-1)
+    resolved_mode = mode
+    if resolved_mode is None:
+        if not residual_mode:
+            resolved_mode = "absolute"
+        elif flat.size == ACTION_V9_DIM:
+            resolved_mode = "d12sk_residual_4d"
+        else:
+            resolved_mode = "d12_residual"
+
+    if resolved_mode == "d12sk_residual_4d":
+        a = np.clip(flat.reshape(4), -1.0, 1.0)
+        psi_scale = RESIDUAL_DELTA_PSI_SCALE if delta_psi_scale is None else float(delta_psi_scale)
+        delta_psi = max(-max_delta_psi_rad, min(max_delta_psi_rad, float(base_delta_psi) + psi_scale * float(a[0])))
+        delta_n = max(-max_delta_n_m, min(max_delta_n_m, float(delta_n_scale) * float(a[1])))
+        delta_r = max(-max_delta_r_radps, min(max_delta_r_radps, float(delta_r_scale) * float(a[2])))
+        lead_s = max(min_lead_s, min(max_lead_s, float(d12_lead_s) + float(lead_s_scale) * float(a[3])))
+        return HorizonShapingAction(
+            delta_psi_rad=delta_psi,
+            delta_beta_gp=0.0,
+            rho_eso=float(d12_rho_eso),
+            delta_lead_s=lead_s - float(frozen_lead_s),
+            delta_n_m=delta_n,
+            delta_r_radps=delta_r,
+            stage_kappa_gain=float(stage_kappa_gain),
+        )
+
+    a = np.clip(flat.reshape(3), -1.0, 1.0)
+    if resolved_mode == "d12_residual":
         psi_scale = RESIDUAL_DELTA_PSI_SCALE if delta_psi_scale is None else float(delta_psi_scale)
         delta_psi = max(-max_delta_psi_rad, min(max_delta_psi_rad, float(base_delta_psi) + psi_scale * float(a[0])))
         rho_eso = max(min_rho_eso, min(max_rho_eso, float(d12_rho_eso) + float(rho_eso_scale) * float(a[1])))
@@ -385,17 +453,24 @@ class HorizonPolicySnapshot:
     action_parity: np.ndarray
     weights: tuple[np.ndarray, ...]
     biases: tuple[np.ndarray, ...]
-    mode: str = "d12_residual"
+    mode: str = "d12sk_residual_4d"
     max_delta_psi_rad: float = MAX_DELTA_PSI_RAD
     delta_psi_scale: float = RESIDUAL_DELTA_PSI_SCALE
-    d12_k_crab: float = D12_K_CRAB
+    max_delta_n_m: float = MAX_DELTA_N_M
+    delta_n_scale: float = RESIDUAL_DELTA_N_SCALE
+    dn_decay: float = DEFAULT_DN_DECAY
+    max_delta_r_radps: float = MAX_DELTA_R_RADPS
+    delta_r_scale: float = RESIDUAL_DELTA_R_SCALE
+    stage_kappa_gain: float = D12SK_STAGE_KAPPA_GAIN
+    max_stage_kappa_psi_rad: float = MAX_STAGE_KAPPA_PSI_RAD
+    d12_k_crab: float = D12SK_K_CRAB
     d12_k_kappa: float = D12_K_KAPPA
-    d12_psi_max_rad: float = D12_PSI_MAX_RAD
-    d12_rho_eso: float = D12_RHO_ESO
+    d12_psi_max_rad: float = D12SK_PSI_MAX_RAD
+    d12_rho_eso: float = D12SK_RHO_ESO
     rho_eso_scale: float = RESIDUAL_RHO_ESO_SCALE
     min_rho_eso: float = MIN_RHO_ESO
     max_rho_eso: float = MAX_RHO_ESO
-    d12_lead_s: float = D12_LEAD_S
+    d12_lead_s: float = D12SK_LEAD_S
     lead_s_scale: float = RESIDUAL_LEAD_S_SCALE
     min_lead_s: float = MIN_LEAD_S
     max_lead_s: float = MAX_LEAD_S
@@ -408,17 +483,18 @@ class HorizonPolicySnapshot:
         doc = json.loads(raw_bytes.decode("utf-8"))
         if doc.get("obs_contract_version") != OBS_V3_CONTRACT_VERSION:
             raise ValueError(f"unexpected obs_contract_version: {doc.get('obs_contract_version')!r}")
-        if int(doc["obs_dim"]) != OBS_V3_DIM or int(doc["action_dim"]) != ACTION_V9_DIM:
+        act_dim = int(doc["action_dim"])
+        if int(doc["obs_dim"]) != OBS_V3_DIM or act_dim not in (3, ACTION_V9_DIM):
             raise ValueError("snapshot dimensions do not match ppo-obs-v3 / v9 action contract")
         layers = doc["actor_layers"]
         weights = tuple(np.asarray(layer["weight"], dtype=np.float64) for layer in layers)
         biases = tuple(np.asarray(layer["bias"], dtype=np.float64) for layer in layers)
         mapping = doc.get("action_mapping", {})
-        mode = str(mapping.get("mode", "absolute"))
-        default_psi_scale = RESIDUAL_DELTA_PSI_SCALE if mode == "d12_residual" else MAX_DELTA_PSI_RAD
+        mode = str(mapping.get("mode", "d12sk_residual_4d" if act_dim == 4 else "absolute"))
+        default_psi_scale = RESIDUAL_DELTA_PSI_SCALE if mode in ("d12_residual", "d12sk_residual_4d") else MAX_DELTA_PSI_RAD
         return cls(
             obs_dim=int(doc["obs_dim"]),
-            action_dim=int(doc["action_dim"]),
+            action_dim=act_dim,
             clip_obs=float(doc["clip_obs"]),
             epsilon=float(doc["epsilon"]),
             obs_mean=np.asarray(doc["obs_mean"], dtype=np.float64),
@@ -431,14 +507,21 @@ class HorizonPolicySnapshot:
             mode=mode,
             max_delta_psi_rad=float(mapping.get("max_delta_psi_rad", MAX_DELTA_PSI_RAD)),
             delta_psi_scale=float(mapping.get("delta_psi_rad_scale", default_psi_scale)),
-            d12_k_crab=float(mapping.get("d12_k_crab", D12_K_CRAB)),
+            max_delta_n_m=float(mapping.get("max_delta_n_m", MAX_DELTA_N_M)),
+            delta_n_scale=float(mapping.get("delta_n_m_scale", RESIDUAL_DELTA_N_SCALE)),
+            dn_decay=float(mapping.get("dn_decay", DEFAULT_DN_DECAY)),
+            max_delta_r_radps=float(mapping.get("max_delta_r_radps", MAX_DELTA_R_RADPS)),
+            delta_r_scale=float(mapping.get("delta_r_radps_scale", RESIDUAL_DELTA_R_SCALE)),
+            stage_kappa_gain=float(mapping.get("stage_kappa_gain", D12SK_STAGE_KAPPA_GAIN if mode == "d12sk_residual_4d" else 0.0)),
+            max_stage_kappa_psi_rad=float(mapping.get("max_stage_kappa_psi_rad", MAX_STAGE_KAPPA_PSI_RAD)),
+            d12_k_crab=float(mapping.get("d12_k_crab", D12SK_K_CRAB)),
             d12_k_kappa=float(mapping.get("d12_k_kappa", D12_K_KAPPA)),
-            d12_psi_max_rad=float(mapping.get("d12_psi_max_rad", D12_PSI_MAX_RAD)),
-            d12_rho_eso=float(mapping.get("d12_rho_eso", D12_RHO_ESO)),
+            d12_psi_max_rad=float(mapping.get("d12_psi_max_rad", D12SK_PSI_MAX_RAD)),
+            d12_rho_eso=float(mapping.get("d12_rho_eso", D12SK_RHO_ESO)),
             rho_eso_scale=float(mapping.get("rho_eso_scale", mapping.get("rho_eso_half", RESIDUAL_RHO_ESO_SCALE))),
             min_rho_eso=float(mapping.get("min_rho_eso", MIN_RHO_ESO)),
             max_rho_eso=float(mapping.get("max_rho_eso", MAX_RHO_ESO)),
-            d12_lead_s=float(mapping.get("d12_lead_s", D12_LEAD_S)),
+            d12_lead_s=float(mapping.get("d12_lead_s", D12SK_LEAD_S)),
             lead_s_scale=float(mapping.get("delta_lead_s_scale", RESIDUAL_LEAD_S_SCALE)),
             min_lead_s=float(mapping.get("min_lead_s", MIN_LEAD_S)),
             max_lead_s=float(mapping.get("max_lead_s", MAX_LEAD_S)),
@@ -453,6 +536,10 @@ class HorizonPolicySnapshot:
             min_rho_eso=self.min_rho_eso,
             min_lead_s=self.min_lead_s,
             max_lead_s=self.max_lead_s,
+            dn_decay=self.dn_decay,
+            max_delta_n_m=self.max_delta_n_m,
+            max_delta_r_radps=self.max_delta_r_radps,
+            max_stage_kappa_psi_rad=self.max_stage_kappa_psi_rad,
         )
 
     def _mlp_forward(self, obs_norm_masked: np.ndarray) -> np.ndarray:
@@ -462,7 +549,7 @@ class HorizonPolicySnapshot:
         return x @ self.weights[-1].T + self.biases[-1]
 
     def predict_raw_action(self, obs_raw: np.ndarray) -> np.ndarray:
-        """Evaluate deterministic clipped [-1, 1]^3 policy action from unnormalized 56-D obs."""
+        """Evaluate deterministic clipped [-1, 1]^{3 or 4} policy action from unnormalized 56-D obs."""
         raw = np.asarray(obs_raw, dtype=np.float64).reshape(self.obs_dim)
         norm = np.clip((raw - self.obs_mean) / np.sqrt(self.obs_var + self.epsilon), -self.clip_obs, self.clip_obs)
         obs_c = norm * self.se2_mask
@@ -481,10 +568,43 @@ class HorizonPolicySnapshot:
         kappa_ahead: float = 0.0,
         base_delta_psi: float | None = None,
     ) -> HorizonShapingAction:
+        if self.mode == "d12sk_residual_4d":
+            if base_delta_psi is None:
+                if state6 is None or gp_trust is None:
+                    raise ValueError("d12sk_residual_4d mode requires either base_delta_psi or (state6, gp_trust)")
+                base_delta_psi, _, _, _ = analytic_d12sk_base(
+                    state6,
+                    gp_trust,
+                    k_crab=self.d12_k_crab,
+                    psi_max_rad=self.d12_psi_max_rad,
+                    rho_eso=self.d12_rho_eso,
+                    lead_s=self.d12_lead_s,
+                    stage_kappa_gain=self.stage_kappa_gain,
+                    frozen_lead_s=self.frozen_lead_s,
+                )
+            return action_v9_to_horizon(
+                raw_act,
+                base_delta_psi=float(base_delta_psi),
+                mode="d12sk_residual_4d",
+                delta_psi_scale=self.delta_psi_scale,
+                max_delta_psi_rad=self.max_delta_psi_rad,
+                delta_n_scale=self.delta_n_scale,
+                max_delta_n_m=self.max_delta_n_m,
+                delta_r_scale=self.delta_r_scale,
+                max_delta_r_radps=self.max_delta_r_radps,
+                stage_kappa_gain=self.stage_kappa_gain,
+                d12_rho_eso=self.d12_rho_eso,
+                d12_lead_s=self.d12_lead_s,
+                lead_s_scale=self.lead_s_scale,
+                min_lead_s=self.min_lead_s,
+                max_lead_s=self.max_lead_s,
+                frozen_lead_s=self.frozen_lead_s,
+            )
         if self.mode != "d12_residual":
             return action_v9_to_horizon(
                 raw_act,
                 residual_mode=False,
+                mode="absolute",
                 delta_psi_scale=self.delta_psi_scale,
             )
         if base_delta_psi is None:
@@ -505,6 +625,7 @@ class HorizonPolicySnapshot:
             raw_act,
             base_delta_psi=float(base_delta_psi),
             residual_mode=True,
+            mode="d12_residual",
             delta_psi_scale=self.delta_psi_scale,
             max_delta_psi_rad=self.max_delta_psi_rad,
             d12_rho_eso=self.d12_rho_eso,
@@ -550,7 +671,7 @@ def export_horizon_policy_snapshot(model, vecnorm: VecNormalize, out_json: Path,
     ]
     rms = vecnorm.obs_rms
     doc = {
-        "schema_version": "p1-horizon-policy-v1",
+        "schema_version": "p1-horizon-policy-v2",
         "obs_contract_version": OBS_V3_CONTRACT_VERSION,
         "obs_dim": OBS_V3_DIM,
         "action_dim": ACTION_V9_DIM,
@@ -563,15 +684,20 @@ def export_horizon_policy_snapshot(model, vecnorm: VecNormalize, out_json: Path,
         "action_parity": ACTION_V9_PARITY.astype(float).tolist(),
         "activation": "tanh",
         "action_mapping": {
-            "mode": "d12_residual",
-            "d12_k_crab": D12_K_CRAB,
-            "d12_k_kappa": D12_K_KAPPA,
-            "d12_psi_max_rad": D12_PSI_MAX_RAD,
-            "d12_rho_eso": D12_RHO_ESO,
-            "d12_lead_s": D12_LEAD_S,
+            "mode": "d12sk_residual_4d",
+            "d12_k_crab": D12SK_K_CRAB,
+            "stage_kappa_gain": D12SK_STAGE_KAPPA_GAIN,
+            "max_stage_kappa_psi_rad": MAX_STAGE_KAPPA_PSI_RAD,
+            "d12_psi_max_rad": D12SK_PSI_MAX_RAD,
+            "d12_rho_eso": D12SK_RHO_ESO,
+            "d12_lead_s": D12SK_LEAD_S,
             "delta_psi_rad_scale": RESIDUAL_DELTA_PSI_SCALE,
             "max_delta_psi_rad": MAX_DELTA_PSI_RAD,
-            "rho_eso_scale": RESIDUAL_RHO_ESO_SCALE,
+            "delta_n_m_scale": RESIDUAL_DELTA_N_SCALE,
+            "max_delta_n_m": MAX_DELTA_N_M,
+            "dn_decay": DEFAULT_DN_DECAY,
+            "delta_r_radps_scale": RESIDUAL_DELTA_R_SCALE,
+            "max_delta_r_radps": MAX_DELTA_R_RADPS,
             "min_rho_eso": MIN_RHO_ESO,
             "max_rho_eso": MAX_RHO_ESO,
             "frozen_lead_s": DEFAULT_FROZEN_LEAD_S,
@@ -586,7 +712,7 @@ def export_horizon_policy_snapshot(model, vecnorm: VecNormalize, out_json: Path,
     out_json.parent.mkdir(parents=True, exist_ok=True)
     out_json.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
 
-    # Verify strict numerical parity & exact Z2 equivariance (raw + composed D12) after export.
+    # Verify strict numerical parity & exact Z2 equivariance (raw + composed 4-D) after export.
     snap = HorizonPolicySnapshot.from_json(out_json)
     rng = np.random.default_rng(12345)
     sample_obs = rng.normal(0.0, 0.5, size=(16, OBS_V3_DIM)).astype(np.float32)
@@ -603,13 +729,16 @@ def export_horizon_policy_snapshot(model, vecnorm: VecNormalize, out_json: Path,
         act_mir = snap.predict_raw_action(obs_mir)
         max_z2_diff = max(max_z2_diff, float(np.max(np.abs(act_mir - act_snap * ACTION_V9_PARITY))))
 
-        base_psi = float(rng.uniform(-D12_PSI_MAX_RAD, D12_PSI_MAX_RAD))
+        base_psi = float(rng.uniform(-D12SK_PSI_MAX_RAD, D12SK_PSI_MAX_RAD))
         h_a = snap.raw_to_horizon_action(act_snap, base_delta_psi=base_psi)
         h_b = snap.raw_to_horizon_action(act_mir, base_delta_psi=-base_psi)
         h_exp = mirror_horizon_action_z2(h_a)
         max_composed_z2_diff = max(
             max_composed_z2_diff,
             abs(h_b.delta_psi_rad - h_exp.delta_psi_rad),
+            abs(h_b.delta_n_m - h_exp.delta_n_m),
+            abs(h_b.delta_r_radps - h_exp.delta_r_radps),
+            abs(h_b.stage_kappa_gain - h_exp.stage_kappa_gain),
             abs(h_b.rho_eso - h_exp.rho_eso),
             abs(h_b.delta_lead_s - h_exp.delta_lead_s),
         )
@@ -694,7 +823,7 @@ class HorizonFusionEnv(gym.Env):
             "q_v": 1.0,
             "q_r": 4.0,
             "r_thrust": 0.08,
-            "r_dthrust": 0.15,
+            "r_dthrust": 0.25,
             "use_mode_energy": True,
             "r_cm": 0.02,
             "r_dm": 0.05,
@@ -917,8 +1046,8 @@ class HorizonFusionEnv(gym.Env):
         base = self._base
         a = np.clip(np.asarray(action, dtype=np.float64).reshape(ACTION_V9_DIM), -1.0, 1.0)
         kappa_ahead = float(self._kappa_preview[self._obs_prog_idx])
-        base_delta_psi, _, _ = analytic_d12_base(self._target_state, self.gp_trust, kappa_ahead)
-        horizon_act = action_v9_to_horizon(a, base_delta_psi=base_delta_psi, residual_mode=True)
+        base_delta_psi, _, _, _ = analytic_d12sk_base(self._target_state, self.gp_trust)
+        horizon_act = action_v9_to_horizon(a, base_delta_psi=base_delta_psi, mode="d12sk_residual_4d")
         ref = base.reference
         path = np.column_stack([ref.xs, ref.ys, ref.psis])
         profile = np.column_stack([ref.v_ref, np.zeros_like(ref.v_ref), ref.r_ref, ref.t])

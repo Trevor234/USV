@@ -69,10 +69,25 @@ class HorizonShapingAction:
     delta_beta_gp: float = 0.0
     rho_eso: float = 1.0
     delta_lead_s: float = 0.0
+    delta_n_m: float = 0.0
+    delta_r_radps: float = 0.0
+    stage_kappa_gain: float = 0.0
 
     def __post_init__(self) -> None:
-        if not all(map(math.isfinite, (self.delta_psi_rad, self.delta_beta_gp,
-                                      self.rho_eso, self.delta_lead_s))):
+        if not all(
+            map(
+                math.isfinite,
+                (
+                    self.delta_psi_rad,
+                    self.delta_beta_gp,
+                    self.rho_eso,
+                    self.delta_lead_s,
+                    self.delta_n_m,
+                    self.delta_r_radps,
+                    self.stage_kappa_gain,
+                ),
+            )
+        ):
             raise ValueError("horizon action components must be finite")
 
 
@@ -83,13 +98,39 @@ class HorizonShapingConfig:
     min_rho_eso: float = 0.5
     min_lead_s: float = 0.0
     max_lead_s: float = 1.2
+    dn_decay: float = 0.98
+    max_delta_n_m: float = 0.25
+    max_delta_r_radps: float = 0.25
+    max_stage_kappa_psi_rad: float = 0.30
 
     def __post_init__(self) -> None:
-        if not all(map(math.isfinite, (self.psi_decay, self.max_delta_psi_rad, self.min_rho_eso,
-                                      self.min_lead_s, self.max_lead_s))):
+        if not all(
+            map(
+                math.isfinite,
+                (
+                    self.psi_decay,
+                    self.max_delta_psi_rad,
+                    self.min_rho_eso,
+                    self.min_lead_s,
+                    self.max_lead_s,
+                    self.dn_decay,
+                    self.max_delta_n_m,
+                    self.max_delta_r_radps,
+                    self.max_stage_kappa_psi_rad,
+                ),
+            )
+        ):
             raise ValueError("horizon config components must be finite")
-        if not (0.0 < self.psi_decay <= 1.0 and self.max_delta_psi_rad >= 0.0
-                and 0.0 < self.min_rho_eso <= 1.0 and 0.0 <= self.min_lead_s <= self.max_lead_s):
+        if not (
+            0.0 < self.psi_decay <= 1.0
+            and self.max_delta_psi_rad >= 0.0
+            and 0.0 < self.min_rho_eso <= 1.0
+            and 0.0 <= self.min_lead_s <= self.max_lead_s
+            and 0.0 < self.dn_decay <= 1.0
+            and self.max_delta_n_m >= 0.0
+            and self.max_delta_r_radps >= 0.0
+            and self.max_stage_kappa_psi_rad >= 0.0
+        ):
             raise ValueError("invalid horizon shaping bounds")
 
 
@@ -97,8 +138,15 @@ _DEFAULT_HORIZON_CONFIG = HorizonShapingConfig()
 
 
 def mirror_horizon_action_z2(action: HorizonShapingAction) -> HorizonShapingAction:
-    return HorizonShapingAction(-action.delta_psi_rad, action.delta_beta_gp,
-                                action.rho_eso, action.delta_lead_s)
+    return HorizonShapingAction(
+        -action.delta_psi_rad,
+        action.delta_beta_gp,
+        action.rho_eso,
+        action.delta_lead_s,
+        -action.delta_n_m,
+        -action.delta_r_radps,
+        action.stage_kappa_gain,
+    )
 
 
 def _valid_smoothstep_bounds(lo: float, hi: float) -> bool:
@@ -658,11 +706,39 @@ def _project_adjacent_segments(
 def _shape_reference_heading(
     ref: np.ndarray, action: HorizonShapingAction | None, config: HorizonShapingConfig,
 ) -> None:
-    if action is not None and action.delta_psi_rad != 0.0:
-        delta = _clip(action.delta_psi_rad, -config.max_delta_psi_rad, config.max_delta_psi_rad)
-        if delta != 0.0:
-            for k in range(ref.shape[1]):
-                ref[2, k] += delta * config.psi_decay ** k
+    if action is None:
+        return
+    delta_psi = (
+        _clip(action.delta_psi_rad, -config.max_delta_psi_rad, config.max_delta_psi_rad)
+        if action.delta_psi_rad != 0.0 else 0.0
+    )
+    delta_n = (
+        _clip(action.delta_n_m, -config.max_delta_n_m, config.max_delta_n_m)
+        if action.delta_n_m != 0.0 else 0.0
+    )
+    delta_r = (
+        _clip(action.delta_r_radps, -config.max_delta_r_radps, config.max_delta_r_radps)
+        if action.delta_r_radps != 0.0 else 0.0
+    )
+    stage_kappa = float(action.stage_kappa_gain)
+    if delta_psi == 0.0 and delta_n == 0.0 and delta_r == 0.0 and stage_kappa == 0.0:
+        return
+    for k in range(ref.shape[1]):
+        # Capture unshaped path tangent & yaw rate before mutating ref for exact Z2 symmetry.
+        psi_path_k = float(ref[2, k])
+        r_path_k = float(ref[5, k])
+        if delta_n != 0.0:
+            dk = delta_n * (config.dn_decay ** k)
+            ref[0, k] += -math.sin(psi_path_k) * dk
+            ref[1, k] += math.cos(psi_path_k) * dk
+        if delta_psi != 0.0:
+            ref[2, k] += delta_psi * (config.psi_decay ** k)
+        if stage_kappa != 0.0:
+            v_k = max(0.25, float(ref[3, k]))
+            kap_k = r_path_k / v_k
+            ref[2, k] += _clip(stage_kappa * kap_k, -config.max_stage_kappa_psi_rad, config.max_stage_kappa_psi_rad)
+        if delta_r != 0.0:
+            ref[5, k] += delta_r
 
 
 def _unwrap_reference_heading(ref: np.ndarray, heading: float) -> None:

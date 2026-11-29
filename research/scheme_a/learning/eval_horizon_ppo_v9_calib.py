@@ -21,6 +21,7 @@ import json
 import math
 import multiprocessing
 from pathlib import Path
+import tempfile
 from time import monotonic
 
 import numpy as np
@@ -119,7 +120,7 @@ def _run_snapshot_case(snapshot_path_str: str, ep: dict, profile: str, regime: s
         horizon_config=snapshot.horizon_config(),
     )
     row[NORM_ENERGY_KEY] = _normalized_energy(row, **hydro_params(energy_contract()))
-    acts = np.asarray(action_log, dtype=np.float64) if action_log else np.zeros((1, 3))
+    acts = np.asarray(action_log, dtype=np.float64) if action_log else np.zeros((1, snapshot.action_dim))
     return {
         "key": [ep["episode_name"], ep["seed"], profile, regime],
         "ticks": row["ticks_executed"],
@@ -203,19 +204,19 @@ def evaluate_snapshots(
     return doc
 
 
-def render_markdown(doc: dict, title: str = "WP-D1a-r2 Pilot Calibration Evaluation (`N = 108` cases)") -> str:
+def render_markdown(doc: dict, title: str = "WP-D1a-r4 Pilot Calibration Evaluation (`N = 108` cases)") -> str:
     c02 = doc["anchors"]["c02"]
     d12 = doc["anchors"]["D12"]
     lines = [
         f"# {title}",
         "",
-        "| Arm / Snapshot | CTE (mm) | $\\Delta$ vs `c02` (mm) | $\\Delta$ vs `D12` (mm) | Progress (m) | `E/m norm` | `TV/step` (N) | Fails | Mean `|a0|, |a1|, |a2|` |",
+        "| Arm / Snapshot | CTE (mm) | $\\Delta$ vs `c02` (mm) | $\\Delta$ vs `D12` (mm) | Progress (m) | `E/m norm` | `TV/step` (N) | Fails | Mean `|a|` |",
         "|---|---:|---:|---:|---:|---:|---:|---:|---|",
     ]
-    rows = [("c02", c02["pooled"], "0.000, 0.000, 0.000"), ("D12", d12["pooled"], "analytic")]
+    rows = [("c02", c02["pooled"], "zero"), ("D12", d12["pooled"], "analytic")]
     for name, item in doc["candidates"].items():
         abs_m = item["action_stats"]["abs_mean"]
-        rows.append((name, item["pooled"], f"{abs_m[0]:.3f}, {abs_m[1]:.3f}, {abs_m[2]:.3f}"))
+        rows.append((name, item["pooled"], ", ".join(f"{v:.3f}" for v in abs_m)))
     for label, m, act_str in rows:
         cte = m[CTE] * 1000.0
         dc02 = (m[CTE] - c02["pooled"][CTE]) * 1000.0
@@ -241,12 +242,26 @@ def render_markdown(doc: dict, title: str = "WP-D1a-r2 Pilot Calibration Evaluat
     return "\n".join(lines) + "\n"
 
 
+def _write_zero_prior_snapshot(out_path: Path, template_json: Path) -> Path:
+    """Create a zero-weight snapshot sharing `template_json`'s mode for exact a=0 prior evaluation."""
+    doc = json.loads(Path(template_json).read_text(encoding="utf-8"))
+    obs_dim = int(doc["obs_dim"])
+    act_dim = int(doc["action_dim"])
+    doc["obs_mean"] = [0.0] * obs_dim
+    doc["obs_var"] = [1.0] * obs_dim
+    doc["actor_layers"] = [{"weight": [[0.0] * obs_dim] * act_dim, "bias": [0.0] * act_dim}]
+    doc["extra_meta"] = {"checkpoint": "zero_prior"}
+    out_path.write_text(json.dumps(doc), encoding="utf-8")
+    return out_path
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--seed", type=int, default=42)
-    parser.add_argument("--run-prefix", default="v9r3_horizon")
+    parser.add_argument("--run-prefix", default="v9r4_horizon")
     parser.add_argument("--out-name", default=None)
     parser.add_argument("--workers", type=int, default=16)
+    parser.add_argument("--include-prior", action=argparse.BooleanOptionalAction, default=True)
     parser.add_argument("--out-dir", type=Path, default=WORKDIR_D / "d1_pilot")
     args = parser.parse_args()
     model_dir = WORKDIR_D / "rl_models" / f"{args.run_prefix}_s{args.seed}"
@@ -258,13 +273,20 @@ def main() -> int:
     if not snapshots:
         raise FileNotFoundError(f"No horizon_policy.json found under {model_dir}")
     out_name = args.out_name or f"pilot_{args.run_prefix}_s{args.seed}_calibration_summary"
-    doc = evaluate_snapshots(
-        snapshots,
-        workers=args.workers,
-        out_dir=args.out_dir,
-        out_name=out_name,
-        title=f"{args.run_prefix} Calibration Evaluation (`seed={args.seed}`, `N = 108` cases)",
-    )
+    first_snap = next(iter(snapshots.values()))
+    prior_label = "D12_sk" if HorizonPolicySnapshot.from_json(first_snap).mode == "d12sk_residual_4d" else "D12_zero"
+    with tempfile.TemporaryDirectory() as td:
+        eval_snaps = dict(snapshots)
+        if args.include_prior:
+            prior_path = _write_zero_prior_snapshot(Path(td) / "zero_prior.json", first_snap)
+            eval_snaps = {prior_label: prior_path, **eval_snaps}
+        doc = evaluate_snapshots(
+            eval_snaps,
+            workers=args.workers,
+            out_dir=args.out_dir,
+            out_name=out_name,
+            title=f"{args.run_prefix} Calibration Evaluation (`seed={args.seed}`, `N = 108` cases)",
+        )
     for name, item in doc["candidates"].items():
         print(f"{name}: cte={item['pooled'][CTE]*1000:.3f}mm prog={item['pooled'][PROGRESS]:.2f}m fails={item['pooled']['solver_failures']}")
     return 0

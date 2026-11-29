@@ -258,7 +258,7 @@ def _export_saved_checkpoint(
 def train_seed(
     *,
     seed: int = 42,
-    run_prefix: str = "v9r3_horizon",
+    run_prefix: str = "v9r4_horizon",
     contract_path: Path = DEFAULT_CONTRACT,
     total_steps: int = 262_144,
     n_envs: int = 16,
@@ -269,7 +269,7 @@ def train_seed(
     lr_floor_frac: float = 0.1,
     clip_range: float = 0.20,
     ent_coef: float = 0.0015,
-    log_std_init: float = -0.9,
+    log_std_init: float = -0.8,
     eval_freq_steps: int = 32_768,
     n_eval_episodes: int = 27,
     device: str = "cuda",
@@ -314,7 +314,7 @@ def train_seed(
     d12_eval = _evaluate_horizon_schedule(eval_env, n_eval_episodes, model=None)
     min_eval_prog_m = float(d12_eval["mean_prog_m"] - 0.35)
     print(
-        f"D12 eval baseline ({n_eval_episodes} eps): cte={d12_eval['mean_cte_mm']:.3f}mm "
+        f"D12_sk eval baseline ({n_eval_episodes} eps): cte={d12_eval['mean_cte_mm']:.3f}mm "
         f"prog={d12_eval['mean_prog_m']:.2f}m (min_eval_prog_m={min_eval_prog_m:.2f}m) "
         f"rew={d12_eval['mean_reward']:.2f}",
         flush=True,
@@ -402,13 +402,13 @@ def train_seed(
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--seed", type=int, default=42)
-    parser.add_argument("--run-prefix", default="v9r3_horizon")
+    parser.add_argument("--run-prefix", default="v9r4_horizon")
     parser.add_argument("--contract", type=Path, default=DEFAULT_CONTRACT)
     parser.add_argument("--total-steps", type=int, default=262_144)
     parser.add_argument("--n-envs", type=int, default=16)
     parser.add_argument("--learning-rate", type=float, default=3.0e-4)
     parser.add_argument("--ent-coef", type=float, default=0.0015)
-    parser.add_argument("--log-std-init", type=float, default=-0.9)
+    parser.add_argument("--log-std-init", type=float, default=-0.8)
     parser.add_argument("--eval-freq-steps", type=int, default=32_768)
     parser.add_argument("--n-eval-episodes", type=int, default=27)
     parser.add_argument("--device", default="cuda")
