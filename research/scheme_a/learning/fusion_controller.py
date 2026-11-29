@@ -63,6 +63,44 @@ class SmoothGateConfig:
             raise ValueError("invalid PPO smooth gate configuration")
 
 
+@dataclass(frozen=True)
+class HorizonShapingAction:
+    delta_psi_rad: float = 0.0
+    delta_beta_gp: float = 0.0
+    rho_eso: float = 1.0
+    delta_lead_s: float = 0.0
+
+    def __post_init__(self) -> None:
+        if not all(map(math.isfinite, (self.delta_psi_rad, self.delta_beta_gp,
+                                      self.rho_eso, self.delta_lead_s))):
+            raise ValueError("horizon action components must be finite")
+
+
+@dataclass(frozen=True)
+class HorizonShapingConfig:
+    psi_decay: float = 1.0
+    max_delta_psi_rad: float = 0.35
+    min_rho_eso: float = 0.5
+    min_lead_s: float = 0.0
+    max_lead_s: float = 1.2
+
+    def __post_init__(self) -> None:
+        if not all(map(math.isfinite, (self.psi_decay, self.max_delta_psi_rad, self.min_rho_eso,
+                                      self.min_lead_s, self.max_lead_s))):
+            raise ValueError("horizon config components must be finite")
+        if not (0.0 < self.psi_decay <= 1.0 and self.max_delta_psi_rad >= 0.0
+                and 0.0 < self.min_rho_eso <= 1.0 and 0.0 <= self.min_lead_s <= self.max_lead_s):
+            raise ValueError("invalid horizon shaping bounds")
+
+
+_DEFAULT_HORIZON_CONFIG = HorizonShapingConfig()
+
+
+def mirror_horizon_action_z2(action: HorizonShapingAction) -> HorizonShapingAction:
+    return HorizonShapingAction(-action.delta_psi_rad, action.delta_beta_gp,
+                                action.rho_eso, action.delta_lead_s)
+
+
 def _valid_smoothstep_bounds(lo: float, hi: float) -> bool:
     return math.isfinite(lo) and math.isfinite(hi) and 0.0 <= lo < hi
 
@@ -491,6 +529,9 @@ def build_frozen_reference(
     search_window_ahead: int = 60,
     return_nearest: bool = False,
     projection_observer: Callable[[int, int, float], None] | None = None,
+    *,
+    horizon_action: HorizonShapingAction | None = None,
+    horizon_config: HorizonShapingConfig | None = None,
 ) -> np.ndarray | tuple[np.ndarray, int]:
     """返回 (6, N+1) 参考：行 = [x, y, psi, v, 0, r]。
 
@@ -503,6 +544,10 @@ def build_frozen_reference(
     lead = -1.0 if lead_s is None else float(lead_s)
     if not math.isfinite(lead) or (lead < 0.0 and lead != -1.0):
         raise ValueError("reference lead must be nonnegative or -1")
+    config = horizon_config or _DEFAULT_HORIZON_CONFIG
+    if horizon_action is not None and horizon_action.delta_lead_s != 0.0:
+        base_lead = max(1, int(offset)) * dt if lead == -1.0 else lead
+        lead = _clip(base_lead + horizon_action.delta_lead_s, config.min_lead_s, config.max_lead_s)
     if search_window_back < 0 or search_window_ahead < 1:
         raise ValueError("reference window requires back >= 0 and ahead >= 1")
 
@@ -549,6 +594,7 @@ def build_frozen_reference(
             ref[0, k], ref[1, k], ref[2, k] = s.x, s.y, s.psi
             ref[3, k], ref[4, k], ref[5, k] = s.v, 0.0, s.r
             j = s.j
+        _shape_reference_heading(ref, horizon_action, config)
         if request_projection:
             _unwrap_reference_heading(ref, float(state6[2]))
         return (ref, nearest) if return_nearest else ref
@@ -576,6 +622,7 @@ def build_frozen_reference(
         else:
             ref[0, k], ref[1, k], ref[2, k] = path[ii][0], path[ii][1], path[ii][2]
         ref[3, k], ref[4, k], ref[5, k] = cruise, 0.0, 0.0
+    _shape_reference_heading(ref, horizon_action, config)
     if request_projection:
         _unwrap_reference_heading(ref, float(state6[2]))
     return (ref, nearest) if return_nearest else ref
@@ -604,6 +651,16 @@ def _project_adjacent_segments(
     return best_i, best_alpha
 
 
+def _shape_reference_heading(
+    ref: np.ndarray, action: HorizonShapingAction | None, config: HorizonShapingConfig,
+) -> None:
+    if action is not None and action.delta_psi_rad != 0.0:
+        delta = _clip(action.delta_psi_rad, -config.max_delta_psi_rad, config.max_delta_psi_rad)
+        if delta != 0.0:
+            for k in range(ref.shape[1]):
+                ref[2, k] += delta * config.psi_decay ** k
+
+
 def _unwrap_reference_heading(ref: np.ndarray, heading: float) -> None:
     for k in range(ref.shape[1]):
         heading += wrap_angle(float(ref[2, k]) - heading)
@@ -616,6 +673,14 @@ def _unwrap_reference_heading(ref: np.ndarray, heading: float) -> None:
 def _validate_gp_residual_scale(scale: float) -> None:
     if not (math.isfinite(scale) and 0.0 <= scale <= 1.0):
         raise ValueError("gp_residual_scale must be finite and in [0, 1]")
+
+
+def _horizon_eso_decay(
+    action: HorizonShapingAction | None, config: HorizonShapingConfig | None,
+) -> float:
+    if action is None or action.rho_eso == 1.0:
+        return 1.0
+    return _clip(action.rho_eso, (config or _DEFAULT_HORIZON_CONFIG).min_rho_eso, 1.0)
 
 
 def build_gp_rollout_guess(
@@ -640,12 +705,15 @@ def build_gp_rollout_guess(
     dob: WorldFrameDOB | None = None,
     return_stage0_std: bool = False,
     gp_residual_scale: float = 1.0,
+    horizon_action: HorizonShapingAction | None = None,
+    horizon_config: HorizonShapingConfig | None = None,
 ) -> (tuple[np.ndarray, np.ndarray] | tuple[np.ndarray, np.ndarray, np.ndarray, int]
       | tuple[np.ndarray, np.ndarray, np.ndarray, int, float]):
     """Return the rollout, including the nominal preview used by Python callers without a GP."""
     from usv_rl.dynamics import USVDynamicModel
 
     _validate_gp_residual_scale(gp_residual_scale)
+    rho_eso = _horizon_eso_decay(horizon_action, horizon_config)
     out_x = np.zeros((6, N_HORIZON + 1), dtype=np.float64)
     out_u = np.zeros((2, N_HORIZON), dtype=np.float64)
     residuals = np.zeros((3, N_HORIZON + 1), dtype=np.float64) if return_eval else None
@@ -700,7 +768,7 @@ def build_gp_rollout_guess(
         if gp_residual_scale != 1.0:
             mean = mean * gp_residual_scale
         if dob is not None and dob.enabled:
-            mean = _add_dob_residual(gp, mean, dob, float(x[2]), dt)
+            mean = _add_dob_residual(gp, mean, dob, float(x[2]), dt, rho_eso ** k)
         if residuals is not None:
             residuals[:, k] = mean
             ood_count += ood
@@ -744,10 +812,13 @@ def _predict_gp_stage(
 
 
 def _add_dob_residual(
-    gp, residual: np.ndarray, dob: WorldFrameDOB, psi: float, dt: float,
+    gp, residual: np.ndarray, dob: WorldFrameDOB, psi: float, dt: float, eso_scale: float = 1.0,
 ) -> np.ndarray:
     bounds = getattr(gp, "clip_bounds", getattr(gp, "residual_clip_bounds", None))
-    combined = residual + dob.stage_velocity_residual(psi, dt)
+    eso = dob.stage_velocity_residual(psi, dt)
+    if eso_scale != 1.0:
+        eso = eso * eso_scale
+    combined = residual + eso
     if bounds is None:
         return np.clip(combined, -0.35, 0.35)
     clips = np.asarray(bounds)
@@ -759,9 +830,12 @@ def evaluate_gp_horizon_with_ood(
     symmetrize_z2: bool = False, smooth_ood: bool = False, smooth_ood_inner_ratio: float = 0.75,
     dt: float = DT, dob: WorldFrameDOB | None = None,
     gp_residual_scale: float = 1.0,
+    horizon_action: HorizonShapingAction | None = None,
+    horizon_config: HorizonShapingConfig | None = None,
 ) -> tuple[np.ndarray, int]:
     """返回 (residuals(3,N+1), ood_stage_count)。训练环境需要 OOD 作为诊断指标。"""
     _validate_gp_residual_scale(gp_residual_scale)
+    rho_eso = _horizon_eso_decay(horizon_action, horizon_config)
     res = np.zeros((3, N_HORIZON + 1), dtype=np.float64)
     ood = 0
     if gp is None and gp_predict is None and (dob is None or not dob.enabled):
@@ -775,7 +849,7 @@ def evaluate_gp_horizon_with_ood(
         if gp_residual_scale != 1.0:
             res[:, k] *= gp_residual_scale
         if dob is not None and dob.enabled:
-            res[:, k] = _add_dob_residual(gp, res[:, k], dob, float(x[2, k]), dt)
+            res[:, k] = _add_dob_residual(gp, res[:, k], dob, float(x[2, k]), dt, rho_eso ** k)
         ood += stage_ood
     res[:, N_HORIZON] = 0.0
     return res, ood
@@ -786,9 +860,12 @@ def evaluate_gp_horizon(
     symmetrize_z2: bool = False, smooth_ood: bool = False, smooth_ood_inner_ratio: float = 0.75,
     dt: float = DT, dob: WorldFrameDOB | None = None,
     gp_residual_scale: float = 1.0,
+    horizon_action: HorizonShapingAction | None = None,
+    horizon_config: HorizonShapingConfig | None = None,
 ) -> np.ndarray:
     """返回 (3, N+1) 残差；末列显式清零（终端阶段不参与动力学）。"""
     _validate_gp_residual_scale(gp_residual_scale)
+    rho_eso = _horizon_eso_decay(horizon_action, horizon_config)
     res = np.zeros((3, N_HORIZON + 1), dtype=np.float64)
     if gp is None and gp_predict is None and (dob is None or not dob.enabled):
         return res
@@ -801,7 +878,7 @@ def evaluate_gp_horizon(
         if gp_residual_scale != 1.0:
             res[:, k] *= gp_residual_scale
         if dob is not None and dob.enabled:
-            res[:, k] = _add_dob_residual(gp, res[:, k], dob, float(x[2, k]), dt)
+            res[:, k] = _add_dob_residual(gp, res[:, k], dob, float(x[2, k]), dt, rho_eso ** k)
     res[:, N_HORIZON] = 0.0
     return res
 
@@ -897,11 +974,16 @@ class FusionController:
             x_gp[3:6] = self.dob.filtered_velocity()
         return self.gp_step_residual(x_gp, u_held)
 
-    def _residual_options(self, scale: float) -> tuple[WorldFrameDOB | None, float]:
+    def _residual_options(
+        self, scale: float, horizon_action: HorizonShapingAction | None = None,
+    ) -> tuple[WorldFrameDOB | None, float]:
         _validate_gp_residual_scale(scale)
         if self.gp_trust is None:
             return self.dob, scale
-        return self.gp_trust.blended_dob(), scale * self.gp_trust.beta_gp
+        beta = self.gp_trust.beta_gp
+        if horizon_action is not None and horizon_action.delta_beta_gp != 0.0:
+            beta = _clip(beta + horizon_action.delta_beta_gp, 0.0, 1.0)
+        return self.gp_trust.blended_dob(), scale * beta
 
     def predict_delayed_state(
         self, x_obs: np.ndarray, u_held: np.ndarray, dt: float = DT, gp_residual_scale: float = 1.0,
@@ -938,8 +1020,10 @@ class FusionController:
         smooth_gate: SmoothGateConfig | None = None,
         projection_observer: Callable[[int, int, float], None] | None = None,
         gp_residual_scale: float = 1.0,
+        horizon_action: HorizonShapingAction | None = None,
+        horizon_config: HorizonShapingConfig | None = None,
     ) -> tuple[np.ndarray, dict[str, Any]]:
-        dob, scale = self._residual_options(gp_residual_scale)
+        dob, scale = self._residual_options(gp_residual_scale, horizon_action)
         if self.monotonic_window and not np.array_equal(path_xypsi, self._progress_path):
             self._progress_path = np.array(path_xypsi, dtype=np.float64, copy=True)
             self._reference_progress = -1
@@ -951,6 +1035,7 @@ class FusionController:
             search_window_back=self.search_window_back, search_window_ahead=self.search_window_ahead,
             return_nearest=self.monotonic_window,
             projection_observer=projection_observer,
+            horizon_action=horizon_action, horizon_config=horizon_config,
         )
         ref, nearest = reference if self.monotonic_window else (reference, -1)
         anchor = np.asarray(anchors, dtype=np.float64).reshape(2)
@@ -959,7 +1044,7 @@ class FusionController:
             prev_x=prev_x, prev_u=prev_u, tick_shift=int(tick_shift),
             dt=DT, t_min=self.t_min, t_max=self.t_max, dt_max=self.dt_max,
             gp_predict=self.gp_predict, return_eval=True, dob=dob, return_stage0_std=True,
-            gp_residual_scale=scale,
+            gp_residual_scale=scale, horizon_action=horizon_action, horizon_config=horizon_config,
             symmetrize_z2=self.symmetrize_z2, smooth_ood=self.smooth_ood,
             smooth_ood_inner_ratio=self.smooth_ood_inner_ratio,
         )
@@ -975,6 +1060,7 @@ class FusionController:
                 self.gp, pred_x, pred_u, self.gp_predict,
                 symmetrize_z2=self.symmetrize_z2, smooth_ood=self.smooth_ood,
                 smooth_ood_inner_ratio=self.smooth_ood_inner_ratio, dob=dob, gp_residual_scale=scale,
+                horizon_action=horizon_action, horizon_config=horizon_config,
             )
             local_approx_diff = float(np.max(np.abs(resid_2[:, :N_HORIZON] - resid[:, :N_HORIZON])))
             if local_approx_diff > self.gp_rti_relinearize_tol:

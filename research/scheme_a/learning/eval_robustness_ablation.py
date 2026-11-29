@@ -13,7 +13,7 @@ import math
 import multiprocessing
 import os
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 import numpy as np
 
@@ -22,7 +22,8 @@ from diagnose_gp_regression import paired_wilcoxon_and_bootstrap
 from eval_fusion_arms import SPLIT_MANIFEST, WORKTREE
 from eval_r2_calib import R2_GP_DIR
 from fusion_controller import (
-    DualHypothesisGpTrustGate, FusionController, GpTrustGateConfig, SmoothGateConfig,
+    DualHypothesisGpTrustGate, FusionController, GpTrustGateConfig, HorizonShapingAction,
+    HorizonShapingConfig, SmoothGateConfig,
     WorldFrameDOB, WorldFrameDOBConfig, load_pooled_gp, reference_window_options,
 )
 from fusion_solver import DEFAULT_LIB_PATH, FusionSolver, FusionSolverError
@@ -378,6 +379,8 @@ def run_robustness_episode(
     reference: tuple[np.ndarray, np.ndarray] | None = None,
     reference_window: tuple[bool, int, int] | None = None,
     keep_projection: bool = False,
+    horizon_policy: Callable[[FusionController, np.ndarray], HorizonShapingAction] | None = None,
+    horizon_config: HorizonShapingConfig | None = None,
 ) -> dict[str, Any]:
     """Run one delayed-control episode with isolated plant and observation paths."""
     if ticks < 1:
@@ -385,6 +388,8 @@ def run_robustness_episode(
     arm = ARMS[arm_name] if arm_override is None else arm_override
     if arm.gp_trust_enabled and arm.controller_type != "nmpc":
         raise ValueError("GP trust gate requires the NMPC controller")
+    if horizon_policy is not None and arm.controller_type != "nmpc":
+        raise ValueError("horizon shaping requires the NMPC controller")
     wrench_level, noise_level = REGIMES[regime_id]
     if wrench is None:
         wrench = ExternalWrenchProfile.from_preset(wrench_level, ep["seed"])
@@ -511,6 +516,9 @@ def run_robustness_episode(
                     prev_obs, prev_executed = x_obs, u_held
                     prev_gp_res = controller.observer_gp_residual(x_obs, u_held)
                 tick_shift = 0 if prev_cmd_tick is None else tick - prev_cmd_tick
+                if horizon_policy is not None:
+                    controller_kwargs["horizon_action"] = horizon_policy(controller, target_state)
+                    controller_kwargs["horizon_config"] = horizon_config
                 try:
                     u_raw, diag = controller.step(
                         target_state, path_xypsi, profile_rows, anchors=u_held, q_pi=q_pi,
