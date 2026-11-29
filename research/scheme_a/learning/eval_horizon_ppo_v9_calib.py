@@ -43,6 +43,7 @@ from probe_horizon_leverage_d0 import (
     TICKS,
     aggregate,
     calibration_cases,
+    curvature_preview,
     energy_contract,
     reference,
     require_calibration_case,
@@ -72,6 +73,7 @@ def _run_snapshot_case(snapshot_path_str: str, ep: dict, profile: str, regime: s
     arcs, kappas = reference_arcs_and_curvature(
         ref_xypsi[:, 0], ref_xypsi[:, 1], ref_prof[:, 0], ref_prof[:, 2],
     )
+    kappa_ahead_arr = curvature_preview(ref_xypsi)
     prog_state = {"idx": 0}
     action_log: list[list[float]] = []
 
@@ -97,9 +99,12 @@ def _run_snapshot_case(snapshot_path_str: str, ep: dict, profile: str, regime: s
         )
         raw_act = snapshot.predict_raw_action(obs)
         action_log.append([float(v) for v in raw_act])
-        from horizon_ppo_v9 import action_v9_to_horizon
-
-        return action_v9_to_horizon(raw_act)
+        return snapshot.raw_to_horizon_action(
+            raw_act,
+            state6=state6,
+            gp_trust=controller.gp_trust,
+            kappa_ahead=float(kappa_ahead_arr[prog_state["idx"]]),
+        )
 
     row = robustness.run_robustness_episode(
         ep,
@@ -111,7 +116,7 @@ def _run_snapshot_case(snapshot_path_str: str, ep: dict, profile: str, regime: s
         arm_override=BASE_ARM,
         reference=(ref_xypsi, ref_prof),
         horizon_policy=policy,
-        horizon_config=DEFAULT_HORIZON_V9_CONFIG,
+        horizon_config=snapshot.horizon_config(),
     )
     row[NORM_ENERGY_KEY] = _normalized_energy(row, **hydro_params(energy_contract()))
     acts = np.asarray(action_log, dtype=np.float64) if action_log else np.zeros((1, 3))
@@ -139,6 +144,8 @@ def evaluate_snapshots(
     *,
     workers: int = 16,
     out_dir: Path | None = None,
+    out_name: str = "pilot_r2_s42_calibration_summary",
+    title: str = "WP-D1a-r2 Pilot Calibration Evaluation (`N = 108` cases)",
 ) -> dict:
     t0 = monotonic()
     cases = calibration_cases()
@@ -167,6 +174,7 @@ def evaluate_snapshots(
         candidates_summary[name] = {
             "snapshot_path": str(snapshots[name]),
             "snapshot_sha256": HorizonPolicySnapshot.from_json(snapshots[name]).sha256,
+            "mode": HorizonPolicySnapshot.from_json(snapshots[name]).mode,
             "pooled": aggregate(rows),
             "profiles": {p: aggregate([r for r in rows if r["key"][2] == p]) for p in PROFILES},
             "regimes": {reg: aggregate([r for r in rows if r["key"][3] == reg]) for reg in REGIMES},
@@ -190,16 +198,16 @@ def evaluate_snapshots(
     }
     if out_dir is not None:
         out_dir.mkdir(parents=True, exist_ok=True)
-        write_json(out_dir / "pilot_s42_calibration_summary.json", doc)
-        write_atomic(out_dir / "pilot_s42_calibration_summary.md", render_markdown(doc))
+        write_json(out_dir / f"{out_name}.json", doc)
+        write_atomic(out_dir / f"{out_name}.md", render_markdown(doc, title=title))
     return doc
 
 
-def render_markdown(doc: dict) -> str:
+def render_markdown(doc: dict, title: str = "WP-D1a-r2 Pilot Calibration Evaluation (`N = 108` cases)") -> str:
     c02 = doc["anchors"]["c02"]
     d12 = doc["anchors"]["D12"]
     lines = [
-        "# WP-D1a Pilot Calibration Evaluation (`seed=42`, `N = 108` cases)",
+        f"# {title}",
         "",
         "| Arm / Snapshot | CTE (mm) | $\\Delta$ vs `c02` (mm) | $\\Delta$ vs `D12` (mm) | Progress (m) | `E/m norm` | `TV/step` (N) | Fails | Mean `|a0|, |a1|, |a2|` |",
         "|---|---:|---:|---:|---:|---:|---:|---:|---|",
@@ -236,10 +244,12 @@ def render_markdown(doc: dict) -> str:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--run-prefix", default="v9r2_horizon")
+    parser.add_argument("--out-name", default=None)
     parser.add_argument("--workers", type=int, default=16)
     parser.add_argument("--out-dir", type=Path, default=WORKDIR_D / "d1_pilot")
     args = parser.parse_args()
-    model_dir = WORKDIR_D / "rl_models" / f"v9_horizon_s{args.seed}"
+    model_dir = WORKDIR_D / "rl_models" / f"{args.run_prefix}_s{args.seed}"
     snapshots = {}
     for ckpt in ("best", "final"):
         p = model_dir / ckpt / "horizon_policy.json"
@@ -247,7 +257,14 @@ def main() -> int:
             snapshots[f"s{args.seed}_{ckpt}"] = p
     if not snapshots:
         raise FileNotFoundError(f"No horizon_policy.json found under {model_dir}")
-    doc = evaluate_snapshots(snapshots, workers=args.workers, out_dir=args.out_dir)
+    out_name = args.out_name or f"pilot_{args.run_prefix}_s{args.seed}_calibration_summary"
+    doc = evaluate_snapshots(
+        snapshots,
+        workers=args.workers,
+        out_dir=args.out_dir,
+        out_name=out_name,
+        title=f"{args.run_prefix} Calibration Evaluation (`seed={args.seed}`, `N = 108` cases)",
+    )
     for name, item in doc["candidates"].items():
         print(f"{name}: cte={item['pooled'][CTE]*1000:.3f}mm prog={item['pooled'][PROGRESS]:.2f}m fails={item['pooled']['solver_failures']}")
     return 0

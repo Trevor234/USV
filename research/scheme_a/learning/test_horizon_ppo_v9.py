@@ -13,6 +13,9 @@ from horizon_ppo_v9 import (
     ACTION_V9_DIM,
     ACTION_V9_PARITY,
     C02_TRUST_CONFIG,
+    D12_LEAD_S,
+    D12_RHO_ESO,
+    DEFAULT_FROZEN_LEAD_S,
     DEFAULT_HORIZON_V9_CONFIG,
     EquivariantHorizonPolicy,
     HorizonFusionEnv,
@@ -21,6 +24,7 @@ from horizon_ppo_v9 import (
     OBS_V3_DIM,
     SymmetricVecNormalizeV3,
     action_v9_to_horizon,
+    analytic_d12_base,
     canonicalize_se2_v3_np,
     compose_observation_v3,
     export_horizon_policy_snapshot,
@@ -84,15 +88,61 @@ def test_compose_observation_v3_z2_reflection_and_se2_invariance():
 
 
 def test_action_v9_mapping_and_z2_parity():
+    # Residual mode around base_delta_psi = 0.08: a=0 -> D12 center (0.08, 0.98, 0.20 - 0.26).
+    base_psi = 0.08
+    h_zero = action_v9_to_horizon(np.zeros(3), base_delta_psi=base_psi, residual_mode=True)
+    assert abs(h_zero.delta_psi_rad - base_psi) < 1e-12
+    assert abs(h_zero.rho_eso - D12_RHO_ESO) < 1e-12
+    assert abs(h_zero.delta_lead_s - (D12_LEAD_S - DEFAULT_FROZEN_LEAD_S)) < 1e-12
+
     a = np.array([0.4, -0.5, 0.25])
-    h = action_v9_to_horizon(a)
-    assert abs(h.delta_psi_rad - 0.14) < 1e-12
-    assert abs(h.delta_beta_gp) == 0.0
-    assert abs(h.rho_eso - 0.94) < 1e-12
-    assert abs(h.delta_lead_s - 0.03) < 1e-12
-    h_mir = action_v9_to_horizon(a * ACTION_V9_PARITY)
-    assert h_mir == mirror_horizon_action_z2(h)
+    h = action_v9_to_horizon(a, base_delta_psi=base_psi, residual_mode=True)
+    assert abs(h.delta_psi_rad - (base_psi + 0.08)) < 1e-12
+    assert abs(h.rho_eso - (0.98 - 0.02)) < 1e-12
+    assert abs(h.delta_lead_s - (0.22 - DEFAULT_FROZEN_LEAD_S)) < 1e-12
+    h_mir = action_v9_to_horizon(a * ACTION_V9_PARITY, base_delta_psi=-base_psi, residual_mode=True)
+    assert abs(h_mir.delta_psi_rad - mirror_horizon_action_z2(h).delta_psi_rad) < 1e-12
+    assert abs(h_mir.rho_eso - mirror_horizon_action_z2(h).rho_eso) < 1e-12
+    assert abs(h_mir.delta_lead_s - mirror_horizon_action_z2(h).delta_lead_s) < 1e-12
     assert DEFAULT_HORIZON_V9_CONFIG.min_rho_eso <= h.rho_eso <= 1.0
+
+    # Legacy absolute mode remains supported cleanly.
+    h_abs = action_v9_to_horizon(a, residual_mode=False)
+    assert abs(h_abs.delta_psi_rad - 0.14) < 1e-12
+    assert action_v9_to_horizon(a * ACTION_V9_PARITY, residual_mode=False) == mirror_horizon_action_z2(h_abs)
+
+
+def test_analytic_d12_base_and_composed_z2_equivariance():
+    hydro = HydroParams()
+    trust_a = DualHypothesisGpTrustGate(hydro, LOCKED_WF_ESO_CONFIG, C02_TRUST_CONFIG)
+    trust_b = DualHypothesisGpTrustGate(hydro, LOCKED_WF_ESO_CONFIG, C02_TRUST_CONFIG)
+    prev_s = np.array([1.0, 0.2, 0.15, 0.65, 0.04, -0.08])
+    curr_s = np.array([1.15, 0.24, 0.13, 0.68, 0.03, -0.06])
+    prev_u = np.array([4.2, 6.1])
+    gp_h1 = np.array([0.005, -0.004, 0.012])
+    state_refl = np.array([1.0, -1.0, -1.0, 1.0, -1.0, -1.0])
+    assert trust_a.update(prev_s, prev_u, curr_s, gp_h1, 0.2)
+    assert trust_b.update(
+        prev_s * state_refl,
+        np.array([prev_u[1], prev_u[0]]),
+        curr_s * state_refl,
+        gp_h1 * np.array([1.0, -1.0, -1.0]),
+        0.2,
+    )
+    kappa = 0.22
+    base_a = analytic_d12_base(curr_s, trust_a, kappa)
+    base_b = analytic_d12_base(curr_s * state_refl, trust_b, -kappa)
+    assert abs(base_b[0] + base_a[0]) < 1e-12
+    assert base_a[1] == D12_RHO_ESO and base_b[1] == D12_RHO_ESO
+    assert abs(base_a[2] - (D12_LEAD_S - DEFAULT_FROZEN_LEAD_S)) < 1e-12
+
+    raw_a = np.array([0.65, -0.35, 0.4])
+    h_a = action_v9_to_horizon(raw_a, base_delta_psi=base_a[0], residual_mode=True)
+    h_b = action_v9_to_horizon(raw_a * ACTION_V9_PARITY, base_delta_psi=base_b[0], residual_mode=True)
+    h_exp = mirror_horizon_action_z2(h_a)
+    assert abs(h_b.delta_psi_rad - h_exp.delta_psi_rad) < 1e-12
+    assert abs(h_b.rho_eso - h_exp.rho_eso) < 1e-12
+    assert abs(h_b.delta_lead_s - h_exp.delta_lead_s) < 1e-12
 
 
 def test_equivariant_policy_and_snapshot_export_parity(tmp_path):
@@ -137,13 +187,16 @@ def test_equivariant_policy_and_snapshot_export_parity(tmp_path):
         torch.testing.assert_close(v_mir, v_obs, atol=1e-6, rtol=1e-6)
         torch.testing.assert_close(m_rot, m_obs, atol=1e-6, rtol=1e-6)
         torch.testing.assert_close(v_rot, v_obs, atol=1e-6, rtol=1e-6)
+        assert float(torch.max(torch.abs(m_obs)).item()) < 0.05
 
         snap_path = tmp_path / "horizon_policy.json"
         meta = export_horizon_policy_snapshot(model, vn, snap_path)
         assert meta["max_torch_diff"] < 1e-5
         assert meta["max_z2_diff"] < 1e-12
+        assert meta["max_composed_z2_diff"] < 1e-12
         snap = HorizonPolicySnapshot.from_json(snap_path)
         assert snap.sha256 == meta["sha256"]
+        assert snap.mode == "d12_residual"
     finally:
         vn.close()
 
@@ -170,5 +223,34 @@ def test_horizon_fusion_env_rollout_all_mismatch_buckets(bucket):
             assert np.isfinite(reward)
             assert step_info["solver_ok"] is True
             assert 0.0 <= step_info["beta_gp"] <= 1.0
+    finally:
+        env.close()
+
+
+def test_horizon_fusion_env_1tick_hold_and_deterministic_eval_cycle():
+    schedule = [("nominal", "W1", "N1", 701), ("positive", "W2", "N2", 702)]
+    env = HorizonFusionEnv(
+        contract_path=CONTRACT,
+        gp_snapshot=GP_POOLED,
+        maneuver_seconds=10.0,
+        eval_schedule=schedule,
+    )
+    try:
+        obs0_a, info0 = env.reset(seed=999)
+        _, _, _, _, step0 = env.step(np.zeros(ACTION_V9_DIM, dtype=np.float32))
+        np.testing.assert_allclose(step0["applied_thrust"], np.zeros(2), atol=1e-12)
+        queued0 = step0["queued_thrust"]
+        assert np.allclose(queued0, env.controller.last_committed_anchor)
+
+        _, _, _, _, step1 = env.step(np.zeros(ACTION_V9_DIM, dtype=np.float32))
+        np.testing.assert_allclose(step1["applied_thrust"], queued0, atol=1e-12)
+
+        # Next episode in schedule advances to positive / W2 / N2, then reset_eval_cycle replays ep0 bit-for-bit.
+        _, info1 = env.reset(seed=999)
+        assert info0["mismatch_bucket"] == "nominal" and info1["mismatch_bucket"] == "positive"
+        env.reset_eval_cycle()
+        obs0_b, info0_b = env.reset(seed=1234)
+        np.testing.assert_array_equal(obs0_a, obs0_b)
+        assert info0_b["mismatch_bucket"] == "nominal"
     finally:
         env.close()

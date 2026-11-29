@@ -35,6 +35,7 @@ from fusion_controller import (
     HorizonShapingAction,
     HorizonShapingConfig,
     WorldFrameDOBConfig,
+    mirror_horizon_action_z2,
     reference_window_options,
 )
 from fusion_solver import FusionSolver, FusionSolverError
@@ -45,6 +46,7 @@ from ppo_proposal_node import (
     compose_observation_scheme_a,
     reference_arcs_and_curvature,
 )
+from probe_horizon_leverage_d0 import curvature_preview
 from usv_rl.dynamics import HydroParams, USVDynamicModel
 from usv_rl.envs.reward import TrackingCostParams
 from usv_rl.observation import apply_thrust_limits
@@ -76,7 +78,22 @@ OBS_V3_PERM_MATRIX[41:43, 41:43] = np.array([[0.0, 1.0], [1.0, 0.0]], dtype=np.f
 ACTION_V9_PARITY = np.array([-1.0, 1.0, 1.0], dtype=np.float32)
 
 DEFAULT_FROZEN_LEAD_S = 0.26
+D12_K_CRAB = 0.05
+D12_K_KAPPA = 0.50
+D12_PSI_MAX_RAD = 0.25
+D12_RHO_ESO = 0.98
+D12_LEAD_S = 0.20
+
 MAX_DELTA_PSI_RAD = 0.35
+RESIDUAL_DELTA_PSI_SCALE = 0.20
+MIN_RHO_ESO = 0.92
+MAX_RHO_ESO = 1.00
+RESIDUAL_RHO_ESO_SCALE = 0.04
+MIN_LEAD_S = 0.14
+MAX_LEAD_S = 0.34
+RESIDUAL_LEAD_S_SCALE = 0.08
+
+# Legacy absolute mapping constants (used only when loading pre-r2 snapshots without "mode").
 RHO_ESO_MID = 0.96
 RHO_ESO_HALF = 0.04
 MAX_DELTA_LEAD_S = 0.12
@@ -84,9 +101,9 @@ MAX_DELTA_LEAD_S = 0.12
 DEFAULT_HORIZON_V9_CONFIG = HorizonShapingConfig(
     psi_decay=1.0,
     max_delta_psi_rad=MAX_DELTA_PSI_RAD,
-    min_rho_eso=RHO_ESO_MID - RHO_ESO_HALF,
-    min_lead_s=round(DEFAULT_FROZEN_LEAD_S - MAX_DELTA_LEAD_S, 6),
-    max_lead_s=round(DEFAULT_FROZEN_LEAD_S + MAX_DELTA_LEAD_S, 6),
+    min_rho_eso=MIN_RHO_ESO,
+    min_lead_s=MIN_LEAD_S,
+    max_lead_s=MAX_LEAD_S,
 )
 
 C02_TRUST_CONFIG = GpTrustGateConfig(
@@ -137,12 +154,57 @@ def symmetrize_obs_v3_rms(rms: RunningMeanStd) -> None:
     rms.var[41:43] = rms.var[41:43].mean()
 
 
-def action_v9_to_horizon(action: np.ndarray) -> HorizonShapingAction:
+def analytic_d12_base(
+    state6: np.ndarray,
+    gp_trust: DualHypothesisGpTrustGate,
+    kappa_ahead: float,
+    *,
+    k_crab: float = D12_K_CRAB,
+    k_kappa: float = D12_K_KAPPA,
+    psi_max_rad: float = D12_PSI_MAX_RAD,
+    rho_eso: float = D12_RHO_ESO,
+    lead_s: float = D12_LEAD_S,
+    frozen_lead_s: float = DEFAULT_FROZEN_LEAD_S,
+) -> tuple[float, float, float]:
+    """Return exact WP-D0 D12 physics prior `(base_delta_psi_rad, rho_eso, delta_lead_s)`."""
+    psi = float(state6[2])
+    fx_w, fy_w = (float(v) for v in gp_trust.force_world)
+    w_bv = -math.sin(psi) * fx_w + math.cos(psi) * fy_w
+    raw_psi = k_crab * w_bv + k_kappa * float(kappa_ahead)
+    base_delta_psi = max(-psi_max_rad, min(psi_max_rad, raw_psi))
+    return base_delta_psi, float(rho_eso), float(lead_s - frozen_lead_s)
+
+
+def action_v9_to_horizon(
+    action: np.ndarray,
+    *,
+    base_delta_psi: float = 0.0,
+    residual_mode: bool = True,
+    delta_psi_scale: float | None = None,
+    max_delta_psi_rad: float = MAX_DELTA_PSI_RAD,
+    d12_rho_eso: float = D12_RHO_ESO,
+    rho_eso_scale: float = RESIDUAL_RHO_ESO_SCALE,
+    min_rho_eso: float = MIN_RHO_ESO,
+    max_rho_eso: float = MAX_RHO_ESO,
+    d12_lead_s: float = D12_LEAD_S,
+    lead_s_scale: float = RESIDUAL_LEAD_S_SCALE,
+    min_lead_s: float = MIN_LEAD_S,
+    max_lead_s: float = MAX_LEAD_S,
+    frozen_lead_s: float = DEFAULT_FROZEN_LEAD_S,
+) -> HorizonShapingAction:
     """Map normalized `a in [-1, 1]^3` to typed `HorizonShapingAction`."""
     a = np.clip(np.asarray(action, dtype=np.float64).reshape(ACTION_V9_DIM), -1.0, 1.0)
-    delta_psi = MAX_DELTA_PSI_RAD * float(a[0])
-    rho_eso = RHO_ESO_MID + RHO_ESO_HALF * float(a[1])
-    delta_lead = MAX_DELTA_LEAD_S * float(a[2])
+    if residual_mode:
+        psi_scale = RESIDUAL_DELTA_PSI_SCALE if delta_psi_scale is None else float(delta_psi_scale)
+        delta_psi = max(-max_delta_psi_rad, min(max_delta_psi_rad, float(base_delta_psi) + psi_scale * float(a[0])))
+        rho_eso = max(min_rho_eso, min(max_rho_eso, float(d12_rho_eso) + float(rho_eso_scale) * float(a[1])))
+        lead_s = max(min_lead_s, min(max_lead_s, float(d12_lead_s) + float(lead_s_scale) * float(a[2])))
+        delta_lead = lead_s - float(frozen_lead_s)
+    else:
+        psi_scale = MAX_DELTA_PSI_RAD if delta_psi_scale is None else float(delta_psi_scale)
+        delta_psi = psi_scale * float(a[0])
+        rho_eso = RHO_ESO_MID + RHO_ESO_HALF * float(a[1])
+        delta_lead = MAX_DELTA_LEAD_S * float(a[2])
     return HorizonShapingAction(
         delta_psi_rad=delta_psi,
         delta_beta_gp=0.0,
@@ -259,6 +321,10 @@ class EquivariantHorizonPolicy(ActorCriticPolicy):
         self.register_buffer("se2_mask", torch.tensor(OBS_V3_SE2_MASK))
         self.register_buffer("z2_perm_mat", torch.tensor(OBS_V3_PERM_MATRIX))
         self.register_buffer("action_parity_vec", torch.tensor(ACTION_V9_PARITY))
+        # Initialize residual head near zero so training begins smoothly on top of D12.
+        nn.init.orthogonal_(self.action_net.weight, gain=0.01)
+        if self.action_net.bias is not None:
+            nn.init.zeros_(self.action_net.bias)
 
     def _equivariant_latent(self, obs: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         obs_c = obs * self.se2_mask
@@ -319,6 +385,21 @@ class HorizonPolicySnapshot:
     action_parity: np.ndarray
     weights: tuple[np.ndarray, ...]
     biases: tuple[np.ndarray, ...]
+    mode: str = "d12_residual"
+    max_delta_psi_rad: float = MAX_DELTA_PSI_RAD
+    delta_psi_scale: float = RESIDUAL_DELTA_PSI_SCALE
+    d12_k_crab: float = D12_K_CRAB
+    d12_k_kappa: float = D12_K_KAPPA
+    d12_psi_max_rad: float = D12_PSI_MAX_RAD
+    d12_rho_eso: float = D12_RHO_ESO
+    rho_eso_scale: float = RESIDUAL_RHO_ESO_SCALE
+    min_rho_eso: float = MIN_RHO_ESO
+    max_rho_eso: float = MAX_RHO_ESO
+    d12_lead_s: float = D12_LEAD_S
+    lead_s_scale: float = RESIDUAL_LEAD_S_SCALE
+    min_lead_s: float = MIN_LEAD_S
+    max_lead_s: float = MAX_LEAD_S
+    frozen_lead_s: float = DEFAULT_FROZEN_LEAD_S
     sha256: str = ""
 
     @classmethod
@@ -332,6 +413,9 @@ class HorizonPolicySnapshot:
         layers = doc["actor_layers"]
         weights = tuple(np.asarray(layer["weight"], dtype=np.float64) for layer in layers)
         biases = tuple(np.asarray(layer["bias"], dtype=np.float64) for layer in layers)
+        mapping = doc.get("action_mapping", {})
+        mode = str(mapping.get("mode", "absolute"))
+        default_psi_scale = RESIDUAL_DELTA_PSI_SCALE if mode == "d12_residual" else MAX_DELTA_PSI_RAD
         return cls(
             obs_dim=int(doc["obs_dim"]),
             action_dim=int(doc["action_dim"]),
@@ -344,7 +428,31 @@ class HorizonPolicySnapshot:
             action_parity=np.asarray(doc["action_parity"], dtype=np.float64),
             weights=weights,
             biases=biases,
+            mode=mode,
+            max_delta_psi_rad=float(mapping.get("max_delta_psi_rad", MAX_DELTA_PSI_RAD)),
+            delta_psi_scale=float(mapping.get("delta_psi_rad_scale", default_psi_scale)),
+            d12_k_crab=float(mapping.get("d12_k_crab", D12_K_CRAB)),
+            d12_k_kappa=float(mapping.get("d12_k_kappa", D12_K_KAPPA)),
+            d12_psi_max_rad=float(mapping.get("d12_psi_max_rad", D12_PSI_MAX_RAD)),
+            d12_rho_eso=float(mapping.get("d12_rho_eso", D12_RHO_ESO)),
+            rho_eso_scale=float(mapping.get("rho_eso_scale", mapping.get("rho_eso_half", RESIDUAL_RHO_ESO_SCALE))),
+            min_rho_eso=float(mapping.get("min_rho_eso", MIN_RHO_ESO)),
+            max_rho_eso=float(mapping.get("max_rho_eso", MAX_RHO_ESO)),
+            d12_lead_s=float(mapping.get("d12_lead_s", D12_LEAD_S)),
+            lead_s_scale=float(mapping.get("delta_lead_s_scale", RESIDUAL_LEAD_S_SCALE)),
+            min_lead_s=float(mapping.get("min_lead_s", MIN_LEAD_S)),
+            max_lead_s=float(mapping.get("max_lead_s", MAX_LEAD_S)),
+            frozen_lead_s=float(mapping.get("frozen_lead_s", DEFAULT_FROZEN_LEAD_S)),
             sha256=hashlib.sha256(raw_bytes).hexdigest(),
+        )
+
+    def horizon_config(self) -> HorizonShapingConfig:
+        return HorizonShapingConfig(
+            psi_decay=1.0,
+            max_delta_psi_rad=self.max_delta_psi_rad,
+            min_rho_eso=self.min_rho_eso,
+            min_lead_s=self.min_lead_s,
+            max_lead_s=self.max_lead_s,
         )
 
     def _mlp_forward(self, obs_norm_masked: np.ndarray) -> np.ndarray:
@@ -364,8 +472,69 @@ class HorizonPolicySnapshot:
         mean = 0.5 * (mean_c + mean_m * self.action_parity)
         return np.clip(mean, -1.0, 1.0)
 
-    def predict_horizon_action(self, obs_raw: np.ndarray) -> HorizonShapingAction:
-        return action_v9_to_horizon(self.predict_raw_action(obs_raw))
+    def raw_to_horizon_action(
+        self,
+        raw_act: np.ndarray,
+        *,
+        state6: np.ndarray | None = None,
+        gp_trust: DualHypothesisGpTrustGate | None = None,
+        kappa_ahead: float = 0.0,
+        base_delta_psi: float | None = None,
+    ) -> HorizonShapingAction:
+        if self.mode != "d12_residual":
+            return action_v9_to_horizon(
+                raw_act,
+                residual_mode=False,
+                delta_psi_scale=self.delta_psi_scale,
+            )
+        if base_delta_psi is None:
+            if state6 is None or gp_trust is None:
+                raise ValueError("d12_residual mode requires either base_delta_psi or (state6, gp_trust)")
+            base_delta_psi, _, _ = analytic_d12_base(
+                state6,
+                gp_trust,
+                kappa_ahead,
+                k_crab=self.d12_k_crab,
+                k_kappa=self.d12_k_kappa,
+                psi_max_rad=self.d12_psi_max_rad,
+                rho_eso=self.d12_rho_eso,
+                lead_s=self.d12_lead_s,
+                frozen_lead_s=self.frozen_lead_s,
+            )
+        return action_v9_to_horizon(
+            raw_act,
+            base_delta_psi=float(base_delta_psi),
+            residual_mode=True,
+            delta_psi_scale=self.delta_psi_scale,
+            max_delta_psi_rad=self.max_delta_psi_rad,
+            d12_rho_eso=self.d12_rho_eso,
+            rho_eso_scale=self.rho_eso_scale,
+            min_rho_eso=self.min_rho_eso,
+            max_rho_eso=self.max_rho_eso,
+            d12_lead_s=self.d12_lead_s,
+            lead_s_scale=self.lead_s_scale,
+            min_lead_s=self.min_lead_s,
+            max_lead_s=self.max_lead_s,
+            frozen_lead_s=self.frozen_lead_s,
+        )
+
+    def predict_horizon_action(
+        self,
+        obs_raw: np.ndarray,
+        *,
+        state6: np.ndarray | None = None,
+        gp_trust: DualHypothesisGpTrustGate | None = None,
+        kappa_ahead: float = 0.0,
+        base_delta_psi: float | None = None,
+    ) -> HorizonShapingAction:
+        raw_act = self.predict_raw_action(obs_raw)
+        return self.raw_to_horizon_action(
+            raw_act,
+            state6=state6,
+            gp_trust=gp_trust,
+            kappa_ahead=kappa_ahead,
+            base_delta_psi=base_delta_psi,
+        )
 
 
 def export_horizon_policy_snapshot(model, vecnorm: VecNormalize, out_json: Path, extra_meta: dict | None = None) -> dict:
@@ -394,11 +563,21 @@ def export_horizon_policy_snapshot(model, vecnorm: VecNormalize, out_json: Path,
         "action_parity": ACTION_V9_PARITY.astype(float).tolist(),
         "activation": "tanh",
         "action_mapping": {
-            "delta_psi_rad_scale": MAX_DELTA_PSI_RAD,
-            "rho_eso_mid": RHO_ESO_MID,
-            "rho_eso_half": RHO_ESO_HALF,
+            "mode": "d12_residual",
+            "d12_k_crab": D12_K_CRAB,
+            "d12_k_kappa": D12_K_KAPPA,
+            "d12_psi_max_rad": D12_PSI_MAX_RAD,
+            "d12_rho_eso": D12_RHO_ESO,
+            "d12_lead_s": D12_LEAD_S,
+            "delta_psi_rad_scale": RESIDUAL_DELTA_PSI_SCALE,
+            "max_delta_psi_rad": MAX_DELTA_PSI_RAD,
+            "rho_eso_scale": RESIDUAL_RHO_ESO_SCALE,
+            "min_rho_eso": MIN_RHO_ESO,
+            "max_rho_eso": MAX_RHO_ESO,
             "frozen_lead_s": DEFAULT_FROZEN_LEAD_S,
-            "delta_lead_s_scale": MAX_DELTA_LEAD_S,
+            "delta_lead_s_scale": RESIDUAL_LEAD_S_SCALE,
+            "min_lead_s": MIN_LEAD_S,
+            "max_lead_s": MAX_LEAD_S,
         },
         "actor_layers": layers,
         "extra_meta": extra_meta or {},
@@ -407,14 +586,15 @@ def export_horizon_policy_snapshot(model, vecnorm: VecNormalize, out_json: Path,
     out_json.parent.mkdir(parents=True, exist_ok=True)
     out_json.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
 
-    # Verify strict numerical parity & exact Z2 equivariance immediately after export.
+    # Verify strict numerical parity & exact Z2 equivariance (raw + composed D12) after export.
     snap = HorizonPolicySnapshot.from_json(out_json)
     rng = np.random.default_rng(12345)
     sample_obs = rng.normal(0.0, 0.5, size=(16, OBS_V3_DIM)).astype(np.float32)
     sample_obs[:, 47] = np.clip(rng.uniform(0.0, 1.0, size=16), 0.0, 1.0)
     max_torch_diff = 0.0
     max_z2_diff = 0.0
-    for obs_row in sample_obs:
+    max_composed_z2_diff = 0.0
+    for idx, obs_row in enumerate(sample_obs):
         obs_norm = vecnorm.normalize_obs(obs_row)
         act_torch, _ = model.predict(obs_norm, deterministic=True)
         act_snap = snap.predict_raw_action(obs_row)
@@ -422,9 +602,29 @@ def export_horizon_policy_snapshot(model, vecnorm: VecNormalize, out_json: Path,
         obs_mir = mirror_obs_v3_np(obs_row.astype(np.float64))
         act_mir = snap.predict_raw_action(obs_mir)
         max_z2_diff = max(max_z2_diff, float(np.max(np.abs(act_mir - act_snap * ACTION_V9_PARITY))))
-    if max_torch_diff > 1e-5 or max_z2_diff > 1e-12:
-        raise RuntimeError(f"Export check failed: torch_diff={max_torch_diff}, z2_diff={max_z2_diff}")
-    return {"path": str(out_json), "sha256": snap.sha256, "max_torch_diff": max_torch_diff, "max_z2_diff": max_z2_diff}
+
+        base_psi = float(rng.uniform(-D12_PSI_MAX_RAD, D12_PSI_MAX_RAD))
+        h_a = snap.raw_to_horizon_action(act_snap, base_delta_psi=base_psi)
+        h_b = snap.raw_to_horizon_action(act_mir, base_delta_psi=-base_psi)
+        h_exp = mirror_horizon_action_z2(h_a)
+        max_composed_z2_diff = max(
+            max_composed_z2_diff,
+            abs(h_b.delta_psi_rad - h_exp.delta_psi_rad),
+            abs(h_b.rho_eso - h_exp.rho_eso),
+            abs(h_b.delta_lead_s - h_exp.delta_lead_s),
+        )
+    if max_torch_diff > 1e-5 or max_z2_diff > 1e-12 or max_composed_z2_diff > 1e-12:
+        raise RuntimeError(
+            f"Export check failed: torch_diff={max_torch_diff}, z2_diff={max_z2_diff}, "
+            f"composed_z2_diff={max_composed_z2_diff}"
+        )
+    return {
+        "path": str(out_json),
+        "sha256": snap.sha256,
+        "max_torch_diff": max_torch_diff,
+        "max_z2_diff": max_z2_diff,
+        "max_composed_z2_diff": max_composed_z2_diff,
+    }
 
 
 def _sample_mismatch_hydro(base: HydroParams, bucket: str, rng: np.random.Generator) -> HydroParams:
@@ -469,8 +669,9 @@ class HorizonFusionEnv(gym.Env):
         wrench_levels: tuple[str, ...] = ("W0", "W1", "W2"),
         noise_levels: tuple[str, ...] = ("N0", "N1", "N2"),
         mismatch_buckets: tuple[str, ...] = ("positive", "nominal", "negative"),
-        action_smooth_weight: float = 0.15,
-        surge_lag_weight: float = 2.0,
+        action_smooth_weight: float = 0.02,
+        surge_lag_weight: float = 15.0,
+        eval_schedule: list[tuple[str, str, str, int]] | None = None,
         **env_kwargs: Any,
     ) -> None:
         super().__init__()
@@ -485,9 +686,9 @@ class HorizonFusionEnv(gym.Env):
             "init_psi_noise": 0.03,
             "init_vel_noise": 0.015,
             "early_termination": False,
-            "q_ct": 450.0,
-            "q_psi": 10.0,
-            "q_u": 40.0,
+            "q_ct": 1800.0,
+            "q_psi": 0.0,
+            "q_u": 60.0,
             "q_v": 1.0,
             "q_r": 8.0,
             "r_thrust": 0.08,
@@ -496,7 +697,7 @@ class HorizonFusionEnv(gym.Env):
             "r_cm": 0.08,
             "r_dm": 0.20,
             "drag_ff_gain": 1.0,
-            "w_progress": 2.0,
+            "w_progress": 0.0,
             "reward_scale": 0.2,
             "hydro_dr_frac": 0.0,
             "thrust_delay_max_steps": 0,
@@ -563,10 +764,13 @@ class HorizonFusionEnv(gym.Env):
         self._prev_u: np.ndarray | None = None
         self._prev_cmd_tick: int | None = None
         self._prev_obs: np.ndarray | None = None
-        self._prev_executed = np.zeros(2)
-        self._x_obs = np.zeros(6)
+        self._prev_executed = np.zeros(2, dtype=np.float64)
+        self._u_held = np.zeros(2, dtype=np.float64)
+        self._x_obs = np.zeros(6, dtype=np.float64)
+        self._target_state = np.zeros(6, dtype=np.float64)
         self._obs_arcs = np.zeros(1)
         self._obs_kappas = np.zeros(1)
+        self._kappa_preview = np.zeros(1)
         self._obs_prog_idx = 0
         self._prev_action = np.zeros(ACTION_V9_DIM, dtype=np.float64)
         self._wrench = None
@@ -575,6 +779,12 @@ class HorizonFusionEnv(gym.Env):
         self._noise_level = "N0"
         self._mismatch_bucket = "nominal"
         self._episode_solver_failures = 0
+        self._eval_schedule = list(eval_schedule) if eval_schedule is not None else None
+        self._eval_cursor = 0
+
+    def reset_eval_cycle(self) -> None:
+        """Reset deterministic evaluation schedule index before each eval pass."""
+        self._eval_cursor = 0
 
     def __getattr__(self, name: str) -> Any:
         base = self.__dict__.get("_base")
@@ -586,9 +796,27 @@ class HorizonFusionEnv(gym.Env):
         from eval_robustness_ablation import ExternalWrenchProfile, NavigationNoiseModel
 
         base = self._base
-        base.reset(seed=seed, options=options)
-        self._mismatch_bucket = str(base._rng.choice(self.mismatch_buckets))
-        plant_hydro = _sample_mismatch_hydro(self.base_hydro, self._mismatch_bucket, base._rng)
+        if self._eval_schedule is not None:
+            bucket, wrench_lvl, noise_lvl, sched_seed = self._eval_schedule[
+                self._eval_cursor % len(self._eval_schedule)
+            ]
+            self._eval_cursor += 1
+            base.reset(seed=int(sched_seed), options=options)
+            self._mismatch_bucket = str(bucket)
+            plant_hydro = _sample_mismatch_hydro(
+                self.base_hydro, self._mismatch_bucket, np.random.default_rng(int(sched_seed) + 17),
+            )
+            self._wrench_level = str(wrench_lvl)
+            self._noise_level = str(noise_lvl)
+            ep_seed = int(sched_seed)
+        else:
+            base.reset(seed=seed, options=options)
+            self._mismatch_bucket = str(base._rng.choice(self.mismatch_buckets))
+            plant_hydro = _sample_mismatch_hydro(self.base_hydro, self._mismatch_bucket, base._rng)
+            self._wrench_level = str(base._rng.choice(self.wrench_levels))
+            self._noise_level = str(base._rng.choice(self.noise_levels))
+            ep_seed = seed if seed is not None else int(base._rng.integers(2**31 - 1))
+
         base.model.params = plant_hydro
         base.prev_thrust = np.zeros(2, dtype=np.float64)
         self.controller.reset_warmstart()
@@ -598,12 +826,10 @@ class HorizonFusionEnv(gym.Env):
         self._prev_cmd_tick = None
         self._prev_obs = None
         self._prev_executed = np.zeros(2, dtype=np.float64)
+        self._u_held = np.zeros(2, dtype=np.float64)
         self._prev_action = np.zeros(ACTION_V9_DIM, dtype=np.float64)
         self._episode_solver_failures = 0
 
-        self._wrench_level = str(base._rng.choice(self.wrench_levels))
-        self._noise_level = str(base._rng.choice(self.noise_levels))
-        ep_seed = seed if seed is not None else int(base._rng.integers(2**31 - 1))
         self._wrench = ExternalWrenchProfile.from_preset(self._wrench_level, ep_seed)
         self._noise = NavigationNoiseModel.from_preset(self._noise_level, ep_seed, base.max_steps + 2)
 
@@ -611,9 +837,11 @@ class HorizonFusionEnv(gym.Env):
         self._obs_arcs, self._obs_kappas = reference_arcs_and_curvature(
             ref.xs, ref.ys, ref.v_ref, ref.r_ref,
         )
+        self._kappa_preview = curvature_preview(np.column_stack([ref.xs, ref.ys, ref.psis]))
         self._obs_prog_idx = 0
         self._x_obs = self._observe_plant()
-        obs = self._build_obs()
+        self._target_state = self.controller.predict_delayed_state(self._x_obs, self._u_held, self.dt)
+        obs = self._build_obs(self._target_state, self._u_held)
         info = base._info(0.0)
         info.update(
             ds_prog=0.0,
@@ -632,16 +860,16 @@ class HorizonFusionEnv(gym.Env):
             else self._noise.corrupt(base.state, base.step_count)
         )
 
-    def _build_obs(self) -> np.ndarray:
+    def _build_obs(self, state6: np.ndarray, anchor_u: np.ndarray) -> np.ndarray:
         base = self._base
         ref = base.reference
         self._obs_prog_idx = advance_progress(
-            ref.xs, ref.ys, float(self._x_obs[0]), float(self._x_obs[1]), self._obs_prog_idx,
+            ref.xs, ref.ys, float(state6[0]), float(state6[1]), self._obs_prog_idx,
         )
-        gp_res0 = self.controller.observer_gp_residual(self._x_obs, base.prev_thrust)
+        gp_res0 = self.controller.observer_gp_residual(state6, anchor_u)
         return compose_observation_v3(
-            self._x_obs, ref.xs, ref.ys, ref.psis, self._obs_kappas, ref.v_ref, ref.r_ref,
-            self._obs_arcs, self._obs_prog_idx, base.prev_thrust, self.gp_trust, gp_res0,
+            state6, ref.xs, ref.ys, ref.psis, self._obs_kappas, ref.v_ref, ref.r_ref,
+            self._obs_arcs, self._obs_prog_idx, anchor_u, self.gp_trust, gp_res0,
             lookahead=base.lookahead,
         )
 
@@ -650,23 +878,24 @@ class HorizonFusionEnv(gym.Env):
 
         base = self._base
         a = np.clip(np.asarray(action, dtype=np.float64).reshape(ACTION_V9_DIM), -1.0, 1.0)
-        horizon_act = action_v9_to_horizon(a)
+        kappa_ahead = float(self._kappa_preview[self._obs_prog_idx])
+        base_delta_psi, _, _ = analytic_d12_base(self._target_state, self.gp_trust, kappa_ahead)
+        horizon_act = action_v9_to_horizon(a, base_delta_psi=base_delta_psi, residual_mode=True)
         ref = base.reference
         path = np.column_stack([ref.xs, ref.ys, ref.psis])
         profile = np.column_stack([ref.v_ref, np.zeros_like(ref.v_ref), ref.r_ref, ref.t])
         tick = int(base.step_count)
         tick_shift = 0 if self._prev_cmd_tick is None else tick - self._prev_cmd_tick
-        held = base.prev_thrust.copy()
-        target = self.controller.observer_state(self._x_obs)
+        u_held = self._u_held.copy()
 
         solver_ok = True
         try:
             u0, diag = self.controller.step(
-                target, path, profile, held, (0.0, 0.0), 0.0,
+                self._target_state, path, profile, u_held, (0.0, 0.0), 0.0,
                 prev_x=self._prev_x, prev_u=self._prev_u, tick_shift=tick_shift,
                 horizon_action=horizon_act, horizon_config=DEFAULT_HORIZON_V9_CONFIG,
             )
-            u_next, _ = apply_thrust_limits(held, u0, self.t_max_thrust, self.d_t_max, self.dt)
+            u_next, _ = apply_thrust_limits(u_held, u0, self.t_max_thrust, self.d_t_max, self.dt)
             self.controller.commit(u_next)
             self._prev_x = np.array(diag.get("pred_x", diag.get("rollout_x")), dtype=np.float64)
             self._prev_u = np.array(diag.get("pred_u", diag.get("rollout_u")), dtype=np.float64)
@@ -676,15 +905,16 @@ class HorizonFusionEnv(gym.Env):
             self._episode_solver_failures += 1
             self.controller.reset_warmstart()
             self._prev_x = self._prev_u = self._prev_cmd_tick = None
-            u_next = held.copy()
+            u_next = u_held.copy()
 
-        base.state = forward_with_wrench(base.model, base.state, u_next, self._wrench, t0_s=tick * self.dt)
+        # Execute the 1-tick held thrust on the plant to match closed-loop NMPC timing.
+        base.state = forward_with_wrench(base.model, base.state, u_held, self._wrench, t0_s=tick * self.dt)
         base.step_count += 1
         prev_s = base.traveled_s
         base._update_progress()
         ds_prog = base.traveled_s - prev_s
 
-        reward = base._reward(u_next, ds_prog)
+        reward = base._reward(u_held, ds_prog)
         i_p = base.prog_idx
         v_ref_p = float(ref.v_ref[i_p])
         surge_lag = max(0.0, v_ref_p - float(base.state[3]))
@@ -700,22 +930,28 @@ class HorizonFusionEnv(gym.Env):
         terminated, truncated, reason = base._check_done()
         if terminated:
             reward += base.success_bonus if reason == "success" else -base.failure_penalty
-        base.prev_thrust = u_next
+        base.prev_thrust = u_held
         self._prev_action = a
 
+        prev_obs = self._x_obs
         x_obs_next = self._observe_plant()
-        gp_h1 = self.controller.observer_gp_residual(self._x_obs, u_next)
-        if not self.gp_trust.update(self._x_obs, u_next, x_obs_next, gp_h1, self.dt):
+        gp_h1 = self.controller.observer_gp_residual(prev_obs, u_held)
+        if not self.gp_trust.update(prev_obs, u_held, x_obs_next, gp_h1, self.dt):
             self.gp_trust.reset()
-        self._prev_obs = self._x_obs
-        self._prev_executed = u_next
+        self._prev_obs = prev_obs
+        self._prev_executed = u_held
         self._x_obs = x_obs_next
+        self._u_held = u_next
+        self._target_state = self.controller.predict_delayed_state(self._x_obs, self._u_held, self.dt)
 
-        obs = self._build_obs()
+        obs = self._build_obs(self._target_state, self._u_held)
         info = base._info(ds_prog, reason=reason)
         info.update(
-            applied_thrust=u_next.copy(),
+            applied_thrust=u_held.copy(),
+            queued_thrust=u_next.copy(),
             action_v9=a.copy(),
+            base_delta_psi=float(base_delta_psi),
+            kappa_ahead=float(kappa_ahead),
             horizon_action=asdict(horizon_act),
             beta_gp=float(self.gp_trust.beta_gp),
             mismatch_bucket=self._mismatch_bucket,
