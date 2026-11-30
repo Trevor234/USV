@@ -1,0 +1,148 @@
+\section{引言}
+欠驱动水面艇依靠纵荡和艏摇方向的操纵来跟踪几何路径，横漂则受水动力耦合影响。标准船舶运动模型描述了由此产生的横荡动力学和外载荷 \citep{fossen2021}。积分视线（LOS）制导能够补偿持续横漂，并跟踪平滑参数化曲线 \citep{caharija2016,lekkas2014}。近期工作研究了向量场制导、有限时间自适应和显式侧滑补偿 \citep{wang2023ilos,li2024ftilos,dong2025los,yu2024sideslip}。扰动观测器与主动抗扰方法用于估计未建模力或加速度增量 \citep{han2009,chen2016dob,khalil2017disturbance}。船舶控制中的相关应用将这些估计与预测控制、事件触发航向控制和预设时间跟踪相结合 \citep{qin2023fxeso,ocean2026eso,guo2026disturbance}。鲁棒预测控制也可处理动力学耦合、执行器饱和及自适应状态加权 \citep{wang2025efnmpc,feng2025ddrmpc,liu2026waypoint}。
+
+高斯过程（GP）模型能够给出具有结构的残差预测及其不确定性估计 \citep{rasmussen2006gpml,titsias2009sparsegp,hewing2020cautious}。赛车和飞行器的预测控制已采用学习得到的残差 \citep{kabzan2019racing,torrente2021quadrotors}。在海洋工程中，相关研究涉及船舶运动预测、水下扰动与不确定性，以及不同运行区域的水面艇动力学 \citep{xu2023gpmc,kim2025sparsegp,ding2024gpr,ocean2024usvgp}。水面艇研究也采用了 GP 误差模型和递归更新的稀疏 GP 模型 \citep{wu2025gpmpc,ocean2026sparsegp}。这些方法为学习模型失配提供了依据。当固定控制器和独立训练的预测器跨对象配置复用时，可能出现两类失效。
+
+首先，固定的 GP 信任权重可能引入与实际模型失配符号相反的残差。此时观测器必须同时补偿扰动和错误施加的先验。其次，当推力增量受到幅值或变化率限幅时，采用首阶段推力偏置的 PPO 基线（v8）可能失去调节能力。该偏置若未纳入预测，下一次实时迭代（RTI）求解还可能抵消其作用。已有研究将学习方法用于船舶路径跟踪、混合预测和非线性模型预测控制（NMPC）整定 \citep{fan2024td3,zheng2024hybrid,gros2020nmpc}。利用对称性的策略结构将互为反射的决策关联起来，从而提高数据利用效率 \citep{vanderpol2020mdp,wang2022equivariant}。本文所学得的策略在整个预测时域内改变受约束优化器所跟踪的目标。
+
+本文并行运行启用与停用 GP 的世界坐标系观测器，并推导对任意门控权重序列一致成立的估计误差界。标定探测实验确定了时域整形中有效的调节通道，并据此围绕解析先验构造有界的反射等变残差策略。留出基准在模型失配、被控对象切换和路径交叉条件下对跟踪误差、控制作用量及路径推进距离进行配对评估。最后，将原生 Eigen 实现与 Python 参考实现进行比较，并在 ROS~2 闭环仿真审核中逐次运行、回放和计时。
+
+\section{船舶动力学、稀疏残差高斯过程与时域整形 RTI-NMPC}
+记地固坐标系中的位姿为 \(\eta=(p_x,p_y,\psi)^\top\)，艇体坐标系中的速度为 \(\nu=(u,v,r)^\top\)。平面 @model@ 模型为
+\begin{align}
+\dot\eta &= R(\psi)\nu,\\
+M\dot\nu &= \tau(F_L,F_R)+R^\top(\psi)w
+                  -C(\nu)\nu-D_h(\nu)\nu .
+\end{align}
+其中，\(M\) 包含附加质量及横荡--艏摇耦合项，\(C\) 为科里奥利矩阵，\(D_h\) 描述阻尼，\(w\) 为世界坐标系下的力与力矩。广义力 \(\tau\) 的纵向分量为双推进器推力之和，艏摇力矩由推力差乘以力臂得到，横荡方向无直接驱动。冻结配置见表~\ref{tab:v9-parameters}。
+
+基于汇集数据训练的稀疏 GP 以当前艇体速度与两路保持推力为输入，预测单个采样间隔内的艇体速度失配。设 \(T\) 对横荡速度和艏摇角速度取反并交换推力通道，\(S=\operatorname{diag}(1,-1,-1)\) 作用于速度增量。部署时对 \(g(z)\) 和 \(Sg(Tz)\) 取平均。当标准化输入偏离拟合域时，预测均值平滑衰减。GP 在标称积分之外提供逐阶段速度增量，其有界预测与反射处理也适用于启用 GP 的观测分支。
+
+路径参考生成器记录上次搜索进度，将最近点搜索限制在局部索引窗口内。向相邻线段投影后插值得到参考轨迹时间。下一次搜索的锚点单调前移，因此交叉点处出现等距候选点时，不会在全局重新选择路径分支。投影时间与前置时间共同确定参考时域的采样起点。首先相对于延迟后的艇体姿态展开航向角，再沿参考序列连续展开。按弧长前视还为策略网络提供艇体坐标系特征。这里依靠有序的路径进度消解交叉点歧义。相比之下，模型预测轮廓控制通过优化时间进度决策变量来处理路径进度 \citep{lam2010mpcc,liniger2015racing}。
+
+内层求解器采用冻结的 acados 实时迭代实现，标称动力学与代价函数导数由 CasADi 生成 \citep{diehl2005rti,verschueren2022acados,andersson2019casadi}。预测步数为 \(N=@horizon_n@\)，采样间隔为 \(\Delta t=@dt@\)~s，跟踪误差、控制量及其变化均采用固定的二次代价，约束见表~\ref{tab:v9-parameters}。热启动预测逐阶段施加 GP 与观测器校正。优化器在既定代价权重与可行输入约束下跟踪整形后的参考时域 \citep{rawlings2020mpc}。即使首个实际施加的输入已经触及约束，修改时域内的参考目标仍会改变多个阶段对优化梯度的贡献。
+\input{../tables_zh/tab1_parameters_zh.tex}
+
+\section{新息门控双假设世界坐标系扩张状态观测器与稳定性}
+\paperfigure{fig1_architecture}{fig:architecture}{双假设观测器、新息信任门控、残差策略网络与受约束 RTI 求解器。}
+图~\ref{fig:architecture} 中，假设 \(H_0\) 使用标称模型和独立的世界坐标系扩张状态观测器（WF-ESO）进行预测。假设 \(H_1\) 还叠加以本分支滤波速度计算的 GP 增量。每次更新使用该有效状态转移间隔内实际施加的推力。两分支独立推算，待各自更新均满足接纳条件后同步提交。该结构沿用了多模型估计中的并行预测思路 \citep{magill1965mmae,blom1988imm}。
+
+令 \(K_k=\Delta t_k M^{-1}R(\psi_k)^\top\)，\(\epsilon_i\) 为测得的速度与分支 \(i\) 的预测速度之差，其中预测速度包含 \(K_k\hat w_i\)。对各力或力矩通道，增益 \(L_1\) 和 \(L_2\) 分别采用 \(1-p^2\) 和 \((1-p)^2\)。在预测速度上加 \(L_1\epsilon_i\) 得到速度估计，在广义力估计上加 \(L_2 K_k^{-1}\epsilon_i\) 进行校正。由新息产生的广义力校正量和累积广义力估计中的力分量采用径向限幅，力矩分量采用对称限幅。力与力矩的增益参数为 \((@pole_force@,@pole_moment@)\)。
+
+c02 门控采用固定通道尺度将新息归一化为 \(z_i=D_\sigma^{-1}\epsilon_i\)。记 \(d^2=\|z_0-z_1\|^2\)，门控更新为
+\begin{align}
+\lambda_k &= \alpha_{\max} d^2/(d^2+d_0),\\
+b_k &= \operatorname{clip}\big((\|z_0\|^2-\|z_1\|^2)/(d^2+d_0)\big),\\
+s_{k+1} &= (1-\lambda_k)s_k+\lambda_k b_k .
+\end{align}
+限幅后的评分增量用于更新平滑评分，随后对 \((s_{k+1}-\tau_0)/s_{\rm score}\) 取 S 形函数值，再进行一次平滑并对信任权重限幅。广义力代价权重为 @gate_gamma@。因此，当两分支新息重合时，评分停止累积，但信任权重仍可能继续趋向由保留评分确定的 S 形函数值。以启用 GP 的分支权重 \(\beta_{\rm GP}\) 对滤波速度和世界坐标系广义力做凸组合。在求解器的每个阶段，用同一信任权重缩放 GP 均值，并对混合广义力施加时域衰减，最后对残差限幅。
+
+\subsection{观测误差界与参考扰动界}
+取固定的非奇异增量映射 \(K=hM^{-1}R(\psi_\ast)^\top\)，其中参考间隔 \(h>0\)，以便在共同坐标下表示两类误差。令
+\(e_i=(\nu-\hat\nu_i,\ K(w-\hat w_i))^\top\) 为堆叠误差。记 \(g^\star\) 为标称模型未包含的系统性对象增量，\(g\) 为 GP 增量。定义 \(q_0=g^\star\)、\(q_1=g^\star-g\)、\(D=I-L_1\) 和 \(G=M^{-1}L_2 M\)。参考误差传递采用相邻采样点间的速度恒等映射，并假定步内广义力恒定。误差动力学可写为
+\begin{equation}
+ e_{i,k+1}=A_e e_{i,k}+Bq_{i,k}+B_w K\Delta w_k+\xi_{i,k},
+\end{equation}
+其中
+\[
+ A_e=\begin{bmatrix}D&D\\-G&I-G\end{bmatrix},
+ \quad B=\begin{bmatrix}D\\-G\end{bmatrix},
+ \quad B_w=\begin{bmatrix}0\\I\end{bmatrix}.
+\]
+两个相等的力通道增益与 \(R(\psi_\ast)\) 可交换，故 \(K L_2 K^{-1}=G\)。余项 \(\xi_i\) 包含标称非线性速度传递相对于恒等映射的偏差、\(K_k\) 相对于 \(K\) 的偏差、测量噪声与限幅校正项。
+
+\begin{theorem}[门控 WF-ESO 的输入到状态稳定性与整形参考界]
+\label{thm:iss}
+在两次观测器重置之间，假设 \(\|\xi_{i,k}\|_P\le\mu\|e_{i,k}\|_P+\|v_{i,k}\|_P\)，其中 \(P\) 为 \(A_e^\top P A_e-P=-I\) 的解，且 \(0\le\mu<1-\|A_e\|_P\)。设 \(q_i,\Delta w,v_i\) 有界，且参考轨迹在所采样的分支上关于时间局部 Lipschitz 连续。对图~\ref{fig:architecture} 所示结构，混合估计误差关于任意权重序列 \(\beta_{\rm GP}(k)\in[0,1]\) 一致地满足输入到状态稳定性（ISS）。时域参考扰动与施加的观测器残差在各采样阶段均有界。
+\end{theorem}
+
+\begin{proof}
+解耦纵荡块的特征多项式为 \((z-p_f)^2\)。保留冻结配置中的横荡--艏摇惯性矩阵后，该块的特征多项式为 \(\det((z-1)(zI-D)+zG)\) 限制在对应子块上得到的四次多项式。补充材料采用精确有理数进行 Schur 递推，得到四个绝对值均小于一的末项，其中最大值约为 @schur_max@。因此 \(A_e\) 为 Schur 稳定矩阵，Lyapunov 方程的正定解定义了一个使该映射收缩的范数 \citep{jiang2001iss}。令 \(\rho=\|A_e\|_P+\mu<1\)、\(E_0=\max_i\|e_{i,0}\|_P\)，并对 \(k\) 之前的采样取上确界。由迭代与凸性可得
+\begin{align*}
+\|e_{\beta,k}\|_P &\le \rho^k E_0
+  +\frac{\|B\|_{2\to P}}{1-\rho}\bar q_k\\
+ &\quad+\frac{\|B_wK\|_{2\to P}\|\Delta w\|_\infty
+                 +\max_i\|v_i\|_{\infty,P}}{1-\rho},\\
+\bar q_k &= (1-\beta_k)\|q_0\|_\infty +\beta_k\|q_1\|_\infty .
+\end{align*}
+门控仅混合输出，因此该界不要求限制 \(\beta_k\) 的变化速率。对第 \(j\) 阶段，以折返处理后的航向角差定义尺度化参考距离，参考前置时间偏移对该距离的贡献至多为 \(L|\ell-\ell_{\rm frozen}|\)，其中 \(L\) 为所采样轨迹的 Lipschitz 常数。两种整形衰减因子均不大于一，因此附加的位置、航向和艏摇角速度项在各自通道内分别以 \(|\delta n|,|\delta\psi|,|\delta r|\) 为界。广义力已限幅，旋转为正交变换，且 \(\rho_{\rm ESO}^{j}\le1\)，故逐阶段观测器增量以 \(\Delta t\|M^{-1}\|\max_i\|\hat w_i\|\) 为界。一致有界性由此得证。
+\end{proof}
+
+扰动不等式是明确的运行条件。上述证明覆盖观测误差递推与参考校正的有界性。非线性艇体闭环的递归可行性和收敛性仍需另行证明。
+
+\begin{proposition}[左舷与右舷反射等变性]
+执行器约束对称且初始状态互为镜像时，交换推力通道并对艇体、参考量与广义力做反射，门控权重保持不变，估计输出与策略网络的有符号校正量随之反射。
+\end{proposition}
+\begin{proof}
+标称质量矩阵与 \(S\) 可交换，且 \(R(-\psi)=SR(\psi)S\)。经对称化的 GP、对角增益、力的径向限幅与力矩的对称限幅均保持分支的反射关系。归一化与 \(S\) 可交换，因此两分支新息的范数及其间距保持不变。由此，门控评分与权重不变，凸组合输出按 \(S\) 变换。策略网络采用下文的反射投影，随后对奇对称校正分量施加对称限幅，并对偶对称的前置时间施加标量限幅。
+\end{proof}
+
+\section{物理引导的反射等变时域级 PPO}
+\paperfigure{fig2_leverage_and_multiseed}{fig:leverage}{标定探测结果与各独立随机种子的 PPO 结果。锁定策略对应横向误差最优检查点中的中位数。}
+表~\ref{tab:v9-calibration} 和图~\ref{fig:leverage} 汇总了 WP-D0 无训练试验，每个候选配置包含 @d0_cases@ 个标定工况。探测扫描改变了基于横向力与曲率的航向补偿、观测器前馈衰减以及参考前置时间。相对于 c02，组合型 D12 先验使各回合横向跟踪误差（CTE）均方根的算术平均值降低 @d0_d12_gain@~mm。D12 固定 \(\rho_{\rm ESO}=@d12_rho_eso@\)。学习动作保留了有效的航向和前置时间通道，并增加直接的横向偏移和艏摇角速度校正。这两个新增通道可改变所期望的路径法向位置和转动跟踪目标，其作用独立于优化器首个推力指令。与 D12 的留出工况对比检验了学习残差的整体作用。
+
+\texttt{@mode@} 模式在 D12 上增加有界航向校正、沿各阶段未整形路径法向的衰减侧移、艏摇角速度偏移和前置时间调整。各分量的硬约束为
+\[
+\begin{gathered}
+|\delta\psi|\le @max_delta_psi_rad@\ {\rm rad},\quad
+|\delta n|\le @max_delta_n_m@\ {\rm m},\\
+|\delta r|\le @max_delta_r_radps@\ {\rm rad/s},\quad
+\ell\in[@min_lead_s@,@max_lead_s@]\ {\rm s}.
+\end{gathered}
+\]
+残差策略保持 c02 信任权重的计算与标称 ESO 衰减设置，补充材料给出观测通道、动作方程与逐阶段映射。
+
+\begin{proposition}[@obs_name@ 的 \(SE(2)\) 不变性与 \(\mathbb{Z}_2\) 等变性]
+部署的确定性策略网络对共同的平面刚体变换不变，并在观测量的带符号置换 \(P_o\) 与动作符号向量 \(s=(@action_parity@)\) 下满足左舷与右舷反射等变性。
+\end{proposition}
+\begin{proof}
+艇体速度、艇体坐标系中的路径偏移、相对航向的三角函数通道与标量诊断量在共同平移和旋转下保持不变。世界坐标系广义力转换至艇体坐标系，绝对航向通道被屏蔽。导出的归一化器与反射变换可交换，因为奇对称通道的均值为零，互换的推力通道共享归一化统计量，且限幅对称。对于由此得到的归一化观测 \(x\)，策略网络输出
+\[
+m(x)=\tfrac{1}{2}\big(\mu(x)+\operatorname{diag}(s)\mu(P_o x)\big).
+\]
+由于 \(P_o^2=I\) 且 \(\operatorname{diag}(s)^2=I\)，代入可得 \(m(P_o x)=\operatorname{diag}(s)m(x)\)。先验航向校正关于横向广义力与带符号曲率的共同反射呈奇对称，因此有界动作映射也保持该动作符号关系。
+\end{proof}
+
+采用裁剪式策略更新的近端策略优化（PPO）\citep{schulman2017ppo} 在 @model@ 标定分布上使用 @seed_count@ 个随机种子（@seed_list@）训练，每个种子使用 @steps@ 次状态转移。奖励同时考虑跟踪、进度、控制作用量、推力变化、动作平滑与纵向速度滞后惩罚。控制器计算下一条指令期间，被控对象在上一次保持的推力下演化。检查点根据标定 CTE 选择，并满足最小进度条件。@seed_wins@/@seed_count@ 个种子的最优 CTE 检查点均在标定中优于 D12。中位数检查点 \texttt{@lock@} 在留出评估之前锁定，并随归一化参数、掩码、反射变换及动作映射一起导出。推理在原生 C++ Eigen 内核中执行，网络结构为 \(@widths@\)，权重和偏置合计 @parameters@ 个，策略推理无需进程间通信。经 @cpp_iters@ 次迭代，Release 构建中策略网络与时域处理流水线的平均耗时分别为 @cpp_actor@~ms 和 @cpp_pipe@~ms。冻结的一致性测试记录到 Python 与 C++ 的最大绝对差异为 @cpp_diff@，C++ 反射一致性差异为 @cpp_z2@。
+
+\input{../tables_zh/tab2_d0_d1_ablation_zh.tex}
+
+\section{留出测试集基准对比与 ROS~2 @ros_distro@ 软件在环闭环审核}
+\subsection{固定被控对象配置的跨配置基准}
+\paperfigure{fig3_heldout_comparison}{fig:heldout}{汇总基准及各被控对象配置下，回合横向跟踪误差均方根的算术平均值。}
+\paperfigure{fig4_regime_and_paired}{fig:regimes}{不同扰动工况下的横向跟踪误差，以及锁定策略和种子平均策略的配对差异及其不确定性。}
+A/B 组试验在 Manifest、标称和负组合三种被控对象及各扰动工况下对试验回合进行匹配。在 @replay_n@ 个工况上，c02 回放与封存的 Option B 结果之间的 CTE 差异不超过 @replay_diff@~m。冻结的离线记录涵盖 @offline_runs@ 次实际执行的仿真，其中求解失败 @offline_fail@ 次。按试验组划分，A/B 组 @ab_runs@ 次，E1 组 @e1_runs@ 次，E2 组 @e2_runs@ 次。主要评价指标为各回合 CTE 均方根的算术平均值。补充材料还给出对各回合均方根值作平方平均后开方的汇总指标，该指标对误差较大的回合更敏感。
+
+表~\ref{tab:v9-heldout} 和图~\ref{fig:heldout} 对比了 @ab_arms@ 行控制器结果，每行含 \(N=@ab_n@\) 个匹配工况。锁定策略 @seed_name@ 达到 @ab_v9@~mm，跨种子的均值和标准差分别为 @seeds_mean@~mm 和 @seeds_sd@~mm。c02、D12、v8 和固定 GP+DOB 的结果依次为 @ab_c02@、@ab_d12@、@ab_v8@ 和 @ab_gp@~mm。跨种子汇总在每个匹配工况内对各策略所记录的指标取平均。每个试验回合仅运行一个策略网络。配对符号秩检验 \citep{wilcoxon1945} 采用 Holm 校正，并计算配对自助法区间 \citep{efron1993bootstrap}。锁定策略与 c02 和 D12 比较时，校正后的 \(p\) 值分别为 @p_lock_c02@ 和 @p_lock_d12@。按工况取种子均值后，相应的检验结果分别为 @p_seed_c02@ 和 @p_seed_d12@。
+
+表~\ref{tab:v9-regime} 和图~\ref{fig:regimes} 显示，在所有报告的扰动工况（@regimes@）中，锁定策略的平均 CTE 均低于 c02 和 D12。与 c02 相比，锁定策略汇总后的速度归一化单位距离推力作用量增加 @effort_delta@\%，平均推进 @prog_v9@~m，c02 则为 @prog_c02@~m。该指标由推力平方积分经速度归一化得到，所测变化量体现了仿真中的控制作用量权衡。
+
+\subsection{在线被控对象切换与交叉点制导}
+\paperfigure{fig5_online_switching_e1}{fig:switch}{E1 组试验中两个切换方向的时间历程。竖线标示被控对象动力学发生改变的时刻。}
+\paperfigure{fig6_guidance_figure8_e2}{fig:guidance}{E2 组试验在负组合对象上的八字形航迹与有序路径进度。}
+在 E1 组试验中，仿真被控对象于 @switch_time@~s 发生切换，观测器与门控保留当前状态。表~\ref{tab:v9-regime} 和图~\ref{fig:switch} 报告了两个切换方向。由 Manifest 切换至负组合时，锁定策略的全程结果为 @switch_pn@~mm，切换后为 @post_pn@~mm。D12 在同向切换后为 @post_pn_d12@~mm。由负组合切换至 Manifest 时，锁定策略的全程结果为 @switch_np@~mm，切换后为 @post_np@~mm，D12 和 c02 的切换后结果分别为 @post_np_d12@~mm 和 @post_np_c02@~mm。恢复时间以信任权重到达相应切换方向的阈值为条件。新息分离度不足时，先前保留的假设评分可能在恢复期间继续影响门控。
+
+E2 组试验考察路径交叉处的投影。在配对的八字形航迹对比中，单调进度制导完成 @figure8_completion@\% 的路径，投影跳变 @figure8_jumps@ 次。离散投影发生 @discrete_jumps@ 次跳变，其中 @discrete_resets@ 次为索引向后重置，路径完成率为 @discrete_completion@\%。图~\ref{fig:guidance} 展示了艇体仍在交叉点附近时，离散最近点搜索如何跳至另一条分支。跳变次数和完成率取决于路径采样方式与搜索窗口。
+\input{../tables_zh/tab3_heldout_pooled_zh.tex}
+\input{../tables_zh/tab4_regime_and_switching_zh.tex}
+
+\subsection{ROS~2 实时闭环审核}
+\paperfigure{fig7_ros2_live_audit}{fig:ros2}{ROS 仿真审核的闭环跟踪结果、配对比较与耗时。}
+实时审核使用原生 ROS~2 中间件 \citep{macenski2022ros2}、仿真被控对象和最终的 Release 二进制程序。@ros_pass@/@ros_plan@ 次运行全部通过，其中三种控制器构成的核心组通过 @ros_core_pass@/@ros_core_plan@ 次。全部回放对比均满足数值容差。参考量、残差、求解结果和时域动作通道的最大绝对差异为 @ros_clone@，各通道按各自单位计。完整试验矩阵共记录 @ros_samples@ 个计时周期，其中错过截止时限 @ros_misses@ 次。
+
+表~\ref{tab:v9-ros2} 和图~\ref{fig:ros2} 给出实时闭环中回合 CTE 均方根的平均值。锁定策略、D12、c02 和固定 GP+DOB 分别为 @ros_v9@、@ros_d12@、@ros_c02@ 和 @ros_gp@~mm。在实时试验的 Holm 校正 Wilcoxon 分析中，锁定策略与三种对照的最大校正 \(p\) 值在 @ros_case_pairs@ 个匹配工况对中为 @ros_p_max@，在 @ros_cluster_pairs@ 个回合簇中为 @ros_cluster_p_max@，其中每个簇内对各被控对象配置取平均。第二种分析考虑了同一试验回合在不同对象配置中的复用。在锁定策略组的 @ros_policy_samples@ 个计时周期中，策略耗时的均值与 P99 分别为 @policy_mean@ 和 @policy_p99@~ms，求解与策略合计耗时分别为 @solve_mean@ 和 @solve_p99@~ms，从参考量冻结至指令发布的耗时分别为 @e2e_mean@ 和 @e2e_p99@~ms。
+
+早期曲线路径冒烟测试暴露出一个参考量缓存缺陷。\texttt{/path/reference} 以 @path_hz@~Hz 重新发布时，即使任务版本未变，消息对象也会被替换。按指针标识使 \texttt{horizon\_ref\_cache} 失效会反复重置单调进度索引。最终实现以任务版本决定缓存失效，完整审核验证了修正后的参考量更新流程。
+\input{../tables_zh/tab5_ros2_audit_zh.tex}
+
+\section{讨论、局限性与结论}
+当推力变化率约束已用尽首阶段的调节余量时，首阶段推力校正的作用受限。航向、横向偏移和艏摇角速度目标可在整个预测时域内影响受约束优化器，前置时间则改变优化器开始预判转向的时刻。在所测试的对象配置和扰动分布下，相对于 D12 和 c02 的配对改善支持这一机制。反向切换结果也表明，切换方向和瞬态激励均会影响效果。观测器与 GP 前馈都产生速度校正，需要足够的新息分离度才能区分两者的预测。
+
+标称 ESO 衰减一直固定为 \(\rho_{\rm ESO}=@d12_rho_eso@\)。若扰动的时间尺度变化，适用的时域衰减也可能改变。相对于 c02，归一化控制作用量增加 @effort_delta@\%，路径推进距离略有下降。水面艇能耗研究分别考察跟踪代价、路径选择、推力分配与推进系统能量管理 \citep{wu2025energy,luo2024energy,qi2025thrust,gao2026energy}。其他部署情境还包括感知与避障要求 \citep{collado2024asv}。本文指标量化了仿真跟踪表现与指令推力，计时审核检验了试验主机上的运行可行性。开展海上适用性验证还需考虑传感器延迟与中断、推进系统限制，以及超出仿真对象配置的水动力条件。
+
+\clearpage
+\section*{数据与代码可用性}
+研究材料包含控制器源代码、导出的策略、带校验和的评估记录，以及从冻结证据重新生成表格、图和稿件的脚本。补充材料提供观测与动作定义、详细对比和一致性检验结果。
+
+\section*{作者声明}
+作者名单、所属机构、通信作者信息、CRediT 贡献角色、资助与利益冲突声明均待作者确认。生成式人工智能工具辅助了技术稿件的整理和编辑，作者审阅并对全部内容承担责任。
