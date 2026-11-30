@@ -880,7 +880,6 @@ expected_worker_pid_=declare_parameter<int64_t>("worker_pid",0);
     int reference_progress=-1;
     p1_horizon::ReferenceCache horizon_ref_cache;
     uint64_t horizon_cache_task=0;
-    const usv_mpc::ReferenceInput * horizon_cache_ptr=nullptr;
     int horizon_prog_idx=0;
     while(!prep_stop_){Preparation p;{std::unique_lock<std::mutex> l(prep_mutex_);prep_cv_.wait_for(l,std::chrono::milliseconds(100),[this]{return prep_stop_||pending_.has_value();});if(prep_stop_)break;if(!pending_)continue;p=*pending_;pending_.reset();}
     if(preparation_barrier_->take()){
@@ -910,10 +909,9 @@ expected_worker_pid_=declare_parameter<int64_t>("worker_pid",0);
     if(reference_monotonic_window_ && s.version.task==reference_task) {
       reference_options.search_start_index=reference_progress;
     }
-    if(horizon_ppo_enabled_ && (s.version.task!=horizon_cache_task || s.ref.get()!=horizon_cache_ptr)){
+    if(horizon_ppo_enabled_ && (horizon_ref_cache.empty() || s.version.task!=horizon_cache_task)){
       horizon_ref_cache=p1_horizon::ReferenceCache::build(*s.ref, c_.at("cruise_speed").get<double>());
       horizon_cache_task=s.version.task;
-      horizon_cache_ptr=s.ref.get();
       horizon_prog_idx=0;
     }
     bool horizon_active=false;

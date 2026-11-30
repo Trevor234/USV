@@ -39,6 +39,8 @@ if str(THIS_DIR) not in sys.path:
     sys.path.insert(0, str(THIS_DIR))
 
 from fusion_controller import (  # noqa: E402
+    HorizonShapingAction,
+    HorizonShapingConfig,
     WorldFrameDOB,
     build_frozen_reference,
     build_gp_rollout_guess,
@@ -135,16 +137,52 @@ def _logged_reference_jobs(run_dir: Path) -> dict[int, dict]:
     return logs
 
 
+HORIZON_ACTION_GATE = 1e-12
+
+
+def _horizon_action_from_job(evidence_job: dict) -> HorizonShapingAction | None:
+    if evidence_job.get("horizon_ppo_enabled") is not True:
+        return None
+    act = evidence_job.get("horizon_action")
+    if not isinstance(act, dict):
+        raise ValueError("horizon_ppo_enabled is True but horizon_action is missing")
+    return HorizonShapingAction(
+        delta_psi_rad=float(act["delta_psi_rad"]),
+        delta_beta_gp=float(act["delta_beta_gp"]),
+        rho_eso=float(act["rho_eso"]),
+        delta_lead_s=float(act["delta_lead_s"]),
+        delta_n_m=float(act.get("delta_n_m", 0.0)),
+        delta_r_radps=float(act.get("delta_r_radps", 0.0)),
+        stage_kappa_gain=float(act.get("stage_kappa_gain", 0.0)),
+    )
+
+
+def _curvature_preview(path_rows: np.ndarray, lookahead_m: float = 0.6) -> np.ndarray:
+    if len(path_rows) < 2:
+        return np.zeros(len(path_rows), dtype=np.float64)
+    lengths = np.linalg.norm(np.diff(path_rows[:, :2], axis=0), axis=1)
+    arc = np.r_[0.0, np.cumsum(lengths)]
+    heading_steps = np.diff(path_rows[:, 2])
+    heading_steps = np.arctan2(np.sin(heading_steps), np.cos(heading_steps))
+    curvature = np.divide(heading_steps, lengths, out=np.zeros_like(lengths), where=lengths > 1e-9)
+    segments = np.searchsorted(arc[1:], arc + lookahead_m, side="right")
+    return np.r_[curvature, 0.0][segments]
+
+
 # ----------------------------------------------------------------------
 def gate_reference(cands: list[dict], path_rows: np.ndarray, prof_rows: np.ndarray,
                    offset: int, cruise: float, projection_mode: str = "discrete_offset",
                    lead_s: float | None = None, logged_jobs: dict[int, dict] | None = None,
                    *, monotonic_window: bool = False, window_back: int = 5,
-                   window_ahead: int = 60) -> dict:
+                   window_ahead: int = 60, horizon_snapshot=None,
+                   horizon_config: HorizonShapingConfig | None = None) -> dict:
     worst = 0.0
     worst_tick = None
     mismatches = 0
     first_mismatch_tick = None
+    horizon_samples = 0
+    horizon_action_worst = 0.0
+    kappa_ahead_arr = _curvature_preview(path_rows) if horizon_snapshot is not None else None
     for rec in cands:
         job = rec["job"]
         tick = int(job["target_tick"])
@@ -157,12 +195,82 @@ def gate_reference(cands: list[dict], path_rows: np.ndarray, prof_rows: np.ndarr
         if project:
             expected_lead = lead_s if lead_s is not None and lead_s >= 0.0 else max(1, offset) * DT
         evidence_job = logged.get("job", {})
+        h_act = None
+        h_cfg = horizon_config
+        try:
+            h_act = _horizon_action_from_job(evidence_job)
+        except (KeyError, TypeError, ValueError):
+            mismatches += 1
+            if first_mismatch_tick is None:
+                first_mismatch_tick = tick
+        if h_act is not None:
+            horizon_samples += 1
+            if horizon_snapshot is None:
+                mismatches += 1
+                if first_mismatch_tick is None:
+                    first_mismatch_tick = tick
+            else:
+                if h_cfg is None:
+                    h_cfg = horizon_snapshot.horizon_config()
+                if (evidence_job.get("horizon_policy_sha256") != horizon_snapshot.sha256
+                        or evidence_job.get("horizon_policy_mode") != horizon_snapshot.mode):
+                    mismatches += 1
+                    if first_mismatch_tick is None:
+                        first_mismatch_tick = tick
+                else:
+                    try:
+                        raw_act = np.asarray(evidence_job["horizon_raw_action"], dtype=np.float64)
+                        prog_idx = int(evidence_job["horizon_prog_idx"])
+                        dob_w = evidence_job["dob_wrench_world"]
+                        state6 = np.asarray(job["target_state"], dtype=np.float64)
+                        w_bv = -math.sin(float(state6[2])) * float(dob_w[0]) + math.cos(float(state6[2])) * float(dob_w[1])
+                        kap = float(kappa_ahead_arr[prog_idx])
+                        if horizon_snapshot.mode in ("d12_residual_4d", "d12_residual"):
+                            raw_base = (horizon_snapshot.d12_k_crab * w_bv
+                                        + horizon_snapshot.d12_k_kappa * kap)
+                        else:
+                            raw_base = horizon_snapshot.d12_k_crab * w_bv
+                        base_psi = max(-horizon_snapshot.d12_psi_max_rad,
+                                       min(horizon_snapshot.d12_psi_max_rad, raw_base))
+                        expected_h = horizon_snapshot.raw_to_horizon_action(
+                            raw_act, base_delta_psi=base_psi,
+                        )
+                        act_diff = max(
+                            abs(h_act.delta_psi_rad - expected_h.delta_psi_rad),
+                            abs(h_act.delta_beta_gp - expected_h.delta_beta_gp),
+                            abs(h_act.rho_eso - expected_h.rho_eso),
+                            abs(h_act.delta_lead_s - expected_h.delta_lead_s),
+                            abs(h_act.delta_n_m - expected_h.delta_n_m),
+                            abs(h_act.delta_r_radps - expected_h.delta_r_radps),
+                            abs(h_act.stage_kappa_gain - expected_h.stage_kappa_gain),
+                        )
+                        if not math.isfinite(act_diff):
+                            act_diff = math.inf
+                        if act_diff > horizon_action_worst:
+                            horizon_action_worst = act_diff
+                        if act_diff > HORIZON_ACTION_GATE:
+                            mismatches += 1
+                            if first_mismatch_tick is None:
+                                first_mismatch_tick = tick
+                    except (KeyError, IndexError, TypeError, ValueError):
+                        horizon_action_worst = math.inf
+                        mismatches += 1
+                        if first_mismatch_tick is None:
+                            first_mismatch_tick = tick
+                if project and h_act.delta_lead_s != 0.0 and h_cfg is not None:
+                    expected_lead = max(h_cfg.min_lead_s,
+                                        min(h_cfg.max_lead_s, expected_lead + h_act.delta_lead_s))
         search_start_index = evidence_job.get("reference_search_start_index")
         valid_window = (type(search_start_index) is int
                         and -1 <= search_start_index < len(path_rows))
         metadata_mismatch = any(
             evidence.get("reference_projection_mode", expected_mode) != expected_mode
-            or evidence.get("reference_lead_s", expected_lead) != expected_lead
+            or not math.isclose(
+                float(evidence.get("reference_lead_s", expected_lead)),
+                float(expected_lead),
+                rel_tol=0.0,
+                abs_tol=1e-12,
+            )
             for evidence in (job, evidence_job)
         )
         want = _ref_from_job(job)
@@ -173,6 +281,7 @@ def gate_reference(cands: list[dict], path_rows: np.ndarray, prof_rows: np.ndarr
             search_start_index=search_start_index if monotonic_window and valid_window else -1,
             search_window_back=window_back, search_window_ahead=window_ahead,
             return_nearest=True,
+            horizon_action=h_act, horizon_config=h_cfg,
         )
         if metadata_mismatch or (monotonic_window and
                                  (not valid_window or logged.get("nearest_index") != nearest)):
@@ -184,10 +293,18 @@ def gate_reference(cands: list[dict], path_rows: np.ndarray, prof_rows: np.ndarr
             diff = math.inf
         if diff > worst:
             worst, worst_tick = diff, tick
-    return {"max_abs_diff": worst, "worst_target_tick": worst_tick,
-            "metadata_mismatches": mismatches, "first_metadata_mismatch_tick": first_mismatch_tick,
-            "passed": worst <= REF_GATE and mismatches == 0,
-            "gate": REF_GATE, "samples": len(cands)}
+    out = {
+        "max_abs_diff": worst, "worst_target_tick": worst_tick,
+        "metadata_mismatches": mismatches, "first_metadata_mismatch_tick": first_mismatch_tick,
+        "passed": worst <= REF_GATE and mismatches == 0,
+        "gate": REF_GATE, "samples": len(cands),
+    }
+    if horizon_samples or horizon_snapshot is not None:
+        out["horizon_action_samples"] = horizon_samples
+        out["horizon_action_max_abs_diff"] = horizon_action_worst
+        out["horizon_action_gate"] = HORIZON_ACTION_GATE
+        out["passed"] = out["passed"] and horizon_action_worst <= HORIZON_ACTION_GATE
+    return out
 
 
 M0_HYDRO_KEYS = ("mass", "Iz", "xg", "d_thruster", "Xu_dot", "Yv_dot", "Yr_dot",
@@ -260,6 +377,7 @@ def _hydro_from_contract(contract_doc: dict):
 def gate_residuals(
     cands: list[dict], gp, hydro, gp_predict=None, activated: dict[int, int] | None = None,
     *, fusion_options: dict | None = None, logged_jobs: dict[int, dict] | None = None,
+    horizon_config: HorizonShapingConfig | None = None,
 ) -> dict:
     """按生产顺序重建 rollout（x0=target_state，shifted-u 取**已激活**的上一条候选）。
 
@@ -317,6 +435,12 @@ def gate_residuals(
             if not 1 <= shift <= 4:
                 continue
             eligible += 1
+        h_act = None
+        if dob_enabled or trust_enabled:
+            evidence = logged_jobs.get(int(job["job_id"]), {}).get("job", {})
+            h_act = _horizon_action_from_job(evidence)
+            if h_act is not None and h_act.delta_beta_gp != 0.0:
+                gp_residual_scale = max(0.0, min(1.0, gp_residual_scale + h_act.delta_beta_gp))
         _, _, got, _ = build_gp_rollout_guess(
             np.asarray(job["target_state"], dtype=np.float64),
             _ref_from_job(job),
@@ -324,7 +448,8 @@ def gate_residuals(
             hydro, gp, prev_x=_x_from_record(prev) if prev is not None else None,
             prev_u=_u_from_record(prev) if prev is not None else None,
             tick_shift=shift, gp_predict=gp_predict, return_eval=True, dob=dob,
-            gp_residual_scale=gp_residual_scale, **gp_options,
+            gp_residual_scale=gp_residual_scale,
+            horizon_action=h_act, horizon_config=horizon_config, **gp_options,
         )
         want = _res_from_job(job)
         diff = float(np.max(np.abs(got - want)))
@@ -544,6 +669,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--lib", default=None, help="libusv_acados_backend.so 路径")
     parser.add_argument("--gp-snapshot", default=None,
                         help="GP 快照；默认从 job.gp_snapshot_sha256 无法反查时用 pooled")
+    parser.add_argument("--horizon-policy", default=None,
+                        help="HorizonPolicySnapshot JSON（默认从 run.json horizon_policy.file 读取）")
     parser.add_argument("--authority", action="store_true")
     parser.add_argument("--samples", type=int, default=300)
     parser.add_argument("--lambda-pi", type=float, default=0.001)
@@ -554,8 +681,20 @@ def main(argv: list[str] | None = None) -> int:
     contract = Path(args.contract) if args.contract else run_dir / "contract.json"
     contract_doc = json.loads(contract.read_text(encoding="utf-8"))
     run_path = run_dir / "run.json"
-    fusion_options = json.loads(run_path.read_text(encoding="utf-8")).get("fusion_options", {}) \
-        if run_path.is_file() else {}
+    run_doc = json.loads(run_path.read_text(encoding="utf-8")) if run_path.is_file() else {}
+    fusion_options = run_doc.get("fusion_options", {})
+    horizon_policy_path = args.horizon_policy
+    if horizon_policy_path is None:
+        hp_meta = run_doc.get("horizon_policy") or {}
+        if hp_meta.get("enabled") and hp_meta.get("file"):
+            horizon_policy_path = hp_meta["file"]
+    horizon_snapshot = None
+    horizon_config = None
+    if horizon_policy_path is not None:
+        from horizon_ppo_v9 import HorizonPolicySnapshot
+
+        horizon_snapshot = HorizonPolicySnapshot.from_json(Path(horizon_policy_path))
+        horizon_config = horizon_snapshot.horizon_config()
     offset = int(contract_doc.get("reference_start_offset", 2))
     cruise = float(contract_doc.get("cruise_speed", 0.6))
     projection_mode, lead_s = _reference_options(contract_doc)
@@ -590,11 +729,13 @@ def main(argv: list[str] | None = None) -> int:
         cands, path_rows, prof_rows, offset, cruise, projection_mode, lead_s,
         logged_jobs,
         monotonic_window=monotonic_window, window_back=window_back, window_ahead=window_ahead,
+        horizon_snapshot=horizon_snapshot, horizon_config=horizon_config,
     )
     hydro = _hydro_from_contract(contract_doc)
     activated = _activated_candidates(run_dir)
     res_gate = gate_residuals(
         cands, gp, hydro, activated=activated, fusion_options=fusion_options, logged_jobs=logged_jobs,
+        horizon_config=horizon_config,
     )
 
     # 每代内容一个求解器实例（p_global 只能在构造时给定）；代际切换时重置目标实例。

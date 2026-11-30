@@ -535,6 +535,9 @@ def build_parser() -> argparse.ArgumentParser:
                    help="8 个逗号分隔的前瞻弧长偏移（m），透传给 PPO 节点；空 = 节点默认")
     add_gate_arguments(p, prefix="ppo-")
     p.add_argument("--lambda-pi", type=float, default=0.0)
+    p.add_argument("--horizon-ppo-enabled", action="store_true")
+    p.add_argument("--horizon-policy-file", default=None)
+    p.add_argument("--horizon-policy-sha256", default="")
     p.add_argument("--oracle-plant-file", default=None)
     p.add_argument("--align-tick-phase", action="store_true")
     return p
@@ -974,6 +977,12 @@ class Runner:
             worker_params_extra["gp_schedule_sha256"] = sched_sha
             regulator_params_extra["gp_schedule_file"] = sched_path
             regulator_params_extra["gp_schedule_sha256"] = sched_sha
+        if getattr(args, "horizon_ppo_enabled", False):
+            h_path = str(Path(args.horizon_policy_file).resolve())
+            h_sha = args.horizon_policy_sha256 or sha256(Path(h_path))
+            regulator_params_extra["horizon_ppo_enabled"] = True
+            regulator_params_extra["horizon_policy_file"] = h_path
+            regulator_params_extra["horizon_policy_sha256"] = h_sha
         if args.ppo_proposal:
             ppo_man = json.loads(Path(args.ppo_manifest).read_text(encoding="utf-8"))
             regulator_params_extra["ppo_enabled"] = True
@@ -1583,6 +1592,23 @@ def main() -> int:
     args = build_parser().parse_args()
     if args.gp_trust_enabled and not args.dob_enabled:
         raise SystemExit("--gp-trust-enabled requires --dob-enabled")
+    horizon_policy_resolved = None
+    horizon_policy_actual_sha = None
+    if getattr(args, "horizon_ppo_enabled", False):
+        if not args.gp_trust_enabled:
+            raise SystemExit("--horizon-ppo-enabled requires --gp-trust-enabled")
+        if args.ppo_proposal:
+            raise SystemExit("--horizon-ppo-enabled cannot be combined with --ppo-proposal")
+        if not args.horizon_policy_file:
+            raise SystemExit("--horizon-ppo-enabled requires --horizon-policy-file")
+        horizon_policy_resolved = Path(args.horizon_policy_file).resolve()
+        if not horizon_policy_resolved.is_file():
+            raise SystemExit(f"horizon policy file not found: {horizon_policy_resolved}")
+        horizon_policy_actual_sha = sha256(horizon_policy_resolved)
+        if args.horizon_policy_sha256 and args.horizon_policy_sha256 != horizon_policy_actual_sha:
+            raise SystemExit(
+                f"horizon policy sha256 mismatch: expected={args.horizon_policy_sha256} actual={horizon_policy_actual_sha}"
+            )
     out = Path(args.out).resolve()
     preflight = None
     if args.clock_diagnostics:
@@ -1655,6 +1681,8 @@ def main() -> int:
         options["align_tick_phase"] = True
     if args.dob_enabled or args.gp_symmetrize_z2 or args.gp_smooth_ood:
         options["fusion_options"] = regulator_fusion_options(args)
+    if getattr(args, "horizon_ppo_enabled", False):
+        options["horizon_policy"] = {"enabled": True, "sha256": horizon_policy_actual_sha}
     if args.ppo_proposal and args.ppo_predict_1tick:
         options["ppo_predict_1tick"] = True
     if args.ppo_proposal and args.ppo_smooth_gate:
@@ -1856,6 +1884,12 @@ def main() -> int:
         document["fusion_options"] = options["fusion_options"]
     if args.gp_schedule:
         document["gp_schedule"] = str(Path(args.gp_schedule).resolve())
+    if getattr(args, "horizon_ppo_enabled", False):
+        document["horizon_policy"] = {
+            "enabled": True,
+            "file": str(horizon_policy_resolved),
+            "sha256": horizon_policy_actual_sha,
+        }
     if args.ppo_proposal:
         document["ppo_proposal"] = {
             "enabled": True,
