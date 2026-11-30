@@ -1,0 +1,147 @@
+\section{Introduction}
+An underactuated surface vessel must follow a geometric path with surge and yaw actuation while lateral drift evolves through hydrodynamic coupling. Standard marine craft models describe the resulting sway dynamics and external loads \citep{fossen2021}. Integral line-of-sight (LOS) guidance compensates persistent drift and can follow smoothly parameterized curves \citep{caharija2016,lekkas2014}. Recent work addresses vector-field guidance, finite-time adaptation and explicit sideslip compensation \citep{wang2023ilos,li2024ftilos,dong2025los,yu2024sideslip}. Disturbance observers and active disturbance rejection estimate unmodeled forces or acceleration increments \citep{han2009,chen2016dob,khalil2017disturbance}. Marine applications combine these estimates with predictive control, event-triggered heading control and prescribed-time tracking \citep{qin2023fxeso,ocean2026eso,guo2026disturbance}. Robust predictive control also addresses coupled dynamics, saturation and adaptive state weighting \citep{wang2025efnmpc,feng2025ddrmpc,liu2026waypoint}.
+
+Gaussian-process (GP) models provide structured residual predictions with uncertainty estimates \citep{rasmussen2006gpml,titsias2009sparsegp,hewing2020cautious}. Learned residuals have been integrated into predictive control for racing and aerial vehicles \citep{kabzan2019racing,torrente2021quadrotors}, and marine work studies ship prediction, underwater disturbance and uncertainty, and surface vessel dynamics across operating regions \citep{xu2023gpmc,kim2025sparsegp,ding2024gpr,ocean2024usvgp}. Surface-vessel studies also use GP error models and recursively updated sparse GP models \citep{wu2025gpmpc,ocean2026sparsegp}. These methods motivate learning the model discrepancy, while two failure modes arise when a fixed controller and a separately trained predictor are reused across profiles.
+
+First, static GP trust can inject a residual of the opposite sign to the true model discrepancy. The observer must then compensate for both the disturbance and the misapplied prior. Second, the stage-zero thrust-bias PPO baseline (v8) can lose authority when the requested thrust increment is clipped by the amplitude or slew limits. The next RTI solve can also undo the effect of a bias absent from its prediction. Learning has been applied to marine path following, hybrid prediction and NMPC tuning \citep{fan2024td3,zheng2024hybrid,gros2020nmpc}. Symmetry-aware policy architectures support data efficiency by tying reflected decisions \citep{vanderpol2020mdp,wang2022equivariant}. Here the learned policy changes the targets that the constrained optimizer sees over the horizon.
+
+We run GP-off and GP-on world-frame observers in parallel and derive a gate-uniform estimation error bound. Calibration probes identify usable horizon-shaping authority and motivate a bounded reflection-equivariant residual policy around an analytic prior. The held-out benchmark measures paired tracking, effort and progress under plant mismatch, switches and path crossings. Finally, a native Eigen implementation is checked against the Python reference and exercised in a closed-loop ROS~2 simulation audit with per-run replay and timing.
+
+\section{Vessel dynamics, sparse residual GP and horizon-shaped RTI-NMPC}
+Let \(\eta=(p_x,p_y,\psi)^\top\) be earth-fixed pose and \(\nu=(u,v,r)^\top\) be body velocities. The planar @model@ model uses
+\begin{align}
+\dot\eta &= R(\psi)\nu,\\
+M\dot\nu &= \tau(F_L,F_R)+R^\top(\psi)w
+                  -C(\nu)\nu-D_h(\nu)\nu .
+\end{align}
+Here \(M\) includes added mass and sway--yaw coupling, \(C\) is the Coriolis matrix, \(D_h\) describes damping and \(w\) is the world-frame force and moment. The wrench \(\tau\) uses the sum and lever-arm-scaled difference of the two thrusts, with zero sway actuation. Table~\ref{tab:v9-parameters} gives the frozen configuration.
+
+The pooled sparse GP predicts the body-velocity discrepancy over a sample from the current body velocities and the two held thrusts. Let \(T\) negate sway and yaw rate and exchange the thrust channels, and \(S=\operatorname{diag}(1,-1,-1)\) act on velocity increments. The deployed mean averages \(g(z)\) and \(Sg(Tz)\), with smooth attenuation as standardized inputs leave the fitted domain. The GP supplies a stage velocity increment alongside the nominal integration. Its bounded prediction and reflection treatment also apply to the GP-on observer branch.
+
+The path reference uses remembered progress to restrict nearest-point search to a local index window. Adjacent segment projection produces an interpolated profile time. The next search anchor advances monotonically, and equal-distance candidates at a crossing therefore do not trigger a global branch reselection. The projected time and lead set the starting point for sampling the reference horizon. Heading is unwrapped against the delayed vessel pose and then along the reference. Arc-length lookahead also supplies body-frame features for the actor. This design addresses crossing ambiguity through ordered progress rather than a time-progress decision variable, which is optimized in model predictive contouring control \citep{lam2010mpcc,liniger2015racing}.
+
+The inner solver is a frozen acados implementation of real-time iteration (RTI), with the nominal dynamics and cost derivatives generated through CasADi \citep{diehl2005rti,verschueren2022acados,andersson2019casadi}. It uses \(N=@horizon_n@\) and \(\Delta t=@dt@\)~s with fixed quadratic tracking, actuation and slew costs and the limits in Table~\ref{tab:v9-parameters}. Warm-started propagation applies stage-wise GP and observer corrections. The optimizer tracks a shaped horizon while retaining the frozen cost weights and feasible input constraints \citep{rawlings2020mpc}. In particular, modifying the horizon target changes the optimization gradient from multiple stages, even if the first applied input already touches a limit.
+\input{../tables/tab1_parameters.tex}
+
+\section{Innovation-gated dual-hypothesis WF-ESO and stability}
+\paperfigure{fig1_architecture}{fig:architecture}{The dual-hypothesis observer, innovation trust gate, residual actor and constrained RTI solver.}
+In Fig.~\ref{fig:architecture}, \(H_0\) predicts with the nominal model and its own world-frame extended-state observer (WF-ESO), while \(H_1\) also includes the GP increment evaluated with its filtered velocity. Each update uses the applied thrust over the admitted transition. The two branches advance independently and commit together when both updates are admissible. This architecture shares the parallel prediction idea of multiple-model estimation \citep{magill1965mmae,blom1988imm}.
+
+Write \(K_k=\Delta t_k M^{-1}R(\psi_k)^\top\) and let \(\epsilon_i\) be measured velocity minus branch \(i\)'s predicted velocity, which includes \(K_k\hat w_i\). The gains \(L_1\) and \(L_2\) use \(1-p^2\) and \((1-p)^2\), respectively, on each force or moment channel. The velocity estimate adds \(L_1\epsilon_i\) to the prediction. The wrench estimate adds \(L_2 K_k^{-1}\epsilon_i\), with radial force and symmetric moment clipping on innovation and accumulated wrench. The force and moment gain parameters are \((@pole_force@,@pole_moment@)\).
+
+The c02 gate normalizes the innovations as \(z_i=D_\sigma^{-1}\epsilon_i\) using fixed channel scales. With \(d^2=\|z_0-z_1\|^2\), it uses
+\begin{align}
+\lambda_k &= \alpha_{\max} d^2/(d^2+d_0),\\
+b_k &= \operatorname{clip}\big((\|z_0\|^2-\|z_1\|^2)/(d^2+d_0)\big),\\
+s_{k+1} &= (1-\lambda_k)s_k+\lambda_k b_k .
+\end{align}
+The clipped score increment feeds the smoothed score, and a sigmoid of \((s_{k+1}-\tau_0)/s_{\rm score}\) feeds a second smoothing step and the trust clamp. The wrench-cost weight is @gate_gamma@. Thus coincident innovations freeze score accumulation even as trust may continue to relax toward the sigmoid of the retained score. The filtered velocity and world-frame wrench are convex blends with GP-on weight \(\beta_{\rm GP}\). At each solver stage the same trust scales the GP mean and the blended wrench enters with the horizon decay, followed by residual clipping.
+
+\subsection{Observer error and reference bounds}
+Use a fixed nonsingular increment map \(K=hM^{-1}R(\psi_\ast)^\top\), with a reference interval \(h>0\), to express both errors in common coordinates. Let
+\(e_i=(\nu-\hat\nu_i,\ K(w-\hat w_i))^\top\) denote the stacked error. Write \(g^\star\) for the systematic plant increment omitted by the nominal model and \(g\) for the GP increment. Define \(q_0=g^\star\), \(q_1=g^\star-g\), \(D=I-L_1\) and \(G=M^{-1}L_2 M\). The reference transport is identity on velocity between samples with a constant wrench within the step. The error dynamics can then be written as
+\begin{equation}
+ e_{i,k+1}=A_e e_{i,k}+Bq_{i,k}+B_w K\Delta w_k+\xi_{i,k},
+\end{equation}
+where
+\[
+ A_e=\begin{bmatrix}D&D\\-G&I-G\end{bmatrix},
+ \quad B=\begin{bmatrix}D\\-G\end{bmatrix},
+ \quad B_w=\begin{bmatrix}0\\I\end{bmatrix}.
+\]
+The two equal force gains commute with \(R(\psi_\ast)\), which gives \(K L_2 K^{-1}=G\). The remainder \(\xi_i\) includes nominal nonlinear velocity transport beyond identity, deviations of \(K_k\) from \(K\), measurement noise and the clipping corrections.
+
+\begin{theorem}[ISS of the gated WF-ESO and horizon-shaped reference]
+\label{thm:iss}
+Between observer resets, suppose \(\|\xi_{i,k}\|_P\le\mu\|e_{i,k}\|_P+\|v_{i,k}\|_P\), where \(P\) solves \(A_e^\top P A_e-P=-I\) and \(0\le\mu<1-\|A_e\|_P\). Assume bounded \(q_i,\Delta w,v_i\) and a reference profile that is locally Lipschitz in time on the sampled branch. With the architecture of Fig.~\ref{fig:architecture}, the blended estimation error is input-to-state stable uniformly over every sequence \(\beta_{\rm GP}(k)\in[0,1]\). The horizon reference perturbation and applied observer residual are bounded at every sampled stage.
+\end{theorem}
+
+\begin{proof}
+For the uncoupled surge block the characteristic polynomial is \((z-p_f)^2\). Retaining the contracted sway--yaw inertia gives the quartic \(\det((z-1)(zI-D)+zG)\) restricted to that block. Exact rational Schur reduction in the supplement yields four absolute tails below unity, with maximum approximately @schur_max@. Thus \(A_e\) is Schur and the positive-definite Lyapunov solution defines a contractive norm \citep{jiang2001iss}. Let \(\rho=\|A_e\|_P+\mu<1\), \(E_0=\max_i\|e_{i,0}\|_P\), and use suprema over samples preceding \(k\). Iteration and convexity give
+\begin{align*}
+\|e_{\beta,k}\|_P &\le \rho^k E_0
+  +\frac{\|B\|_{2\to P}}{1-\rho}\bar q_k\\
+ &\quad+\frac{\|B_wK\|_{2\to P}\|\Delta w\|_\infty
+                 +\max_i\|v_i\|_{\infty,P}}{1-\rho},\\
+\bar q_k &= (1-\beta_k)\|q_0\|_\infty +\beta_k\|q_1\|_\infty .
+\end{align*}
+The gate only blends outputs, so the bound requires no rate condition on \(\beta_k\). For stage \(j\), the reference lead shift contributes at most \(L|\ell-\ell_{\rm frozen}|\) in a scaled reference distance using the wrapped heading difference, where \(L\) is a Lipschitz constant for the sampled profile. The added position, heading and yaw-rate terms are bounded by \(|\delta n|,|\delta\psi|,|\delta r|\) in their respective channels, since both shaping decays are at most unity. The stage observer increment is bounded by \(\Delta t\|M^{-1}\|\max_i\|\hat w_i\|\), since the wrench is clamped, rotation is orthogonal and \(\rho_{\rm ESO}^{j}\le1\). This proves the uniform bounds.
+\end{proof}
+
+The perturbation inequality is an explicit operating condition. The certificate covers the observer error recursion and bounded reference correction, while recursive feasibility and convergence of the nonlinear controlled vessel require additional arguments.
+
+\begin{proposition}[Port--starboard reflection equivariance]
+With symmetric actuator limits and reflected initial states, exchanging thrust and reflecting the vessel, reference and wrench preserves the gate weight and reflects both the estimator output and the actor's signed corrections.
+\end{proposition}
+\begin{proof}
+The nominal mass matrix commutes with \(S\), and \(R(-\psi)=SR(\psi)S\). The symmetrized GP, diagonal gains, radial force clip and symmetric moment clip preserve the branch reflection. Since normalization commutes with \(S\), both innovation norms and their separation are unchanged. The gate therefore retains the same score and weight, and the convex outputs transform by \(S\). The actor applies the reflection projection below, followed by symmetric clamps for the odd corrections and a scalar clamp for the even lead.
+\end{proof}
+
+\section{Physics-informed reflection-equivariant horizon-level PPO}
+\paperfigure{fig2_leverage_and_multiseed}{fig:leverage}{Calibration probe results and independent PPO seeds. The locked policy is the median best-CTE checkpoint.}
+Table~\ref{tab:v9-calibration} and Fig.~\ref{fig:leverage} summarize the WP-D0 no-training tests across @d0_cases@ calibration cases per candidate. The probe sweep varied heading compensation from lateral force and curvature, observer feedforward decay and reference lead. The combined D12 prior reduced mean episode CTE RMSE by @d0_d12_gain@~mm against c02. D12 fixes \(\rho_{\rm ESO}=@d12_rho_eso@\). The learned action retains the useful heading and lead channels and adds direct lateral offset and yaw-rate corrections. The latter channels change the desired path-normal position and rotational tracking independently of the initial commanded thrust. Their held-out comparison with D12 tests the learned residual as a whole.
+
+The \texttt{@mode@} action augments D12 with a bounded yaw correction, a decaying lateral shift along each unshaped path normal, a yaw-rate offset and a time-lead adjustment. The hard box is
+\[
+\begin{gathered}
+|\delta\psi|\le @max_delta_psi_rad@\ {\rm rad},\quad
+|\delta n|\le @max_delta_n_m@\ {\rm m},\\
+|\delta r|\le @max_delta_r_radps@\ {\rm rad/s},\quad
+\ell\in[@min_lead_s@,@max_lead_s@]\ {\rm s}.
+\end{gathered}
+\]
+The residual policy leaves c02 trust and the nominal ESO decay fixed. The supplement gives the observation channels, action equations and stage mapping.
+
+\begin{proposition}[\(SE(2)\) invariance and \(\mathbb{Z}_2\) equivariance of @obs_name@]
+The deployed deterministic actor is invariant to a common planar rigid transform and equivariant to port--starboard reflection under the observation signed permutation \(P_o\) and action signature \(s=(@action_parity@)\).
+\end{proposition}
+\begin{proof}
+Body velocities, body-frame path offsets, relative-heading trigonometric channels and scalar diagnostics are invariant to common translation and rotation. World wrench is brought into body coordinates, and the absolute-heading channels are masked. The exported normalizer commutes with reflection because the odd-channel means vanish, the swapped-thrust statistics are tied and clipping is symmetric. For the resulting normalized observation \(x\), the actor returns
+\[
+m(x)=\tfrac{1}{2}\big(\mu(x)+\operatorname{diag}(s)\mu(P_o x)\big).
+\]
+As \(P_o^2=I\) and \(\operatorname{diag}(s)^2=I\), substitution gives \(m(P_o x)=\operatorname{diag}(s)m(x)\). The prior yaw is odd in lateral wrench and signed curvature, so the bounded action mapping also preserves the action signature.
+\end{proof}
+
+PPO with clipped policy updates \citep{schulman2017ppo} trained @seed_count@ seeds (@seed_list@) on the @model@ calibration distribution, using @steps@ transitions per seed. The reward combines tracking and progress with effort, thrust variation, action smoothing and surge-lag penalties. The plant advances on the previously held thrust while the controller computes the next command. The checkpoint rule used calibration CTE with a minimum-progress condition. All @seed_wins@/@seed_count@ best-CTE seeds beat D12 on calibration. The median \texttt{@lock@} checkpoint was locked before held-out evaluation and exported with its normalization, mask, reflection and action map. Inference uses \(@widths@\) with @parameters@ weights and biases in the native C++ Eigen kernel, with zero policy IPC. Across @cpp_iters@ iterations, Release means were @cpp_actor@~ms for the actor and @cpp_pipe@~ms for the horizon pipeline. The frozen parity fixture recorded a worst absolute Python--C++ difference of @cpp_diff@ and a C++ reflection difference of @cpp_z2@.
+
+\input{../tables/tab2_d0_d1_ablation.tex}
+
+\section{Held-out benchmark and live ROS~2 @ros_distro@ audit}
+\subsection{Static cross-profile benchmark}
+\paperfigure{fig3_heldout_comparison}{fig:heldout}{Mean episode CTE RMSE in the pooled benchmark and within each plant profile.}
+\paperfigure{fig4_regime_and_paired}{fig:regimes}{Cross-track error by disturbance regime and paired uncertainty for the locked and seed-averaged policies.}
+Suite A/B matches episodes across manifest, nominal and negative-combination plants and disturbance regimes. A c02 replay against sealed Option B matched CTE to @replay_diff@~m over @replay_n@ cases. The frozen offline evidence recorded @offline_fail@ solver failures over @offline_runs@ physical rollouts, comprising @ab_runs@ Suite A/B, @e1_runs@ Suite E1 and @e2_runs@ Suite E2 runs. The arithmetic mean of episode CTE RMSE is the primary endpoint. The supplement also gives the quadratic pooled RMS, which weights higher-error episodes more heavily.
+
+Table~\ref{tab:v9-heldout} and Fig.~\ref{fig:heldout} compare @ab_arms@ controller rows over \(N=@ab_n@\) matched cases per row. The locked @seed_name@ policy reached @ab_v9@~mm, with @seeds_mean@~mm mean and @seeds_sd@~mm seed SD, versus @ab_c02@ for c02, @ab_d12@ for D12, @ab_v8@ for v8 and @ab_gp@~mm for fixed GP+DOB. The seed aggregate averages recorded metrics across policies within each matched case. A single actor ran each episode. Paired signed-rank tests \citep{wilcoxon1945} used Holm adjustment and paired bootstrap intervals \citep{efron1993bootstrap}. The locked-policy adjusted \(p\)-values were @p_lock_c02@ against c02 and @p_lock_d12@ against D12. The case-wise seed-mean tests gave @p_seed_c02@ and @p_seed_d12@, respectively.
+
+Table~\ref{tab:v9-regime} and Fig.~\ref{fig:regimes} show lower mean CTE for the locked policy than c02 and D12 in each reported regime (@regimes@). Against c02 it used @effort_delta@\% more pooled speed-normalized thrust effort per metre and advanced @prog_v9@ versus @prog_c02@~m on average. The effort metric is an integral of squared thrust with speed normalization. The measured change therefore quantifies an actuation trade-off in simulation.
+
+\subsection{Online plant switching and crossing guidance}
+\paperfigure{fig5_online_switching_e1}{fig:switch}{Suite E1 time histories for both switch directions. The vertical marker identifies the change in plant dynamics.}
+\paperfigure{fig6_guidance_figure8_e2}{fig:guidance}{Suite E2 figure-eight trajectories and ordered progress on the negative-combination plant.}
+In Suite E1 the simulated plant changes at @switch_time@~s, while the observer and gate keep their current state. Table~\ref{tab:v9-regime} and Fig.~\ref{fig:switch} report both directions. For manifest to negative combination, the locked policy obtained @switch_pn@~mm overall and @post_pn@~mm after the switch. D12 obtained @post_pn_d12@~mm after the same switch. For negative combination to manifest, the locked policy achieved @switch_np@~mm overall and @post_np@~mm after the switch, compared with @post_np_d12@~mm for D12 and @post_np_c02@~mm for c02. Recovery times are conditional on crossing the directional trust threshold. Limited innovation separation can leave the retained hypothesis score influential during recovery.
+
+Suite E2 probes projection at course crossings. In the paired figure-eight comparisons, monotonic guidance completed @figure8_completion@\% of the path with @figure8_jumps@ projection jumps. Discrete projection showed @discrete_jumps@ jumps, including @discrete_resets@ backward index resets, and @discrete_completion@\% completion. Figure~\ref{fig:guidance} illustrates how a discrete nearest-point search can skip to the other branch while the vessel remains physically near the intersection. The jump and completion results depend on the path sampling and search window.
+\input{../tables/tab3_heldout_pooled.tex}
+\input{../tables/tab4_regime_and_switching.tex}
+
+\subsection{Live ROS~2 closed-loop audit}
+\paperfigure{fig7_ros2_live_audit}{fig:ros2}{Closed-loop tracking, paired contrasts and timing of the ROS simulation audit.}
+The live audit ran native ROS~2 middleware \citep{macenski2022ros2} with the simulated plant and the final Release binaries. All @ros_pass@/@ros_plan@ runs passed, including @ros_core_pass@/@ros_core_plan@ in the three-arm core. All replay comparisons met their numerical gates. The worst absolute discrepancy across reference, residual, solve and horizon action channels was @ros_clone@ in their respective units. No deadline misses were recorded in @ros_samples@ timed ticks over the full matrix.
+
+Table~\ref{tab:v9-ros2} and Fig.~\ref{fig:ros2} show live mean CTE RMSE of @ros_v9@~mm for the locked policy, @ros_d12@ for D12, @ros_c02@ for c02 and @ros_gp@~mm for fixed GP+DOB. In the live Holm--Wilcoxon analysis, the largest adjusted \(p\)-value for the locked policy against the three comparators was @ros_p_max@ across @ros_case_pairs@ matched case pairs and @ros_cluster_p_max@ across @ros_cluster_pairs@ episode clusters, with plant profiles averaged within each cluster. This second analysis accounts for reuse of the same episode across profiles. On @ros_policy_samples@ ticks in the locked arm, mean and P99 latencies were @policy_mean@ and @policy_p99@~ms for the policy, @solve_mean@ and @solve_p99@~ms for solver plus policy, and @e2e_mean@ and @e2e_p99@~ms from reference freeze to publish.
+
+An early curved-path smoke test exposed a reference cache bug. Republishing \texttt{/path/reference} at @path_hz@~Hz replaced the message object even while the task version was constant. Using pointer identity to invalidate \texttt{horizon\_ref\_cache} repeatedly reset the monotonic index. The final implementation uses task version to invalidate the cache, and the full audit exercised the corrected reference lifecycle.
+\input{../tables/tab5_ros2_audit.tex}
+
+\section{Discussion, limitations and conclusions}
+A thrust correction at the first stage has limited leverage when the slew budget has already been consumed. Heading, lateral-offset and yaw-rate targets affect the constrained optimizer across the prediction horizon, and lead shifts the time at which it anticipates the turn. The paired improvements over D12 and c02 support this mechanism on the tested plant and disturbance distribution. The reverse-switch result also shows that the direction and excitation of a switching transient matter. The observer and GP feedforward create related velocity corrections, and innovation separation is required to distinguish their predictions.
+
+The nominal ESO decay stayed fixed at \(\rho_{\rm ESO}=@d12_rho_eso@\). A different disturbance time scale could change the useful decay across the horizon. The normalized effort rose by @effort_delta@\% relative to c02, while progress fell slightly. Surface-vessel energy studies distinguish tracking cost, path selection, thrust allocation and propulsion energy management \citep{wu2025energy,luo2024energy,qi2025thrust,gao2026energy}. Other deployment contexts also impose perception and obstacle-handling requirements \citep{collado2024asv}. Our metrics quantify simulated tracking and commanded thrust, and the timing audit measures feasibility on the tested host. At-sea qualification would require accounting for sensor latency and outages, propulsion limits and hydrodynamic conditions outside the simulated profiles.
+
+\section*{Data and code availability}
+The study package includes the controller source, exported policy, checksummed evaluation records and scripts that regenerate the tables, figures and manuscript from frozen evidence. The supplement contains the observation and action definitions, detailed comparisons and parity results.
+
+\section*{Author statements}
+Authorship, affiliations, corresponding-author details, CRediT roles, funding and competing-interest declarations are pending author confirmation. Generative AI tools assisted with technical manuscript assembly and editing; the authors review and take full responsibility for all content.

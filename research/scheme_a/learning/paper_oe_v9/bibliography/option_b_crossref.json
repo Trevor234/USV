@@ -1,0 +1,892 @@
+{
+  "archive_ref": "archive/option-b-adaptive-gp-nmpc-v1",
+  "archive_commit": "01f2c0b42b03f295fa7ec78b5a5aa61a2c44b584",
+  "receipts": {
+    "jiang2001iss": {
+      "archive_path": "research/scheme_a/learning/paper_oe_k/bibliography/crossref/jiang2001iss.json",
+      "archive_file_sha256": "6c8cf316fb847628143e745354a20db4a23e6d335786ca54d5cdffbc2ed71484",
+      "endpoint": "https://api.crossref.org/works/10.1016/s0005-1098(01)00028-0",
+      "http_status": 200,
+      "retrieved_at_utc": "2026-11-28T17:47:14+00:00",
+      "crossref_status": "ok",
+      "metadata": {
+        "DOI": "10.1016/s0005-1098(01)00028-0",
+        "type": "journal-article",
+        "title": [
+          "Input-to-state stability for discrete-time nonlinear systems"
+        ],
+        "author": [
+          {
+            "given": "Zhong-Ping",
+            "family": "Jiang",
+            "sequence": "first",
+            "affiliation": [],
+            "role": [
+              {
+                "vocabulary": "crossref",
+                "role": "author"
+              }
+            ]
+          },
+          {
+            "given": "Yuan",
+            "family": "Wang",
+            "sequence": "additional",
+            "affiliation": [],
+            "role": [
+              {
+                "vocabulary": "crossref",
+                "role": "author"
+              }
+            ]
+          }
+        ],
+        "container-title": [
+          "Automatica"
+        ],
+        "volume": "37",
+        "issue": "6",
+        "page": "857-869",
+        "published-print": {
+          "date-parts": [
+            [
+              2001,
+              6
+            ]
+          ]
+        },
+        "published": {
+          "date-parts": [
+            [
+              2001,
+              6
+            ]
+          ]
+        },
+        "issued": {
+          "date-parts": [
+            [
+              2001,
+              6
+            ]
+          ]
+        }
+      }
+    },
+    "magill1965mmae": {
+      "archive_path": "research/scheme_a/learning/paper_oe_k/bibliography/crossref/magill1965mmae.json",
+      "archive_file_sha256": "a845a84e4dfae774e9ffa4adc670cee8bef7df6438766cd8c1eac0eeadf3b231",
+      "endpoint": "https://api.crossref.org/works/10.1109/tac.1965.1098191",
+      "http_status": 200,
+      "retrieved_at_utc": "2026-11-28T17:47:11+00:00",
+      "crossref_status": "ok",
+      "metadata": {
+        "DOI": "10.1109/tac.1965.1098191",
+        "type": "journal-article",
+        "title": [
+          "Optimal adaptive estimation of sampled stochastic processes"
+        ],
+        "author": [
+          {
+            "given": "D.",
+            "family": "Magill",
+            "sequence": "first",
+            "affiliation": [],
+            "role": [
+              {
+                "vocabulary": "crossref",
+                "role": "author"
+              }
+            ]
+          }
+        ],
+        "container-title": [
+          "IEEE Transactions on Automatic Control"
+        ],
+        "volume": "10",
+        "issue": "4",
+        "page": "434-439",
+        "published-print": {
+          "date-parts": [
+            [
+              1965,
+              10
+            ]
+          ]
+        },
+        "published": {
+          "date-parts": [
+            [
+              1965,
+              10
+            ]
+          ]
+        },
+        "issued": {
+          "date-parts": [
+            [
+              1965,
+              10
+            ]
+          ]
+        }
+      }
+    },
+    "blom1988imm": {
+      "archive_path": "research/scheme_a/learning/paper_oe_k/bibliography/crossref/blom1988imm.json",
+      "archive_file_sha256": "cfd77672e373b5f423ec5ed9251a86ef141f2c02ac2e5de7e6a4900acf2ec344",
+      "endpoint": "https://api.crossref.org/works/10.1109/9.1299",
+      "http_status": 200,
+      "retrieved_at_utc": "2026-11-28T17:47:12+00:00",
+      "crossref_status": "ok",
+      "metadata": {
+        "DOI": "10.1109/9.1299",
+        "type": "journal-article",
+        "title": [
+          "The interacting multiple model algorithm for systems with Markovian switching coefficients"
+        ],
+        "author": [
+          {
+            "given": "H.A.P.",
+            "family": "Blom",
+            "sequence": "first",
+            "affiliation": [],
+            "role": [
+              {
+                "vocabulary": "crossref",
+                "role": "author"
+              }
+            ]
+          },
+          {
+            "given": "Y.",
+            "family": "Bar-Shalom",
+            "sequence": "additional",
+            "affiliation": [],
+            "role": [
+              {
+                "vocabulary": "crossref",
+                "role": "author"
+              }
+            ]
+          }
+        ],
+        "container-title": [
+          "IEEE Transactions on Automatic Control"
+        ],
+        "volume": "33",
+        "issue": "8",
+        "page": "780-783",
+        "published-print": {
+          "date-parts": [
+            [
+              1988
+            ]
+          ]
+        },
+        "published": {
+          "date-parts": [
+            [
+              1988
+            ]
+          ]
+        },
+        "issued": {
+          "date-parts": [
+            [
+              1988
+            ]
+          ]
+        }
+      }
+    },
+    "khalil2014highgain": {
+      "archive_path": "research/scheme_a/learning/paper_oe_k/bibliography/crossref/khalil2014highgain.json",
+      "archive_file_sha256": "43d05f2d0f8e7ba21ffb92c7facd2445fc274b0d965cb55758653a4140f877aa",
+      "endpoint": "https://api.crossref.org/works/10.1002/rnc.3051",
+      "http_status": 200,
+      "retrieved_at_utc": "2026-11-28T17:50:31+00:00",
+      "crossref_status": "ok",
+      "metadata": {
+        "DOI": "10.1002/rnc.3051",
+        "type": "journal-article",
+        "title": [
+          "High‐gain observers in nonlinear feedback control"
+        ],
+        "author": [
+          {
+            "given": "Hassan K.",
+            "family": "Khalil",
+            "sequence": "first",
+            "affiliation": [
+              {
+                "name": "Department of Electrical and Computer Engineering Michigan State University  428 S. Shaw Lane, East Lansing Michigan USA"
+              }
+            ],
+            "role": [
+              {
+                "vocabulary": "crossref",
+                "role": "author"
+              }
+            ]
+          },
+          {
+            "given": "Laurent",
+            "family": "Praly",
+            "sequence": "additional",
+            "affiliation": [
+              {
+                "name": "CAS ParisTech  Ecole des Mines, 35 rue Saint Honoré, 77305 Fontainebleau France"
+              }
+            ],
+            "role": [
+              {
+                "vocabulary": "crossref",
+                "role": "author"
+              }
+            ]
+          }
+        ],
+        "container-title": [
+          "International Journal of Robust and Nonlinear Control"
+        ],
+        "volume": "24",
+        "issue": "6",
+        "page": "993-1015",
+        "published-print": {
+          "date-parts": [
+            [
+              2014,
+              4
+            ]
+          ]
+        },
+        "published": {
+          "date-parts": [
+            [
+              2013,
+              7,
+              21
+            ]
+          ]
+        },
+        "issued": {
+          "date-parts": [
+            [
+              2013,
+              7,
+              21
+            ]
+          ]
+        }
+      }
+    },
+    "khalil2017disturbance": {
+      "archive_path": "research/scheme_a/learning/paper_oe_k/bibliography/crossref/khalil2017disturbance.json",
+      "archive_file_sha256": "f1f62b2fe19f9178c43846314f588e6f2f05885c004283dab95b5345829da8db",
+      "endpoint": "https://api.crossref.org/works/10.9746/jcmsi.10.125",
+      "http_status": 200,
+      "retrieved_at_utc": "2026-11-28T17:50:34+00:00",
+      "crossref_status": "ok",
+      "metadata": {
+        "DOI": "10.9746/jcmsi.10.125",
+        "type": "journal-article",
+        "title": [
+          "Extended High-Gain Observers as Disturbance Estimators"
+        ],
+        "author": [
+          {
+            "given": "Hassan K.",
+            "family": "Khalil",
+            "sequence": "first",
+            "affiliation": [
+              {
+                "name": "Department of Electrical and Computer Engineering, Michigan State University"
+              }
+            ],
+            "role": [
+              {
+                "vocabulary": "crossref",
+                "role": "author"
+              }
+            ]
+          }
+        ],
+        "container-title": [
+          "SICE Journal of Control, Measurement, and System Integration"
+        ],
+        "volume": "10",
+        "issue": "3",
+        "page": "125-134",
+        "published-print": {
+          "date-parts": [
+            [
+              2017,
+              5,
+              1
+            ]
+          ]
+        },
+        "published": {
+          "date-parts": [
+            [
+              2017,
+              5,
+              1
+            ]
+          ]
+        },
+        "issued": {
+          "date-parts": [
+            [
+              2017,
+              5,
+              1
+            ]
+          ]
+        }
+      }
+    },
+    "yu2024sideslip": {
+      "archive_path": "research/scheme_a/learning/paper_oe_k/bibliography/crossref/yu2024sideslip.json",
+      "archive_file_sha256": "a4837cc339d6d900d30cf85e8ef81566bac2ccd2bc16b88eec3dee864f7f7c1b",
+      "endpoint": "https://api.crossref.org/works/10.1016/j.oceaneng.2024.117177",
+      "http_status": 200,
+      "retrieved_at_utc": "2026-11-28T17:50:43+00:00",
+      "crossref_status": "ok",
+      "metadata": {
+        "DOI": "10.1016/j.oceaneng.2024.117177",
+        "type": "journal-article",
+        "title": [
+          "Prescribed-time observer-based sideslip compensation in USV line-of-sight guidance"
+        ],
+        "author": [
+          {
+            "given": "Chunlai",
+            "family": "Yu",
+            "sequence": "first",
+            "affiliation": [],
+            "role": [
+              {
+                "vocabulary": "crossref",
+                "role": "author"
+              }
+            ]
+          },
+          {
+            "ORCID": "https://orcid.org/0009-0004-5882-8545",
+            "authenticated-orcid": false,
+            "given": "Junkang",
+            "family": "Zhu",
+            "sequence": "additional",
+            "affiliation": [],
+            "role": [
+              {
+                "vocabulary": "crossref",
+                "role": "author"
+              }
+            ]
+          },
+          {
+            "given": "Yuanting",
+            "family": "Hu",
+            "sequence": "additional",
+            "affiliation": [],
+            "role": [
+              {
+                "vocabulary": "crossref",
+                "role": "author"
+              }
+            ]
+          },
+          {
+            "given": "Hao",
+            "family": "Zhu",
+            "sequence": "additional",
+            "affiliation": [],
+            "role": [
+              {
+                "vocabulary": "crossref",
+                "role": "author"
+              }
+            ]
+          },
+          {
+            "ORCID": "https://orcid.org/0000-0003-1745-1425",
+            "authenticated-orcid": false,
+            "given": "Ning",
+            "family": "Wang",
+            "sequence": "additional",
+            "affiliation": [],
+            "role": [
+              {
+                "vocabulary": "crossref",
+                "role": "author"
+              }
+            ]
+          },
+          {
+            "given": "Haohao",
+            "family": "Guo",
+            "sequence": "additional",
+            "affiliation": [],
+            "role": [
+              {
+                "vocabulary": "crossref",
+                "role": "author"
+              }
+            ]
+          },
+          {
+            "given": "Qinjin",
+            "family": "Zhang",
+            "sequence": "additional",
+            "affiliation": [],
+            "role": [
+              {
+                "vocabulary": "crossref",
+                "role": "author"
+              }
+            ]
+          },
+          {
+            "ORCID": "https://orcid.org/0000-0002-0946-4683",
+            "authenticated-orcid": false,
+            "given": "Siyuan",
+            "family": "Liu",
+            "sequence": "additional",
+            "affiliation": [],
+            "role": [
+              {
+                "vocabulary": "crossref",
+                "role": "author"
+              }
+            ]
+          }
+        ],
+        "container-title": [
+          "Ocean Engineering"
+        ],
+        "volume": "298",
+        "page": "117177",
+        "article-number": "117177",
+        "published-print": {
+          "date-parts": [
+            [
+              2024,
+              4
+            ]
+          ]
+        },
+        "published": {
+          "date-parts": [
+            [
+              2024,
+              4
+            ]
+          ]
+        },
+        "issued": {
+          "date-parts": [
+            [
+              2024,
+              4
+            ]
+          ]
+        }
+      }
+    },
+    "ocean2026eso": {
+      "archive_path": "research/scheme_a/learning/paper_oe_k/bibliography/crossref/ocean2026eso.json",
+      "archive_file_sha256": "14bfd12b75591bca57f30349fcbc08ae14e3958a0852cece458b9337b14149cd",
+      "endpoint": "https://api.crossref.org/works/10.1016/j.oceaneng.2026.127073",
+      "http_status": 200,
+      "retrieved_at_utc": "2026-11-28T17:51:09+00:00",
+      "crossref_status": "ok",
+      "metadata": {
+        "DOI": "10.1016/j.oceaneng.2026.127073",
+        "type": "journal-article",
+        "title": [
+          "Extended state observer based adaptive heading control for unmanned surface vehicles with event-triggered mechanism and input quantization"
+        ],
+        "author": [
+          {
+            "given": "Guanpeng",
+            "family": "Xu",
+            "sequence": "first",
+            "affiliation": [],
+            "role": [
+              {
+                "vocabulary": "crossref",
+                "role": "author"
+              }
+            ]
+          },
+          {
+            "given": "Jun",
+            "family": "Ning",
+            "sequence": "additional",
+            "affiliation": [],
+            "role": [
+              {
+                "vocabulary": "crossref",
+                "role": "author"
+              }
+            ]
+          },
+          {
+            "given": "Xin",
+            "family": "Hu",
+            "sequence": "additional",
+            "affiliation": [],
+            "role": [
+              {
+                "vocabulary": "crossref",
+                "role": "author"
+              }
+            ]
+          },
+          {
+            "given": "Tieshan",
+            "family": "Li",
+            "sequence": "additional",
+            "affiliation": [],
+            "role": [
+              {
+                "vocabulary": "crossref",
+                "role": "author"
+              }
+            ]
+          },
+          {
+            "given": "Wei",
+            "family": "Li",
+            "sequence": "additional",
+            "affiliation": [],
+            "role": [
+              {
+                "vocabulary": "crossref",
+                "role": "author"
+              }
+            ]
+          }
+        ],
+        "container-title": [
+          "Ocean Engineering"
+        ],
+        "volume": "364",
+        "page": "127073",
+        "article-number": "127073",
+        "published-print": {
+          "date-parts": [
+            [
+              2026,
+              8
+            ]
+          ]
+        },
+        "published": {
+          "date-parts": [
+            [
+              2026,
+              8
+            ]
+          ]
+        },
+        "issued": {
+          "date-parts": [
+            [
+              2026,
+              8
+            ]
+          ]
+        }
+      }
+    },
+    "ocean2026sparsegp": {
+      "archive_path": "research/scheme_a/learning/paper_oe_k/bibliography/crossref/ocean2026sparsegp.json",
+      "archive_file_sha256": "77b28b6d0a018690ff804dda4ee9b30693d78f0602f05db9d434b8b8345d4817",
+      "endpoint": "https://api.crossref.org/works/10.1016/j.oceaneng.2026.124739",
+      "http_status": 200,
+      "retrieved_at_utc": "2026-11-28T17:51:08+00:00",
+      "crossref_status": "ok",
+      "metadata": {
+        "DOI": "10.1016/j.oceaneng.2026.124739",
+        "type": "journal-article",
+        "title": [
+          "Efficient Data-Driven Model Predictive Control for Unmanned Surface Vehicles Under Model Uncertainties via Recursive Updates of a Sparse Variational Gaussian Process"
+        ],
+        "author": [
+          {
+            "given": "Jiarong",
+            "family": "Liu",
+            "sequence": "first",
+            "affiliation": [],
+            "role": [
+              {
+                "vocabulary": "crossref",
+                "role": "author"
+              }
+            ]
+          },
+          {
+            "ORCID": "https://orcid.org/0009-0001-1230-4605",
+            "authenticated-orcid": false,
+            "given": "Zheying",
+            "family": "Chi",
+            "sequence": "additional",
+            "affiliation": [],
+            "role": [
+              {
+                "vocabulary": "crossref",
+                "role": "author"
+              }
+            ]
+          },
+          {
+            "ORCID": "https://orcid.org/0009-0001-2729-4489",
+            "authenticated-orcid": false,
+            "given": "Guolin",
+            "family": "Li",
+            "sequence": "additional",
+            "affiliation": [],
+            "role": [
+              {
+                "vocabulary": "crossref",
+                "role": "author"
+              }
+            ]
+          },
+          {
+            "ORCID": "https://orcid.org/0009-0008-4189-6380",
+            "authenticated-orcid": false,
+            "given": "Mingyang",
+            "family": "Li",
+            "sequence": "additional",
+            "affiliation": [],
+            "role": [
+              {
+                "vocabulary": "crossref",
+                "role": "author"
+              }
+            ]
+          },
+          {
+            "given": "Yongsheng",
+            "family": "Zhao",
+            "sequence": "additional",
+            "affiliation": [],
+            "role": [
+              {
+                "vocabulary": "crossref",
+                "role": "author"
+              }
+            ]
+          }
+        ],
+        "container-title": [
+          "Ocean Engineering"
+        ],
+        "volume": "353",
+        "page": "124739",
+        "article-number": "124739",
+        "published-print": {
+          "date-parts": [
+            [
+              2026,
+              4
+            ]
+          ]
+        },
+        "published": {
+          "date-parts": [
+            [
+              2026,
+              4
+            ]
+          ]
+        },
+        "issued": {
+          "date-parts": [
+            [
+              2026,
+              4
+            ]
+          ]
+        }
+      }
+    },
+    "ocean2024usvgp": {
+      "archive_path": "research/scheme_a/learning/paper_oe_k/bibliography/crossref/ocean2024usvgp.json",
+      "archive_file_sha256": "a1ba72676ac8cff8012460e768bc158fd9466de3afb89625ae72f15631a942eb",
+      "endpoint": "https://api.crossref.org/works/10.1016/j.oceaneng.2023.116491",
+      "http_status": 200,
+      "retrieved_at_utc": "2026-11-28T17:51:04+00:00",
+      "crossref_status": "ok",
+      "metadata": {
+        "DOI": "10.1016/j.oceaneng.2023.116491",
+        "type": "journal-article",
+        "title": [
+          "Non-parametric dynamics modeling for unmanned surface vehicle using spectral metric multi-output Gaussian processes learning"
+        ],
+        "author": [
+          {
+            "ORCID": "https://orcid.org/0000-0001-6847-9714",
+            "authenticated-orcid": false,
+            "given": "Zhao",
+            "family": "Zhang",
+            "sequence": "first",
+            "affiliation": [],
+            "role": [
+              {
+                "vocabulary": "crossref",
+                "role": "author"
+              }
+            ]
+          },
+          {
+            "ORCID": "https://orcid.org/0000-0003-0759-2865",
+            "authenticated-orcid": false,
+            "given": "Junsheng",
+            "family": "Ren",
+            "sequence": "additional",
+            "affiliation": [],
+            "role": [
+              {
+                "vocabulary": "crossref",
+                "role": "author"
+              }
+            ]
+          }
+        ],
+        "container-title": [
+          "Ocean Engineering"
+        ],
+        "volume": "292",
+        "page": "116491",
+        "article-number": "116491",
+        "published-print": {
+          "date-parts": [
+            [
+              2024,
+              1
+            ]
+          ]
+        },
+        "published": {
+          "date-parts": [
+            [
+              2024,
+              1
+            ]
+          ]
+        },
+        "issued": {
+          "date-parts": [
+            [
+              2024,
+              1
+            ]
+          ]
+        }
+      }
+    },
+    "ocean2025robustnmpc": {
+      "archive_path": "research/scheme_a/learning/paper_oe_k/bibliography/crossref/ocean2025robustnmpc.json",
+      "archive_file_sha256": "77c6e68bd389022db94716ffb2fe86e18e3904c74c447491595b50160d235101",
+      "endpoint": "https://api.crossref.org/works/10.1016/j.oceaneng.2025.121074",
+      "http_status": 200,
+      "retrieved_at_utc": "2026-11-28T17:51:06+00:00",
+      "crossref_status": "ok",
+      "metadata": {
+        "DOI": "10.1016/j.oceaneng.2025.121074",
+        "type": "journal-article",
+        "title": [
+          "Parametric dynamic modeling-based robust nonlinear model predictive control design for tracking unmanned surface vehicle trajectory"
+        ],
+        "author": [
+          {
+            "given": "Siyuan",
+            "family": "Wang",
+            "sequence": "first",
+            "affiliation": [],
+            "role": [
+              {
+                "vocabulary": "crossref",
+                "role": "author"
+              }
+            ]
+          },
+          {
+            "ORCID": "https://orcid.org/0000-0002-2657-5043",
+            "authenticated-orcid": false,
+            "given": "Man",
+            "family": "Zhu",
+            "sequence": "additional",
+            "affiliation": [],
+            "role": [
+              {
+                "vocabulary": "crossref",
+                "role": "author"
+              }
+            ]
+          },
+          {
+            "given": "Yuanqiao",
+            "family": "Wen",
+            "sequence": "additional",
+            "affiliation": [],
+            "role": [
+              {
+                "vocabulary": "crossref",
+                "role": "author"
+              }
+            ]
+          },
+          {
+            "given": "Kang",
+            "family": "Tian",
+            "sequence": "additional",
+            "affiliation": [],
+            "role": [
+              {
+                "vocabulary": "crossref",
+                "role": "author"
+              }
+            ]
+          }
+        ],
+        "container-title": [
+          "Ocean Engineering"
+        ],
+        "volume": "328",
+        "page": "121074",
+        "article-number": "121074",
+        "published-print": {
+          "date-parts": [
+            [
+              2025,
+              6
+            ]
+          ]
+        },
+        "published": {
+          "date-parts": [
+            [
+              2025,
+              6
+            ]
+          ]
+        },
+        "issued": {
+          "date-parts": [
+            [
+              2025,
+              6
+            ]
+          ]
+        }
+      }
+    }
+  }
+}

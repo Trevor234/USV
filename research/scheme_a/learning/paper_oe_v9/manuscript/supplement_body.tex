@@ -1,0 +1,112 @@
+\section{Rational Schur certificate}
+Write \(M_{vr}=\left[\begin{smallmatrix}a&b\\c&d\end{smallmatrix}\right]\)
+for the sway--yaw inertia block and \(J=ad-bc\). The gains use force and moment pole parameters \(p_f=@pole_force@\) and \(p_m=@pole_moment@\). Put \(d_i=p_i^2\) and \(\ell_i=(1-p_i)^2\) for \(i\in\{f,m\}\). The coupled block has
+\[
+G_{vr}=M_{vr}^{-1}\operatorname{diag}(\ell_f,\ell_m)M_{vr},
+\quad
+G_{vv}=\frac{ad\ell_f-bc\ell_m}{J},\quad
+G_{rr}=\frac{ad\ell_m-bc\ell_f}{J}.
+\]
+With \(b_v=G_{vv}-1-d_f\) and \(b_r=G_{rr}-1-d_m\), the characteristic polynomial is
+\[
+(z^2+b_v z+d_f)(z^2+b_r z+d_m)
+  +z^2\frac{abcd(\ell_f-\ell_m)^2}{J^2}.
+\]
+This follows by taking the determinant of \((z-1)(zI-D_{vr})+zG_{vr}\), with the coupled inertia retained. The uncoupled surge block has repeated pole \(p_f\). For a monic real polynomial \(f_m\) of degree \(m\), the Schur step tests \(c=f_m(0)\) and reduces to
+\[
+f_{m-1}(z)=\frac{f_m(z)-c z^m f_m(1/z)}{z(1-c^2)}
+,\qquad |c|<1.
+\]
+Table~\ref{tab:s-schur} lists the absolute tails from the frozen decimal inputs interpreted as exact rationals.
+
+\begin{table}[ht]
+\centering\small
+\caption{Exact rational Schur recursion for the coupled sway--yaw block.}
+\label{tab:s-schur}
+\begin{tabular}{rcr}
+\toprule
+Degree & Exact absolute tail & Decimal approximation\\
+\midrule
+@schur_rows@
+\bottomrule
+\end{tabular}
+\end{table}
+
+For the main theorem, write the actual innovation as \(e_\nu+e_w+q_i+a_i\), where \(a_i\) collects the departure of nominal velocity transport from identity, the change \((K_k-K)(w-\hat w_i)\), measured velocity error and any step-discretization discrepancy. Let \(c_i\) be the difference between the actually applied wrench increment and \(L_2K_k^{-1}\epsilon_i\), including both clips. The exact remaining forcing in the reference coordinates is
+\[
+ \xi_i=B a_i+\begin{bmatrix}
+ 0\\ (G-KL_2K_k^{-1})\epsilon_i-Kc_i
+ \end{bmatrix}.
+\]
+The input bound is imposed on this remainder over admitted updates. It allows state-dependent contributions through the stated small-gain bound and exogenous contributions through \(v_i\). The Schur result certifies the reference matrix. The perturbation assumption specifies the scope of the ISS claim for the implemented observer.
+
+\section{Observation and action definitions}
+The raw \texttt{@obs_name@} observation has @obs_dim@ coordinates. It concatenates the following blocks in order. The heading error is \(e_\psi=\operatorname{wrap}(\psi-\psi_{\rm path})\) at the current ordered progress index. The first block is
+\[
+ (u,v,r,\sin\psi,\cos\psi,\sin e_\psi,\cos e_\psi,
+     u_{\rm ref},r_{\rm ref}).
+\]
+It is followed by @lookahead_count@ groups of
+\((\Delta x_b,\Delta y_b,\kappa,u_{\rm ref})\), using body-frame offsets from the vessel and the path curvature and speed at the selected sample. The actor feature uses \(\kappa=r_{\rm ref}/\max(|u_{\rm ref}|,@curvature_speed_floor@)\). The arc-length offsets, in metres, are @lookahead@. Each group selects the last sample at or before its desired arc length, with endpoint clamping. The next block holds the previous left and right thrusts in that order. The final diagnostics are
+\begin{align*}
+(&\log(1+\|z_0\|^2),\ \log(1+\|z_1\|^2),\ \log(1+d^2),\
+ s_k,\ \beta_{\rm GP},\\
+ &w_{b,u}/@obs_force_scale@,\ w_{b,v}/@obs_force_scale@,\ w_r/@obs_moment_scale@,\
+ g_u/@obs_gp_scale@,\ g_v/@obs_gp_scale@,\ g_r/@obs_gp_scale@,\
+ \epsilon_{0,v}/@obs_innov_scale@,\ \epsilon_{0,r}/@obs_innov_scale@).
+\end{align*}
+Here \(w_b\) is the blended estimated wrench rotated to body axes, \(g\) is the stage-zero GP velocity increment used as an actor feature and \(\epsilon_0\) is the GP-off innovation. The frozen normalization subtracts the mean and divides by the square root of variance plus @obs_eps@, with symmetric clipping at \(\pm@clip_obs@\). Absolute heading is masked. Table~\ref{tab:s-parity} gives the signed permutation from the exported actor.
+
+\begin{table}[ht]
+\centering\small
+\caption{Observation reflection and masking by zero-based index.}
+\label{tab:s-parity}
+\begin{tabular}{ll}
+\toprule
+Transformation & Indices\\
+\midrule
+@parity_rows@
+\bottomrule
+\end{tabular}
+\end{table}
+
+Let \(C_b(x)=\min(b,\max(-b,x))\). The D12 prior is
+\[
+ \psi_D=C_{@prior_yaw@}(@k_crab@\,w_{b,v}+@k_kappa@\,\kappa_{\rm ahead}),
+\]
+where the signed curvature preview is @curvature_preview@~m along the path. Clip each deterministic actor output to \([-1,1]\) and denote the resulting action by \((a_\psi,a_n,a_r,a_\ell)\). The deployed \texttt{@mode@} map is
+\begin{align*}
+ \delta\psi &= C_{@max_delta_psi_rad@}(\psi_D+@delta_psi_rad_scale@\,a_\psi),\\
+ \delta n &= C_{@max_delta_n_m@}(@delta_n_m_scale@\,a_n),\\
+ \delta r &= C_{@max_delta_r_radps@}(@delta_r_radps_scale@\,a_r),\\
+ \ell &= \operatorname{clip}_{[@min_lead_s@,@max_lead_s@]}(@prior_lead@+@delta_lead_s_scale@\,a_\ell),\\
+ \delta\ell &= \ell-@frozen_lead_s@,\qquad
+ \rho_{\rm ESO}=@d12_rho_eso@ .
+\end{align*}
+The lead is absolute in seconds. The solver interface passes \(\delta\ell\) relative to the frozen lead. The policy's trust correction is zero and the stage curvature gain is @stage_kappa_gain@. Apply the lead before sampling. For stage \(j\) with sampled position \(p_j\), unshaped heading \(\psi_j\) and yaw rate \(r_j\), the shaped quantities are
+\begin{align*}
+p'_j &= p_j+(@dn_decay@)^j\delta n(-\sin\psi_j,\cos\psi_j)^\top,\\
+\psi'_j &= \psi_j+(@rho_psi@)^j\delta\psi,\qquad
+r'_j = r_j+\delta r.
+\end{align*}
+The blended ESO increment is scaled by \(\rho_{\rm ESO}^{j}\) before the sum with the trust-scaled GP increment is clipped.
+
+\section{Release C++ parity and detailed benchmark tables}
+The Release Python--C++ comparison reports the maxima in Table~\ref{tab:s-cpp}. It exercises the observation and reflection maps, actor output, progress, reference and ESO decay paths. The single-thread microbenchmark used @cpp_iters@ iterations per measurement. Mean actor time was @cpp_actor@~ms and mean horizon pipeline time was @cpp_pipe@~ms. These are component timings from the Release fixture. Live per-arm timing includes scheduling and the solver in the corresponding measurement windows.
+
+\begin{table}[ht]
+\centering\small
+\caption{Frozen Release Python--C++ parity results.}
+\label{tab:s-cpp}
+\begin{tabular}{lr}
+\toprule
+Quantity & Maximum absolute difference or count\\
+\midrule
+@cpp_rows@
+\bottomrule
+\end{tabular}
+\end{table}
+
+Tables~\ref{tab:v9-si-mean} and \ref{tab:v9-si-rms} give each seed and the seed mean and sample SD for both CTE conventions. Table~\ref{tab:v9-si-cte-definitions} compares the conventions across all pooled controllers. Table~\ref{tab:v9-si-effort} and the following profile panels report progress, effort and total variation. Tables~\ref{tab:v9-si-d0}, \ref{tab:v9-si-e1} and \ref{tab:v9-si-e2} give the probe candidates, switch-direction and regime breakdown, and guidance case results. The shared live arms are compared with sealed Option B in Table~\ref{tab:v9-si-ros-repro}.
+\clearpage
+\input{../tables/si_tables.tex}

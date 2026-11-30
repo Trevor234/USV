@@ -1,0 +1,5 @@
+- Innovation gating adapts sparse GP trust to changes in model mismatch.
+- Reflection-equivariant PPO shapes the entire predictive reference horizon.
+- The locked policy achieved @ab_v9@ mm mean cross-track RMSE on @ab_n@ held-out cases.
+- Monotonic guidance completed the paired figure-eight trials without jumps.
+- All @ros_plan@ ROS 2 Jazzy runs passed, with @ros_misses@ deadline misses.
