@@ -103,8 +103,12 @@ def path_polyline_metrics(
     states: np.ndarray,
     path_xy_psi: np.ndarray,
     profile_uvr: np.ndarray | None = None,
+    *,
+    dt_s: float = DT_S,
+    cte_thresholds_m: tuple[float, ...] = (0.25, 0.30, 0.50),
 ) -> dict[str, Any]:
-    """Compute geometric tracking, signed surge error, and progress."""
+    """Compute geometric tracking, signed surge error, progress, and CTE durations."""
+    threshold_keys = {thr: f"cte_exceed_s_{thr:.2f}".replace(".", "") for thr in cte_thresholds_m}
     if len(states) == 0 or len(path_xy_psi) < 2:
         return {
             "samples": 0,
@@ -117,6 +121,7 @@ def path_polyline_metrics(
             "along_track_progress_m": 0.0,
             "path_length_m": 0.0,
             "completion_ratio": 0.0,
+            **{key: float("nan") for key in threshold_keys.values()},
         }
 
     pts = path_xy_psi[:, :2]
@@ -181,6 +186,7 @@ def path_polyline_metrics(
         "along_track_progress_m": float(progress_m),
         "path_length_m": float(total_len),
         "completion_ratio": float(comp),
+        **{key: float(np.sum(cte_arr > thr) * dt_s) for thr, key in threshold_keys.items()},
     }
 
 
