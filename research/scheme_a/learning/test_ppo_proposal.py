@@ -22,7 +22,7 @@ from ppo_proposal_node import (
 
 
 def test_default_policy_is_selected_v7_fusion_v6_s4_dr() -> None:
-    selected = Path("/home/trevor/USV/artifacts/rl_models/v7_fusion_v6/s4_dr")
+    selected = Path("/home/trevor/USV/usv_rl/artifacts/rl_models/v7_fusion_v6/s4_dr")
     assert DEFAULT_MODEL_PATH == selected / "policy_physical_n.onnx"
     assert DEFAULT_MANIFEST_PATH == selected / "policy_physical_n.manifest.json"
 

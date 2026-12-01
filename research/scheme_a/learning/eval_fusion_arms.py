@@ -38,8 +38,8 @@ PROFILE_TO_GP = {
     "surge_damping_plus_15pct": GP_DIR / "surge_damping_plus_15pct_sparse_m64.json",
     "yaw_damping_plus_15pct": GP_DIR / "yaw_damping_plus_15pct_sparse_m64.json",
 }
-PPO_MODEL = Path("/home/trevor/USV/artifacts/rl_models/v5/s4_dr/policy_physical_n.onnx")
-PPO_MANIFEST = Path("/home/trevor/USV/artifacts/rl_models/v5/s4_dr/policy_physical_n.manifest.json")
+PPO_MODEL = Path("/home/trevor/USV/usv_rl/artifacts/rl_models/v5/s4_dr/policy_physical_n.onnx")
+PPO_MANIFEST = Path("/home/trevor/USV/usv_rl/artifacts/rl_models/v5/s4_dr/policy_physical_n.manifest.json")
 USV_RL_PYTHON = Path("/home/trevor/USV/usv_rl/.venv/bin/python")
 
 

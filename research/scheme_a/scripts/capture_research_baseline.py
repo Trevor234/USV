@@ -549,7 +549,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--install-base", default=None)
     p.add_argument("--acados-dir", default=os.environ.get("ACADOS_SOURCE_DIR", "/home/trevor/acados"))
     p.add_argument("--rl-root", default="/home/trevor/USV")
-    p.add_argument("--rl-artifact-root", default="/home/trevor/USV/artifacts/rl_models/v5/s4_dr")
+    p.add_argument("--rl-artifact-root", default="/home/trevor/USV/usv_rl/artifacts/rl_models/v5/s4_dr")
     p.add_argument("--skip-parent-evidence", action="store_true")
     p.add_argument("--require-external-rl", action="store_true")
     return p

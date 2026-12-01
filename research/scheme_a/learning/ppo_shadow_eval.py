@@ -2,7 +2,7 @@
 """Shadow evaluation of frozen v5/s4_dr PPO policy under pre_update vs post_update contracts (WP5).
 
 Must be invoked with `/home/trevor/USV/usv_rl/.venv/bin/python` (has `usv_rl` + `onnxruntime`).
-Read-only with respect to `/home/trevor/USV/artifacts/rl_models/v5/s4_dr`.
+Read-only with respect to `/home/trevor/USV/usv_rl/artifacts/rl_models/v5/s4_dr`.
 """
 from __future__ import annotations
 
@@ -26,7 +26,7 @@ TRAINING_LOOKAHEAD = (0.4, 0.8, 1.2, 1.6, 2.0, 2.5, 3.0, 4.0)
 OBS_DIM = 43
 
 
-DEFAULT_MODEL_DIR = Path("/home/trevor/USV/artifacts/rl_models/v5/s4_dr")
+DEFAULT_MODEL_DIR = Path("/home/trevor/USV/usv_rl/artifacts/rl_models/v5/s4_dr")
 ONNX_FILENAME = "policy_physical_n.onnx"
 MANIFEST_FILENAME = "policy_physical_n.manifest.json"
 
@@ -359,7 +359,7 @@ def make_policy_selection_decision(nom_eval: dict[str, Any], dr_eval: dict[str, 
             "scheme_a_replay_mean_action_shift_n": replay_shift,
         },
         "online_contract_timing": "post_update",
-        "safety_note": "Offline evaluation only; frozen /home/trevor/USV/artifacts/rl_models/v5/s4_dr files untouched.",
+        "safety_note": "Offline evaluation only; frozen /home/trevor/USV/usv_rl/artifacts/rl_models/v5/s4_dr files untouched.",
     }
 
 

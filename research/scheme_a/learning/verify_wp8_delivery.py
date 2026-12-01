@@ -43,8 +43,8 @@ WP6_REG_DIR = WORK_ROOT / "gp_nmpc_regression"
 WP7_EVAL_DIR = WORK_ROOT / "fusion_eval"
 DEFAULT_ARCHIVE_DIR = BATCH_ROOT / "scheme_A_gp_ppo_20261117_r1"
 
-PPO_MODEL = Path("/home/trevor/USV/artifacts/rl_models/v5/s4_dr/policy_physical_n.onnx")
-PPO_MANIFEST = Path("/home/trevor/USV/artifacts/rl_models/v5/s4_dr/policy_physical_n.manifest.json")
+PPO_MODEL = Path("/home/trevor/USV/usv_rl/artifacts/rl_models/v5/s4_dr/policy_physical_n.onnx")
+PPO_MANIFEST = Path("/home/trevor/USV/usv_rl/artifacts/rl_models/v5/s4_dr/policy_physical_n.manifest.json")
 
 
 def probe_arm64_target(host: str = "trevor@10.0.0.3") -> dict[str, Any]:

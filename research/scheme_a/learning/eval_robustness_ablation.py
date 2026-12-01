@@ -35,7 +35,7 @@ from usv_rl.observation import apply_thrust_limits
 
 CONTRACT = WORKTREE / "research/scheme_a/src/usv_research_safety_cpp/model/contract_controlled_sim_energy.json"
 GP_POOLED = R2_GP_DIR / "pooled/gp_snapshot.json"
-POLICY_ROOT = Path("/home/trevor/USV/artifacts/rl_models")
+POLICY_ROOT = Path("/home/trevor/USV/usv_rl/artifacts/rl_models")
 DT = TICK_NS / 1e9
 DEFAULT_TICKS = 301
 THRUST_LIMIT = 25.0

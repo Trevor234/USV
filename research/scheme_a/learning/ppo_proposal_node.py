@@ -21,8 +21,8 @@ from typing import Any
 
 import numpy as np
 
-DEFAULT_MODEL_PATH = Path("/home/trevor/USV/artifacts/rl_models/v7_fusion_v6/s4_dr/policy_physical_n.onnx")
-DEFAULT_MANIFEST_PATH = Path("/home/trevor/USV/artifacts/rl_models/v7_fusion_v6/s4_dr/policy_physical_n.manifest.json")
+DEFAULT_MODEL_PATH = Path("/home/trevor/USV/usv_rl/artifacts/rl_models/v7_fusion_v6/s4_dr/policy_physical_n.onnx")
+DEFAULT_MANIFEST_PATH = Path("/home/trevor/USV/usv_rl/artifacts/rl_models/v7_fusion_v6/s4_dr/policy_physical_n.manifest.json")
 OBS_CONTRACT_VERSION = "ppo-obs-v2"
 PROPOSAL_SCHEMA = "p1-control-proposal-v1"
 # 方案 A 闭环运行器生成的前瞻弧长偏移（部署侧历史契约）

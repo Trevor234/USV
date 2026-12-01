@@ -28,8 +28,8 @@ WORK_ROOT = Path("/home/trevor/MPC/03_方案A_研发全周期产物库/08_后续
 SOURCE_HASHES = WORK_ROOT / "wp6_baseline_meta/source_hashes.json"
 PLANT_DIR = WORK_ROOT / "full/plant_models"
 GP_DIR = WORK_ROOT / "gp_models"
-PPO_MODEL = Path("/home/trevor/USV/artifacts/rl_models/v5/s4_dr/policy_physical_n.onnx")
-PPO_MANIFEST = Path("/home/trevor/USV/artifacts/rl_models/v5/s4_dr/policy_physical_n.manifest.json")
+PPO_MODEL = Path("/home/trevor/USV/usv_rl/artifacts/rl_models/v5/s4_dr/policy_physical_n.onnx")
+PPO_MANIFEST = Path("/home/trevor/USV/usv_rl/artifacts/rl_models/v5/s4_dr/policy_physical_n.manifest.json")
 
 
 def _base_cmd(
