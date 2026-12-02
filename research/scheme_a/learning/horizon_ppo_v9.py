@@ -29,12 +29,14 @@ import torch
 from torch import nn
 
 from fusion_controller import (
+    DT,
     DualHypothesisGpTrustGate,
     FusionController,
     GpTrustGateConfig,
     HorizonShapingAction,
     HorizonShapingConfig,
     WorldFrameDOBConfig,
+    kinematic_yaw_rates,
     mirror_horizon_action_z2,
     reference_window_options,
 )
@@ -844,6 +846,8 @@ class HorizonFusionEnv(gym.Env):
         action_smooth_weight: float = 0.01,
         surge_lag_weight: float = 15.0,
         eval_schedule: list[tuple[str, str, str, int]] | None = None,
+        kinematic_consistency_weight: float = 0.0,
+        horizon_config: HorizonShapingConfig | None = None,
         **env_kwargs: Any,
     ) -> None:
         super().__init__()
@@ -922,6 +926,9 @@ class HorizonFusionEnv(gym.Env):
                 raise ValueError(f"unknown mismatch bucket: {bkt!r}")
         self.action_smooth_weight = float(action_smooth_weight)
         self.surge_lag_weight = float(surge_lag_weight)
+        self.kinematic_consistency_weight = float(kinematic_consistency_weight)
+        if not math.isfinite(self.kinematic_consistency_weight) or self.kinematic_consistency_weight < 0.0:
+            raise ValueError("kinematic_consistency_weight must be finite and nonnegative")
 
         self.observation_space = spaces.Box(-np.inf, np.inf, (OBS_V3_DIM,), dtype=np.float32)
         self.action_space = spaces.Box(-1.0, 1.0, (ACTION_V9_DIM,), dtype=np.float32)
@@ -958,6 +965,7 @@ class HorizonFusionEnv(gym.Env):
             smooth_ood=True,
             gp_rti_max_passes=1,
             gp_trust=self.gp_trust,
+            horizon_config=horizon_config or DEFAULT_HORIZON_V9_CONFIG,
         )
         self._prev_x: np.ndarray | None = None
         self._prev_u: np.ndarray | None = None
@@ -1102,7 +1110,7 @@ class HorizonFusionEnv(gym.Env):
             u0, diag = self.controller.step(
                 self._target_state, path, profile, u_held, (0.0, 0.0), 0.0,
                 prev_x=self._prev_x, prev_u=self._prev_u, tick_shift=tick_shift,
-                horizon_action=horizon_act, horizon_config=DEFAULT_HORIZON_V9_CONFIG,
+                horizon_action=horizon_act,
             )
             u_next, _ = apply_thrust_limits(u_held, u0, self.t_max_thrust, self.d_t_max, self.dt)
             self.controller.commit(u_next)
@@ -1134,6 +1142,12 @@ class HorizonFusionEnv(gym.Env):
         )
         if not solver_ok:
             reward -= 5.0
+        elif self.kinematic_consistency_weight > 0.0:
+            command_ref = diag["reference"]
+            # The solver reference uses its fixed horizon step, even if the plant step differs.
+            delta_r = command_ref[5, :-1] - kinematic_yaw_rates(command_ref[2], DT)
+            mean_sq_dr = float(np.mean(np.square(delta_r)))
+            reward -= base.cost_params.reward_scale * self.kinematic_consistency_weight * mean_sq_dr
 
         base._episode_max_ct = max(base._episode_max_ct, abs(base._last_e_ct))
         terminated, truncated, reason = base._check_done()
@@ -1172,4 +1186,6 @@ class HorizonFusionEnv(gym.Env):
             solver_ok=solver_ok,
             solver_failures=self._episode_solver_failures,
         )
+        if solver_ok and self.kinematic_consistency_weight > 0.0:
+            info["yaw_rate_inconsistency_rms"] = math.sqrt(mean_sq_dr)
         return obs, float(reward), terminated, truncated, info

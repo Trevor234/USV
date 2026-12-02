@@ -26,6 +26,7 @@ import numpy as np
 
 N_HORIZON = 20
 DT = 0.2
+YAW_RATE_CONSISTENCY_MODES = ("legacy", "derived_from_psi", "bounded_soft")
 RK4_SUBSTEPS = 4
 OOD_POS_THRESHOLD_M = 0.75
 OOD_YAW_THRESHOLD_RAD = 0.5
@@ -103,8 +104,12 @@ class HorizonShapingConfig:
     max_delta_n_m: float = 0.25
     max_delta_r_radps: float = 0.25
     max_stage_kappa_psi_rad: float = 0.30
+    yaw_rate_consistency_mode: str = "legacy"
+    max_yaw_rate_inconsistency_radps: float = 0.05
 
     def __post_init__(self) -> None:
+        if self.yaw_rate_consistency_mode not in YAW_RATE_CONSISTENCY_MODES:
+            raise ValueError(f"unknown yaw-rate consistency mode: {self.yaw_rate_consistency_mode!r}")
         if not all(
             map(
                 math.isfinite,
@@ -118,6 +123,7 @@ class HorizonShapingConfig:
                     self.max_delta_n_m,
                     self.max_delta_r_radps,
                     self.max_stage_kappa_psi_rad,
+                    self.max_yaw_rate_inconsistency_radps,
                 ),
             )
         ):
@@ -131,11 +137,13 @@ class HorizonShapingConfig:
             and self.max_delta_n_m >= 0.0
             and self.max_delta_r_radps >= 0.0
             and self.max_stage_kappa_psi_rad >= 0.0
+            and self.max_yaw_rate_inconsistency_radps >= 0.0
         ):
             raise ValueError("invalid horizon shaping bounds")
 
 
 _DEFAULT_HORIZON_CONFIG = HorizonShapingConfig()
+_NEUTRAL_HORIZON_ACTION = HorizonShapingAction()
 
 
 def mirror_horizon_action_z2(action: HorizonShapingAction) -> HorizonShapingAction:
@@ -634,7 +642,7 @@ def build_frozen_reference(
 
     def finish_reference():
         chi_path = ref[2, :].copy() if return_path_tangent else None
-        _shape_reference_heading(ref, horizon_action, config)
+        _shape_reference_heading(ref, horizon_action, config, dt)
         if request_projection:
             heading = float(state6[2])
             _unwrap_reference_heading(ref[2, :], heading)
@@ -717,9 +725,14 @@ def _project_adjacent_segments(
 
 def _shape_reference_heading(
     ref: np.ndarray, action: HorizonShapingAction | None, config: HorizonShapingConfig,
+    dt: float = DT,
 ) -> None:
-    if action is None:
+    yaw_rate_mode = config.yaw_rate_consistency_mode
+    if action is None and yaw_rate_mode == "legacy":
         return
+    if yaw_rate_mode != "legacy" and (not math.isfinite(dt) or dt <= 0.0):
+        raise ValueError("yaw-rate consistency requires a finite positive dt")
+    action = action or _NEUTRAL_HORIZON_ACTION
     delta_psi = (
         _clip(action.delta_psi_rad, -config.max_delta_psi_rad, config.max_delta_psi_rad)
         if action.delta_psi_rad != 0.0 else 0.0
@@ -733,24 +746,42 @@ def _shape_reference_heading(
         if action.delta_r_radps != 0.0 else 0.0
     )
     stage_kappa = float(action.stage_kappa_gain)
-    if delta_psi == 0.0 and delta_n == 0.0 and delta_r == 0.0 and stage_kappa == 0.0:
-        return
-    for k in range(ref.shape[1]):
-        # Capture unshaped path tangent & yaw rate before mutating ref for exact Z2 symmetry.
-        psi_path_k = float(ref[2, k])
-        r_path_k = float(ref[5, k])
-        if delta_n != 0.0:
-            dk = delta_n * (config.dn_decay ** k)
-            ref[0, k] += -math.sin(psi_path_k) * dk
-            ref[1, k] += math.cos(psi_path_k) * dk
-        if delta_psi != 0.0:
-            ref[2, k] += delta_psi * (config.psi_decay ** k)
-        if stage_kappa != 0.0:
-            v_k = max(0.25, float(ref[3, k]))
-            kap_k = r_path_k / v_k
-            ref[2, k] += _clip(stage_kappa * kap_k, -config.max_stage_kappa_psi_rad, config.max_stage_kappa_psi_rad)
-        if delta_r != 0.0:
-            ref[5, k] += delta_r
+    if delta_psi != 0.0 or delta_n != 0.0 or delta_r != 0.0 or stage_kappa != 0.0:
+        for k in range(ref.shape[1]):
+            # Capture unshaped path tangent & yaw rate before mutating ref for exact Z2 symmetry.
+            psi_path_k = float(ref[2, k])
+            r_path_k = float(ref[5, k])
+            if delta_n != 0.0:
+                dk = delta_n * (config.dn_decay ** k)
+                ref[0, k] += -math.sin(psi_path_k) * dk
+                ref[1, k] += math.cos(psi_path_k) * dk
+            if delta_psi != 0.0:
+                ref[2, k] += delta_psi * (config.psi_decay ** k)
+            if stage_kappa != 0.0:
+                v_k = max(0.25, float(ref[3, k]))
+                kap_k = r_path_k / v_k
+                ref[2, k] += _clip(stage_kappa * kap_k, -config.max_stage_kappa_psi_rad, config.max_stage_kappa_psi_rad)
+            if delta_r != 0.0:
+                ref[5, k] += delta_r
+
+    if yaw_rate_mode != "legacy" and ref.shape[1] > 1:
+        r_kin = kinematic_yaw_rates(ref[2], dt)
+        if yaw_rate_mode == "derived_from_psi":
+            ref[5, :-1] = r_kin
+            ref[5, -1] = r_kin[-1]
+        else:
+            bound = config.max_yaw_rate_inconsistency_radps
+            np.clip(ref[5, :-1], r_kin - bound, r_kin + bound, out=ref[5, :-1])
+            ref[5, -1] = _clip(ref[5, -1], r_kin[-1] - bound, r_kin[-1] + bound)
+
+
+def kinematic_yaw_rates(headings: np.ndarray, dt: float) -> np.ndarray:
+    """Compute one wrapped forward-difference yaw rate per heading interval."""
+    return np.fromiter(
+        (wrap_angle(float(delta)) / dt for delta in np.diff(headings)),
+        dtype=np.float64,
+        count=len(headings) - 1,
+    )
 
 
 def _unwrap_reference_heading(headings: np.ndarray, heading: float) -> None:
@@ -1006,9 +1037,11 @@ class FusionController:
         gp_rti_relinearize_tol: float = 1e-3,
         gp_trust: DualHypothesisGpTrustGate | None = None,
         decouple_path_tangent: bool = True,
+        horizon_config: HorizonShapingConfig | None = None,
     ) -> None:
         self.solver = solver
         self.decouple_path_tangent = decouple_path_tangent
+        self.horizon_config = horizon_config
         # Injected solvers may still expose the original five-argument protocol.
         self._solver_accepts_path_tangent = solver is not None and any(
             p.name == "chi_path" or p.kind == Parameter.VAR_KEYWORD
@@ -1123,6 +1156,8 @@ class FusionController:
         horizon_action: HorizonShapingAction | None = None,
         horizon_config: HorizonShapingConfig | None = None,
     ) -> tuple[np.ndarray, dict[str, Any]]:
+        if horizon_config is None:
+            horizon_config = self.horizon_config
         dob, scale = self._residual_options(gp_residual_scale, horizon_action)
         if self.monotonic_window and not np.array_equal(path_xypsi, self._progress_path):
             self._progress_path = np.array(path_xypsi, dtype=np.float64, copy=True)

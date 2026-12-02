@@ -1,6 +1,9 @@
 """Unit & parity tests for Phase D (v9) horizon PPO env, Z2 equivariance, and JSON snapshot."""
 from __future__ import annotations
 
+from dataclasses import replace
+import os
+
 import numpy as np
 import pytest
 from stable_baselines3 import PPO
@@ -12,6 +15,7 @@ from eval_robustness_ablation import GP_POOLED, REGIMES
 from fusion_controller import (
     DT, N_HORIZON, DualHypothesisGpTrustGate, FusionController, HorizonShapingAction,
     HorizonShapingConfig, WorldFrameDOB, WorldFrameDOBConfig, mirror_horizon_action_z2,
+    build_frozen_reference, wrap_angle,
 )
 
 CONTRACT = E2_V2
@@ -142,7 +146,8 @@ def test_action_v9_mapping_and_z2_parity():
     assert action_v9_to_horizon(a3 * np.array([-1.0, 1.0, 1.0]), residual_mode=False) == mirror_horizon_action_z2(h_abs)
 
 
-def test_fusion_controller_4d_horizon_shaping_z2_and_neutral_identity():
+@pytest.mark.parametrize("yaw_rate_mode", ("legacy", "derived_from_psi", "bounded_soft"))
+def test_fusion_controller_4d_horizon_shaping_z2_and_neutral_identity(yaw_rate_mode):
     class _RecSolver:
         def solve(self, state, reference, residuals, q_pi, lambda_pi):
             self.state = np.repeat(state[:, None], N_HORIZON + 1, axis=1)
@@ -163,7 +168,7 @@ def test_fusion_controller_4d_horizon_shaping_z2_and_neutral_identity():
     state = np.array([0.4, 0.21, 0.08, 0.6, -0.02, 0.09])
     command = np.array([4.0, 5.0])
     wrench = np.array([0.7, -1.9, 0.12])
-    cfg = DEFAULT_HORIZON_V9_CONFIG
+    cfg = replace(DEFAULT_HORIZON_V9_CONFIG, yaw_rate_consistency_mode=yaw_rate_mode)
 
     def run_once(x, u, w, p, pr, action):
         trust = DualHypothesisGpTrustGate(hydro, LOCKED_WF_ESO_CONFIG, C02_TRUST_CONFIG)
@@ -175,8 +180,9 @@ def test_fusion_controller_4d_horizon_shaping_z2_and_neutral_identity():
             gp_trust=trust,
             projection_mode="polyline_time",
             gp_rti_max_passes=1,
+            horizon_config=cfg,
         )
-        _, info = ctrl.step(x, p, pr, u, (0.0, 0.0), 0.0, horizon_action=action, horizon_config=cfg)
+        _, info = ctrl.step(x, p, pr, u, (0.0, 0.0), 0.0, horizon_action=action)
         return info
 
     # Neutral default HorizonShapingAction() matches None bit-for-bit.
@@ -200,8 +206,41 @@ def test_fusion_controller_4d_horizon_shaping_z2_and_neutral_identity():
     )
     for key in ("reference", "rollout_x", "pred_x"):
         np.testing.assert_allclose(info_b[key], info_a[key] * st_signs[:, None], atol=1e-12, rtol=0.0)
+    np.testing.assert_array_equal(info_b["reference"][5], -info_a["reference"][5])
     np.testing.assert_allclose(info_b["pred_u"], info_a["pred_u"][::-1], atol=1e-12, rtol=0.0)
     np.testing.assert_allclose(info_b["residuals"], info_a["residuals"] * vel_signs[:, None], atol=1e-12, rtol=0.0)
+
+
+def test_build_frozen_reference_yaw_rate_consistency_and_legacy_bits():
+    xs, ys, psis, *_ = _sample_path()
+    path = np.column_stack([xs, ys, psis])
+    state = np.zeros(6)
+    profile = np.c_[np.full(len(path), 0.6), np.zeros(len(path)),
+                    np.full(len(path), 0.3), np.arange(len(path)) * 0.13]
+    config = HorizonShapingConfig(psi_decay=0.9)
+    action = HorizonShapingAction(delta_psi_rad=0.17, delta_r_radps=0.8, stage_kappa_gain=0.2)
+    args = (state, path, profile)
+    kwargs = {"N": 4, "dt": 0.13, "projection_mode": "polyline_time", "horizon_action": action}
+    legacy = build_frozen_reference(*args, **kwargs, horizon_config=config)
+    explicit = replace(config, yaw_rate_consistency_mode="legacy")
+    assert legacy.tobytes() == build_frozen_reference(*args, **kwargs, horizon_config=explicit).tobytes()
+    nominal = build_frozen_reference(*args, **{**kwargs, "horizon_action": None})
+    assert legacy[5].tobytes() == (nominal[5] + config.max_delta_r_radps).tobytes()
+    rates = np.array([wrap_angle(b - a) / kwargs["dt"] for a, b in zip(legacy[2], legacy[2, 1:])])
+    rates = np.r_[rates, rates[-1]]
+    for mode, bound in (("derived_from_psi", 0.0), ("bounded_soft", 0.05), ("bounded_soft", 0.0)):
+        cfg = replace(config, yaw_rate_consistency_mode=mode, max_yaw_rate_inconsistency_radps=bound)
+        shaped = build_frozen_reference(*args, **kwargs, horizon_config=cfg)
+        assert shaped[:5].tobytes() == legacy[:5].tobytes()
+        np.testing.assert_allclose(shaped[5], np.clip(legacy[5], rates - bound, rates + bound), atol=1e-12, rtol=0)
+        single = build_frozen_reference(*args, **{**kwargs, "N": 0}, horizon_config=cfg)
+        assert single[5, 0] == legacy[5, 0]
+
+
+@pytest.mark.parametrize("bound", (-0.01, np.inf, np.nan))
+def test_invalid_yaw_rate_consistency_bound(bound):
+    with pytest.raises(ValueError):
+        HorizonShapingConfig(max_yaw_rate_inconsistency_radps=bound)
 
 
 def test_analytic_d12_base_and_composed_z2_equivariance():
@@ -350,6 +389,47 @@ def test_horizon_fusion_env_1tick_hold_and_deterministic_eval_cycle():
         obs0_b, info0_b = env.reset(seed=1234)
         np.testing.assert_array_equal(obs0_a, obs0_b)
         assert info0_b["mismatch_bucket"] == "nominal"
+    finally:
+        env.close()
+
+
+def test_horizon_fusion_env_kinematic_consistency_penalty(monkeypatch):
+    weight = 3.25
+    cfg = replace(DEFAULT_HORIZON_V9_CONFIG, yaw_rate_consistency_mode="bounded_soft")
+    env = HorizonFusionEnv(
+        contract_path=CONTRACT, gp_snapshot=GP_POOLED, maneuver_seconds=12.0, dt=0.25,
+        mismatch_buckets=("nominal",), wrench_levels=("W0",), noise_levels=("N0",),
+        horizon_config=cfg, kinematic_consistency_weight=weight,
+    )
+    references = []
+    controller_step = env.controller.step
+
+    def record_step(*args, **kwargs):
+        u, diag = controller_step(*args, **kwargs)
+        references.append(diag["reference"])
+        return u, diag
+
+    monkeypatch.setattr(env.controller, "step", record_step)
+    action = np.array([0.0, 0.0, 1.0, 0.0], dtype=np.float32)
+    try:
+        env.reset(seed=101)
+        _, penalized_reward, _, _, info = env.step(action)
+        assert info["solver_ok"]
+        ref = references[-1]
+        r_kin = np.array([wrap_angle(b - a) / DT for a, b in zip(ref[2], ref[2, 1:])])
+        mean_sq_dr = np.mean((ref[5, :-1] - r_kin) ** 2)
+        assert 0.0 < mean_sq_dr <= (cfg.max_yaw_rate_inconsistency_radps + 1e-12) ** 2
+        assert info["yaw_rate_inconsistency_rms"] == pytest.approx(np.sqrt(mean_sq_dr), abs=1e-12)
+
+        env.kinematic_consistency_weight = 0.0
+        env.reset(seed=101)
+        _, base_reward, _, _, info = env.step(action)
+        assert info["solver_ok"] and "yaw_rate_inconsistency_rms" not in info
+        np.testing.assert_array_equal(references[0], references[1])
+        assert base_reward > penalized_reward
+        assert base_reward - penalized_reward == pytest.approx(
+            env._base.cost_params.reward_scale * weight * mean_sq_dr, abs=1e-12,
+        )
     finally:
         env.close()
 
@@ -514,11 +594,8 @@ def test_cpp_horizon_policy_parity_and_z2_symmetry():
     from probe_horizon_leverage_d0 import curvature_preview
 
     root = Path(__file__).resolve().parents[3]
-    cli = (
-        root
-        / "install/scheme_a/usv_research_safety_cpp/lib/usv_research_safety_cpp"
-        / "p1_horizon_policy_eval_cli"
-    )
+    install = Path(os.environ.get("USV_SCHEME_A_INSTALL_BASE", root / "install/scheme_a"))
+    cli = install / "usv_research_safety_cpp/lib/usv_research_safety_cpp/p1_horizon_policy_eval_cli"
     assert cli.is_file(), f"Missing Release CLI binary: {cli}"
 
     snapshot_path = Path(

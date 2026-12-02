@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import argparse
 from concurrent.futures import ProcessPoolExecutor
+from dataclasses import replace
+from functools import partial
 from importlib import import_module
 from itertools import product
 import json
@@ -24,7 +26,7 @@ CONTRACT = WORKTREE / (
 DEFAULT_LIB = WORKTREE / "install/scheme_a/usv_acados/lib/libusv_acados_backend.so"
 DEFAULT_OUT = Path(
     "/home/trevor/MPC/03_方案A_研发全周期产物库/08_后续研发与新批次产物/"
-    "scheme_A_v9_post_audit_work/wo_01a_decouple"
+    "scheme_A_v9_post_audit_work/wo_02b_yaw_rate_consistency"
 )
 DEFAULT_ARMS = "adaptive_gp_dob_nmpc,d12_analytic,v9_s42_best_cte"
 
@@ -41,7 +43,28 @@ def _load_benchmark():
     return import_module("eval_horizon_ppo_v9_benchmark")
 
 
-def _run_case(task, hydro: dict) -> dict:
+def _add_yaw_rate_arguments(parser: argparse.ArgumentParser) -> None:
+    from fusion_controller import YAW_RATE_CONSISTENCY_MODES
+
+    parser.add_argument("--yaw-rate-mode", choices=YAW_RATE_CONSISTENCY_MODES, default="legacy")
+    parser.add_argument("--max-yaw-rate-inconsistency", type=float, default=0.05)
+
+
+def _yaw_rate_config(args: argparse.Namespace, parser: argparse.ArgumentParser) -> dict:
+    from fusion_controller import HorizonShapingConfig
+
+    overrides = {
+        "yaw_rate_consistency_mode": args.yaw_rate_mode,
+        "max_yaw_rate_inconsistency_radps": args.max_yaw_rate_inconsistency,
+    }
+    try:
+        HorizonShapingConfig(**overrides)
+    except ValueError as exc:
+        parser.error(str(exc))
+    return overrides
+
+
+def _run_case(task, hydro: dict, *, yaw_rate_config: dict | None = None) -> dict:
     benchmark = _load_benchmark()
     import audit_v9_scorecard as scorecard
     import eval_robustness_ablation as robustness
@@ -55,7 +78,10 @@ def _run_case(task, hydro: dict) -> dict:
         snapshot, policy, _ = benchmark._make_horizon_policy_fn(
             task.snapshot_path, *reference, zero_residual=task.zero_residual,
         )
-        options.update(horizon_policy=policy, horizon_config=snapshot.horizon_config())
+        options.update(
+            horizon_policy=policy,
+            horizon_config=replace(snapshot.horizon_config(), **(yaw_rate_config or {})),
+        )
         arm = benchmark.BASE_C02_ARM
     elif task.arm == scorecard.C02:
         arm = benchmark.BASE_C02_ARM
@@ -152,21 +178,23 @@ def _write_scorecard(out: Path, progress: Path, rows: list[dict], arms: list[str
 
 
 def main(argv: list[str] | None = None) -> int:
+    # The pool provides case-level parallelism.
+    os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
+    os.environ.setdefault("OMP_NUM_THREADS", "1")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out-dir", type=Path, default=os.environ.get("OUT_DIR") or DEFAULT_OUT)
     parser.add_argument("--arms", default=DEFAULT_ARMS)
     parser.add_argument("--workers", type=int, default=16)
     parser.add_argument("--lib-path", default=os.environ.get("USV_ACADOS_LIB") or str(DEFAULT_LIB))
     parser.add_argument("--skip-c02-equivalence", action="store_true")
+    _add_yaw_rate_arguments(parser)
     args = parser.parse_args(argv)
     if args.workers < 1:
         parser.error("--workers must be positive")
+    yaw_rate_config = _yaw_rate_config(args, parser)
 
     lib_path = os.path.realpath(args.lib_path)
     os.environ["USV_ACADOS_LIB"] = lib_path
-    # The pool provides case-level parallelism.
-    os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
-    os.environ.setdefault("OMP_NUM_THREADS", "1")
 
     benchmark = _load_benchmark()
     import audit_v9_scorecard as scorecard
@@ -217,6 +245,7 @@ def main(argv: list[str] | None = None) -> int:
         "snapshots": snapshots,
         "v8_onnx": onnx or None,
         "arms": arms,
+        **yaw_rate_config,
     }
     if (provenance["split_sha256"] != benchmark.EXPECTED_SPLIT_SHA256 or
             provenance["gp_sha256"] != benchmark.EXPECTED_GP_SHA256):
@@ -267,7 +296,8 @@ def main(argv: list[str] | None = None) -> int:
         initializer=_load_benchmark,
     ) as pool:
         rows = benchmark._run_resumable(
-            pool, out / "progress_ab_checkpoint.jsonl", tasks, _run_case, _record_key, signature, hydro,
+            pool, out / "progress_ab_checkpoint.jsonl", tasks,
+            partial(_run_case, yaw_rate_config=yaw_rate_config), _record_key, signature, hydro,
         )
     progress = out / "progress_ab.jsonl"
     scorecard.write_artifact(progress, "".join(json.dumps(row, allow_nan=False) + "\n" for row in rows))

@@ -2,9 +2,11 @@
 from dataclasses import replace
 from hashlib import sha256
 import json
+import os
 from pathlib import Path
 import subprocess
 from unittest.mock import Mock
+import xml.etree.ElementTree as ET
 
 import numpy as np
 import pytest
@@ -12,7 +14,8 @@ import pytest
 import calibrate_phase_c_v8 as phase_c
 import eval_robustness_ablation as robustness
 from fusion_controller import (
-    FusionController, SmoothGateConfig, WorldFrameDOB, build_gp_rollout_guess,
+    FusionController, HorizonShapingAction, HorizonShapingConfig, SmoothGateConfig,
+    WorldFrameDOB, _shape_reference_heading, _unwrap_reference_heading, build_gp_rollout_guess,
     compute_smooth_gate_weight, load_pooled_gp, smoothstep_c1,
 )
 from fusion_env import FusionTrackingEnv
@@ -25,7 +28,11 @@ from usv_rl.reference import ReferenceTrajectory
 
 ROOT = Path(__file__).resolve().parents[3]
 CONTRACT = ROOT / "research/scheme_a/src/usv_research_safety_cpp/model/contract_controlled_sim_energy_v2.json"
-PARITY_BIN = ROOT / "build/scheme_a/usv_research_safety_cpp/test_p1_smooth_gate"
+NATIVE_BUILD = (
+    Path(os.environ.get("USV_SCHEME_A_BUILD_BASE", ROOT / "build/scheme_a"))
+    / "usv_research_safety_cpp"
+)
+PARITY_BIN = NATIVE_BUILD / "test_p1_smooth_gate"
 STATE_REFLECTION = np.array([1, -1, -1, 1, -1, -1])
 GP_OPTIONS = {"symmetrize_z2": True, "smooth_ood": True}
 GATE = SmoothGateConfig(enabled=True)
@@ -323,6 +330,38 @@ def test_cpp_python_gate_and_stage0_uncertainty_parity(monkeypatch):
         assert mirror_diff == 0.0
     assert any(0.0 < row["gate"] < 1.0 for row in observed)
     assert any(0.0 < row["confidence_gate"] < row["geometry_gate"] for row in observed)
+
+
+def test_cpp_python_yaw_rate_consistency_isomorphism(tmp_path):
+    binary = NATIVE_BUILD / "test_p1_horizon_policy"
+    assert binary.is_file(), f"Build the native horizon policy test at {binary}"
+    xml_path = tmp_path / "horizon_policy.xml"
+    subprocess.run(
+        [str(binary), "--gtest_filter=HorizonPolicy.YawRateConsistency", f"--gtest_output=xml:{xml_path}"],
+        capture_output=True, text=True, check=True,
+    )
+    prop = ET.parse(xml_path).find(".//property[@name='references']")
+    assert prop is not None, "The native yaw-rate test did not record its reference matrices"
+    native = json.loads(prop.attrib["value"])
+    path_ref = np.array([
+        [0.0, 0.1, 0.2, 0.3, 0.4],
+        [0.1, 0.2, 0.0, -0.2, -0.1],
+        [3.11, -3.12, -3.07, -3.13, 3.14],
+        [0.6, 0.7, 0.2, 0.8, 0.5],
+        [0.0, 0.0, 0.0, 0.0, 0.0],
+        [0.28, -0.42, 0.03, -0.20, 0.55],
+    ])
+    action = HorizonShapingAction(
+        delta_psi_rad=0.16, delta_n_m=0.08, delta_r_radps=0.75, stage_kappa_gain=0.18,
+    )
+    for mode in ("derived_from_psi", "bounded_soft"):
+        cfg = HorizonShapingConfig(psi_decay=0.91, yaw_rate_consistency_mode=mode)
+        ref = path_ref.copy()
+        _shape_reference_heading(ref, action, cfg, dt=0.13)
+        _unwrap_reference_heading(ref[2], 3.08)
+        max_diff = float(np.max(np.abs(np.asarray(native[mode]) - ref)))
+        print(f"WO-2b {mode} C++/Python maximum reference difference {max_diff:.17g}")
+        assert max_diff <= 1e-12
 
 
 @pytest.fixture

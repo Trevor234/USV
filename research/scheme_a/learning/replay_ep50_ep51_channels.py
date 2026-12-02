@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 from contextlib import nullcontext
 import csv
+from dataclasses import replace
 from io import StringIO
 from itertools import product
 import json
@@ -69,15 +70,17 @@ def summarize_turns(rows: list[dict], rmse_field: str) -> dict:
 
 
 def main() -> None:
-    # The benchmark sets BLAS thread limits at import time, before importing NumPy.
-    # The CLI defaults below are plain paths so argument parsing can precede that import.
+    from eval_v9_post_audit_ab import DEFAULT_OUT, _add_yaw_rate_arguments, _load_benchmark, _yaw_rate_config
+
+    os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
+    os.environ.setdefault("OMP_NUM_THREADS", "1")
     archive_root = Path(
         "/home/trevor/MPC/03_方案A_研发全周期产物库/08_后续研发与新批次产物"
     )
     v9_archive = archive_root / "scheme_A_oe_paper_v9_horizon_ppo_work"
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "--out-dir", type=Path, default=archive_root / "scheme_A_v9_post_audit_work/wo_00_baseline",
+        "--out-dir", type=Path, default=os.environ.get("OUT_DIR") or DEFAULT_OUT,
     )
     parser.add_argument(
         "--snapshot", type=Path,
@@ -88,7 +91,11 @@ def main() -> None:
     )
     parser.add_argument("--lib-path", default=os.environ.get("USV_ACADOS_LIB") or str(DEFAULT_LIB))
     parser.add_argument("--skip-sealed-assert", action="store_true")
+    _add_yaw_rate_arguments(parser)
     args = parser.parse_args()
+    yaw_rate_config = _yaw_rate_config(args, parser)
+    if args.yaw_rate_mode != "legacy" and not args.skip_sealed_assert:
+        parser.error("non-legacy yaw-rate modes require --skip-sealed-assert")
 
     lib_path_realpath = os.path.realpath(args.lib_path)
     lib_path = Path(lib_path_realpath)
@@ -99,8 +106,6 @@ def main() -> None:
     ):
         raise ValueError(f"Expected the worktree's installed acados backend, got {lib_path}")
     os.environ["USV_ACADOS_LIB"] = lib_path_realpath
-
-    from eval_v9_post_audit_ab import _load_benchmark
 
     benchmark = _load_benchmark()
     import eval_robustness_ablation as robustness
@@ -118,6 +123,9 @@ def main() -> None:
     for module in (benchmark, robustness, fusion_controller, fusion_solver):
         if Path(module.__file__).resolve().parent != Path(__file__).resolve().parent:
             raise RuntimeError(f"Expected the local {module.__name__}, got {module.__file__}")
+    if args.out_dir.resolve().is_relative_to(robustness.WORKTREE.resolve()):
+        raise ValueError(f"Output directory is inside the original worktree: {args.out_dir}")
+    out = prepare_output_dir(args.out_dir)
     lib_sha256 = sha256_file(lib_path)
     snapshot_path = args.snapshot.resolve(strict=True)
     snapshot_sha256 = sha256_file(snapshot_path)
@@ -175,7 +183,9 @@ def main() -> None:
                 row = robustness.run_robustness_episode(
                     episode, "gp_dob_nmpc", regime, ticks=benchmark.TICKS, plant_profile=PROFILE,
                     contract_path=contract, arm_override=benchmark.BASE_C02_ARM, reference=reference,
-                    horizon_policy=policy, horizon_config=snapshot.horizon_config(), keep_trajectory=True,
+                    horizon_policy=policy,
+                    horizon_config=replace(snapshot.horizon_config(), **yaw_rate_config),
+                    keep_trajectory=True,
                 )
             ticks = int(row["ticks_executed"])
             failures = int(row["solver_failures"])
@@ -224,6 +234,7 @@ def main() -> None:
         "total_solver_failures": total_failures,
         "all_finite_count": finite_count,
         "profile": PROFILE,
+        **yaw_rate_config,
         "variant_masks": VARIANTS,
         "left_right_symmetry": summarize_turns(rows, RMSE),
     }
@@ -231,7 +242,6 @@ def main() -> None:
     writer = csv.DictWriter(csv_data, fieldnames=list(rows[0]))
     writer.writeheader()
     writer.writerows(rows)
-    out = prepare_output_dir(args.out_dir)
     csv_path = out / "ep50_ep51_ablation.csv"
     write_artifact(csv_path, csv_data.getvalue())
     write_artifact(out / "ep50_ep51_meta.json", json.dumps(meta, indent=2, allow_nan=False) + "\n")

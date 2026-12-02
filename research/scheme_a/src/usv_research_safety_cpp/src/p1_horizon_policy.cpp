@@ -319,11 +319,25 @@ void shape_and_unwrap_reference(
     double state_psi,
     const HorizonShapingAction & action,
     const HorizonShapingConfig & config,
-    bool unwrap_heading)
+    bool unwrap_heading,
+    double dt_s)
 {
   if (ref.rows() != 6 || ref.cols() <= 0)
   {
     throw std::invalid_argument("shape_and_unwrap_reference requires 6 x (N+1) matrix");
+  }
+  const auto & yaw_rate_mode = config.yaw_rate_consistency_mode;
+  const bool derived = yaw_rate_mode == "derived_from_psi";
+  const bool bounded = yaw_rate_mode == "bounded_soft";
+  const double bound = config.max_yaw_rate_inconsistency_radps;
+  if ((!derived && !bounded && yaw_rate_mode != "legacy") ||
+      !std::isfinite(bound) || bound < 0.0)
+  {
+    throw std::invalid_argument("invalid yaw-rate consistency mode or bound");
+  }
+  if ((derived || bounded) && (!std::isfinite(dt_s) || dt_s <= 0.0))
+  {
+    throw std::invalid_argument("yaw-rate consistency requires a finite positive dt");
   }
   const double delta_psi = (action.delta_psi_rad != 0.0)
       ? std::clamp(action.delta_psi_rad, -config.max_delta_psi_rad, config.max_delta_psi_rad)
@@ -364,6 +378,19 @@ void shape_and_unwrap_reference(
       {
         ref(5, k) += delta_r;
       }
+    }
+  }
+
+  if ((derived || bounded) && ref.cols() > 1)
+  {
+    double r_kin = 0.0;
+    for (Eigen::Index k = 0; k < ref.cols(); ++k)
+    {
+      if (k + 1 < ref.cols())
+      {
+        r_kin = usv_mpc::normalize_angle(ref(2, k + 1) - ref(2, k)) / dt_s;
+      }
+      ref(5, k) = derived ? r_kin : std::clamp(ref(5, k), r_kin - bound, r_kin + bound);
     }
   }
 

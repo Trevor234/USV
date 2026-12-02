@@ -2,9 +2,12 @@
 // SPDX-License-Identifier: MIT
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <stdexcept>
 #include <string>
 
@@ -13,6 +16,7 @@
 #include "p1_gp_snapshot.hpp"
 #include "p1_horizon_policy.hpp"
 #include "usv_nmpc/model_constants.hpp"
+#include "usv_nmpc/utils.hpp"
 
 namespace
 {
@@ -218,5 +222,88 @@ TEST(HorizonPolicy, EsoDecayMatchesPowAndRejectsOutOfRange)
   EXPECT_THROW(
       p1_gp_snap::evaluate_gp_horizon(zero_gp, traj_x, traj_u, true, nullptr, {}, &dob, 1.0, 1.05),
       std::invalid_argument);
+}
+
+TEST(HorizonPolicy, YawRateConsistency)
+{
+  Eigen::MatrixXd path_ref(6, 5);
+  path_ref <<
+      0.0, 0.1, 0.2, 0.3, 0.4,
+      0.1, 0.2, 0.0, -0.2, -0.1,
+      3.11, -3.12, -3.07, -3.13, 3.14,
+      0.6, 0.7, 0.2, 0.8, 0.5,
+      0.0, 0.0, 0.0, 0.0, 0.0,
+      0.28, -0.42, 0.03, -0.20, 0.55;
+  constexpr double state_psi = 3.08;
+  constexpr double dt = 0.13;
+  p1_horizon::HorizonShapingAction action;
+  action.delta_psi_rad = 0.16;
+  action.delta_n_m = 0.08;
+  action.delta_r_radps = 0.75;
+  action.stage_kappa_gain = 0.18;
+  auto mirrored_action = action;
+  mirrored_action.delta_psi_rad *= -1.0;
+  mirrored_action.delta_n_m *= -1.0;
+  mirrored_action.delta_r_radps *= -1.0;
+  const Eigen::DiagonalMatrix<double, 6> reflection(
+      (Eigen::Matrix<double, 6, 1>() << 1, -1, -1, 1, -1, -1).finished());
+  p1_horizon::HorizonShapingConfig config;
+  config.psi_decay = 0.91;
+  auto legacy = path_ref;
+  p1_horizon::shape_and_unwrap_reference(legacy, state_psi, action, config);
+  auto legacy_explicit = path_ref;
+  config.yaw_rate_consistency_mode = "legacy";
+  p1_horizon::shape_and_unwrap_reference(legacy_explicit, state_psi, action, config, true, dt);
+  EXPECT_EQ(std::memcmp(legacy.data(), legacy_explicit.data(), legacy.size() * sizeof(double)), 0);
+  for (Eigen::Index k = 0; k < path_ref.cols(); ++k)
+  {
+    const double legacy_rate = path_ref(5, k) + config.max_delta_r_radps;
+    EXPECT_EQ(std::memcmp(&legacy(5, k), &legacy_rate, sizeof(double)), 0);
+  }
+
+  json references;
+  for (const std::string mode : {"derived_from_psi", "bounded_soft"})
+  {
+    config.yaw_rate_consistency_mode = mode;
+    auto ref = path_ref;
+    Eigen::MatrixXd mirrored = reflection * path_ref;
+    p1_horizon::shape_and_unwrap_reference(ref, state_psi, action, config, true, dt);
+    p1_horizon::shape_and_unwrap_reference(mirrored, -state_psi, mirrored_action, config, true, dt);
+    EXPECT_EQ((mirrored.row(5) + ref.row(5)).cwiseAbs().maxCoeff(), 0.0);
+    EXPECT_EQ((ref.topRows(5) - legacy.topRows(5)).cwiseAbs().maxCoeff(), 0.0);
+    double r_kin = 0.0;
+    for (Eigen::Index k = 0; k < ref.cols(); ++k)
+    {
+      if (k + 1 < ref.cols())
+      {
+        r_kin = usv_mpc::normalize_angle(ref(2, k + 1) - ref(2, k)) / dt;
+      }
+      const double bound = mode == "derived_from_psi" ? 0.0 : config.max_yaw_rate_inconsistency_radps;
+      EXPECT_LE(std::abs(ref(5, k) - r_kin), bound + 1e-12);
+      EXPECT_NEAR(ref(5, k), std::clamp(legacy(5, k), r_kin - bound, r_kin + bound), 1e-12);
+    }
+    Eigen::MatrixXd single = path_ref.leftCols(1);
+    p1_horizon::shape_and_unwrap_reference(single, state_psi, action, config, true, dt);
+    EXPECT_EQ(single(5, 0), legacy(5, 0));
+    for (Eigen::Index row = 0; row < ref.rows(); ++row)
+    {
+      const auto values = ref.row(row);
+      references[mode].push_back(std::vector<double>(values.begin(), values.end()));
+    }
+  }
+  // WP-C1 compares these native reference matrices to the Python shaper.
+  RecordProperty("references", references.dump());
+
+  EXPECT_THROW(
+      p1_horizon::shape_and_unwrap_reference(legacy, state_psi, action, config, true, 0.0),
+      std::invalid_argument);
+  for (const double bound : {-0.01, std::numeric_limits<double>::infinity(),
+      std::numeric_limits<double>::quiet_NaN()})
+  {
+    config.max_yaw_rate_inconsistency_radps = bound;
+    EXPECT_THROW(
+        p1_horizon::shape_and_unwrap_reference(legacy, state_psi, action, config),
+        std::invalid_argument);
+  }
 }
 }  // namespace

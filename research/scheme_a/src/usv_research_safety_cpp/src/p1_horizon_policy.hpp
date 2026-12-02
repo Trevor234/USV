@@ -13,6 +13,7 @@
 #include <Eigen/Dense>
 
 #include "p1_gp_trust_gate.hpp"
+#include "usv_nmpc/model_constants.hpp"
 #include "usv_nmpc/p1_input_core.hpp"
 #include "usv_nmpc/usv_model_dynamic.hpp"
 
@@ -38,6 +39,8 @@ struct HorizonShapingConfig
   double max_delta_n_m = 0.25;
   double max_delta_r_radps = 0.25;
   double max_stage_kappa_psi_rad = 0.30;
+  std::string yaw_rate_consistency_mode = "legacy";
+  double max_yaw_rate_inconsistency_radps = 0.05;
 };
 
 struct HorizonShapingAction
@@ -118,7 +121,8 @@ void shape_and_unwrap_reference(
     double state_psi,
     const HorizonShapingAction & action,
     const HorizonShapingConfig & config,
-    bool unwrap_heading = true);
+    bool unwrap_heading = true,
+    double dt_s = usv_nmpc::kDynamicDt);
 
 class HorizonPolicySnapshot
 {
