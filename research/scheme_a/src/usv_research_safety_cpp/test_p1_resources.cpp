@@ -16,14 +16,15 @@ TEST(Resources, FixedNativeErrorBufferRequiresTerminatorWithinCapacity){char goo
   EXPECT_EQ(result.size(),255u);char bad[256];std::fill(bad,bad+256,'x');result="unchanged";
   EXPECT_FALSE(p1::copy_native_reason(bad,result));
   EXPECT_EQ(result,"unchanged");}
-static Json contract(){return {{"diagnostic_contract_revision",5},{"resource_policy",p1::resource_policy_v1},{"resource_budget_scope",p1::resource_cdr_encoding_v1},{"job_cdr_max_bytes",7361},{"candidate_cdr_max_bytes",9708},{"max_job_bytes",8192},{"max_candidate_bytes",16384},{"history_capacity",256},{"max_path_points",2048},{"max_profile_rows",2048},{"log_capacity",512},{"dds_depth",1},{"max_profile_dims",4},{"max_profile_label_bytes",64},{"max_path_frame_bytes",128}};}
+static Json contract(){return {{"diagnostic_contract_revision",5},{"resource_policy",p1::resource_policy_v1},{"resource_budget_scope",p1::resource_cdr_encoding_v1},{"job_cdr_max_bytes",7532},{"candidate_cdr_max_bytes",9876},{"max_job_bytes",8192},{"max_candidate_bytes",16384},{"history_capacity",256},{"max_path_points",2048},{"max_profile_rows",2048},{"log_capacity",512},{"dds_depth",1},{"max_profile_dims",4},{"max_profile_label_bytes",64},{"max_path_frame_bytes",128}};}
 static Job maximum(){Job j;j.schema_version=std::string(64,'a');j.run_id=std::string(128,'a');j.boot_id=j.contract_hash=j.nominal_hash=j.worker_instance=std::string(64,'a');j.anchor_source=std::string(32,'a');j.anchor_producer=std::string(64,'a');j.anchor_run_id=std::string(128,'a');j.gp_snapshot_id=j.gp_snapshot_sha256=j.stage_residuals_digest=j.ppo_policy_sha256=j.ppo_reject_reason=std::string(64,'g');j.history_sim_ns.resize(256);j.history_channel.resize(256);j.history_n.resize(256);return j;}
 template<class M>static size_t serialized(const M & m){rclcpp::Serialization<M> serializer;rclcpp::SerializedMessage raw;serializer.serialize_message(&m,&raw);return raw.get_rcl_serialized_message().buffer_length;}
 TEST(Resources, InstalledSerializationAtFullJobAndCandidateBoundary){auto j=maximum();
   EXPECT_EQ(serialized(j),p1::max_job_cdr_bytes());
-  EXPECT_EQ(serialized(j),7361u);Candidate c;c.job=j;c.worker_instance=std::string(64,'w');c.reason=std::string(256,'r');c.backend=std::string(16,'b');c.applied_gp_snapshot_sha256=std::string(64,'s');
+  EXPECT_EQ(serialized(j),7532u);
+  EXPECT_LT(serialized(j),p1::resource_job_byte_hard_cap);Candidate c;c.job=j;c.worker_instance=std::string(64,'w');c.reason=std::string(256,'r');c.backend=std::string(16,'b');c.applied_gp_snapshot_sha256=std::string(64,'s');
   EXPECT_EQ(serialized(c),p1::max_candidate_cdr_bytes());
-  EXPECT_EQ(serialized(c),9708u);
+  EXPECT_EQ(serialized(c),9876u);
   EXPECT_TRUE(p1::check_candidate_resources(c,p1::ResourceLimits{}));}
 TEST(Resources, ActualSizeMatchesSerializationAcrossPaddingAndHistory){for(size_t n:{0,1,2,255,256}){auto j=maximum();j.run_id=std::string(n%129,'a');j.anchor_source=std::string(n%33,'a');j.gp_snapshot_id=std::string(n%65,'g');j.history_sim_ns.resize(n);j.history_channel.resize(n);j.history_n.resize(n);
   EXPECT_EQ(serialized(j),p1::job_cdr_bytes(j));Candidate c;c.job=j;c.reason=std::string(n%257,'r');c.applied_gp_snapshot_sha256=std::string(n%65,'s');
@@ -53,15 +54,15 @@ TEST(Resources, ContractMustBeIntegralAndWithinHardCaps){for(auto key:{"history_
   EXPECT_THROW(p1::resource_limits_from_contract(c),std::runtime_error);for(auto bad:std::vector<Json>{true,1.0,"1",nullptr,0,-1,18446744073709551615ULL}){c=contract();c[key]=bad;
   EXPECT_THROW(p1::resource_limits_from_contract(c),std::runtime_error);}c=contract();c[key]=c[key].get<int>()+1;
   EXPECT_THROW(p1::resource_limits_from_contract(c),std::runtime_error);}}
-TEST(Resources, ByteBudgetExactTypeMaximumIsAllowedButOneLessRejected){auto c=contract();c["max_job_bytes"]=7361;c["max_candidate_bytes"]=9708;
-  EXPECT_NO_THROW(p1::resource_limits_from_contract(c));c["max_job_bytes"]=7360;
-  EXPECT_THROW(p1::resource_limits_from_contract(c),std::runtime_error);c=contract();c["max_candidate_bytes"]=9707;
+TEST(Resources, ByteBudgetExactTypeMaximumIsAllowedButOneLessRejected){auto c=contract();c["max_job_bytes"]=7532;c["max_candidate_bytes"]=9876;
+  EXPECT_NO_THROW(p1::resource_limits_from_contract(c));c["max_job_bytes"]=7531;
+  EXPECT_THROW(p1::resource_limits_from_contract(c),std::runtime_error);c=contract();c["max_candidate_bytes"]=9875;
   EXPECT_THROW(p1::resource_limits_from_contract(c),std::runtime_error);}
 TEST(Resources, ContractPoliciesAreExact){for(auto key:{"resource_policy","resource_budget_scope"}){auto c=contract();c[key]="undeclared";
   EXPECT_THROW(p1::resource_limits_from_contract(c),std::runtime_error);}}
-TEST(Resources, SmallerCacheDoesNotShrinkWireSchemaBudget){auto c=contract();c["history_capacity"]=1;c["max_job_bytes"]=7361;auto r=p1::resource_limits_from_contract(c);
+TEST(Resources, SmallerCacheDoesNotShrinkWireSchemaBudget){auto c=contract();c["history_capacity"]=1;c["max_job_bytes"]=7532;auto r=p1::resource_limits_from_contract(c);
   EXPECT_EQ(r.history_capacity,1u);
-  EXPECT_EQ(r.max_job_bytes,7361u);}
+  EXPECT_EQ(r.max_job_bytes,7532u);}
 TEST(Resources, PathMetadataBoundaryAndCountRejection){nav_msgs::msg::Path p;p.header.frame_id=std::string(128,'x');p.poses.resize(2048);
   EXPECT_TRUE(p1::check_path_resources(p,{}));p.header.frame_id+='x';
   EXPECT_FALSE(p1::check_path_resources(p,{}));p.header.frame_id="map";p.poses.resize(2049);

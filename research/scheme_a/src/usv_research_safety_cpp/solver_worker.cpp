@@ -721,7 +721,7 @@ private:
             item.job.deadline_steady_ns, x, reference,
             {item.job.anchor_n[0], item.job.anchor_n[1]}, stage_residuals,
             q_pi, lambda_pi, p1::identity_of(item.job),
-            stop, expired, &outcome);
+            stop, expired, &outcome, item.job.reference_path_tangent.data());
         result.solve_end_ns = p1::monotonic_ns();
 
         const auto evaluate_prediction = [&] {
@@ -750,7 +750,7 @@ private:
             stage_residuals = refined;
             answer = engine.solve_refinement_pass(
                 item.job.job_id, x, reference, stage_residuals, q_pi, lambda_pi,
-                stop, expired, outcome);
+                stop, expired, outcome, item.job.reference_path_tangent.data());
             result.solve_end_ns = p1::monotonic_ns();
             answer.second.solve_time_ms += first_pass_ms;
             post_gp.reset();

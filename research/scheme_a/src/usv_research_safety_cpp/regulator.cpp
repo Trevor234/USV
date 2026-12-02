@@ -919,6 +919,7 @@ expected_worker_pid_=declare_parameter<int64_t>("worker_pid",0);
     Eigen::VectorXd horizon_raw_act;
     p1_horizon::HorizonShapingAction horizon_act{};
     double horizon_policy_ms=0.0;
+    std::array<double, 21> path_tangent{};
     const auto build_reference=[&]{
       horizon_active=false;
       horizon_policy_ms=0.0;
@@ -945,17 +946,32 @@ expected_worker_pid_=declare_parameter<int64_t>("worker_pid",0);
             eff_ref_options.lead_s, ref_offset, params_.dt, horizon_policy_->horizon_config());
         Eigen::MatrixXd out_ref=usv_mpc::build_frozen_reference(
             s.state,*s.ref,20,.2,ref_offset,c_.at("cruise_speed"),eff_ref_options,&meta);
+        double heading=s.state[2];
+        for(std::size_t k=0;k<path_tangent.size();++k){
+          path_tangent[k]=out_ref(2,k);
+          if(eff_ref_options.projection_mode=="polyline_time"){
+            heading+=usv_mpc::normalize_angle(path_tangent[k]-heading);
+            path_tangent[k]=heading;
+          }
+        }
         p1_horizon::shape_and_unwrap_reference(
             out_ref, s.state[2], horizon_act, horizon_policy_->horizon_config(),
             eff_ref_options.projection_mode=="polyline_time");
         horizon_active=true;
         return out_ref;
       }
-      return usv_mpc::build_frozen_reference(s.state,*s.ref,20,.2,c_.at("reference_start_offset"),
+      auto out_ref=usv_mpc::build_frozen_reference(s.state,*s.ref,20,.2,c_.at("reference_start_offset"),
         c_.at("cruise_speed"),reference_options,&meta);
+      for(std::size_t k=0;k<path_tangent.size();++k)path_tangent[k]=out_ref(2,k);
+      return out_ref;
+    };
+    const auto finite_path_tangent=[&]{
+      return std::all_of(path_tangent.begin(),path_tangent.end(),[](double heading){
+        return std::isfinite(heading);
+      });
     };
     auto ref=build_reference();
-    if(!ref.allFinite())continue;
+    if(!ref.allFinite()||!finite_path_tangent())continue;
     const bool reset_warmstart=std::abs(usv_mpc::normalize_angle(s.state[2]-ref(2,0)))>M_PI*.75;
     if(s.dob&&reset_warmstart){
       {
@@ -967,7 +983,7 @@ expected_worker_pid_=declare_parameter<int64_t>("worker_pid",0);
       s.state=x;
       if(!predict(s,target_sim,p.tick+1))continue;
       ref=build_reference();
-      if(!ref.allFinite())continue;
+      if(!ref.allFinite()||!finite_path_tangent())continue;
     }
     if(horizon_active) horizon_prog_idx=candidate_horizon_prog;
     const int64_t prep_t2=p1::monotonic_ns();
@@ -977,6 +993,7 @@ expected_worker_pid_=declare_parameter<int64_t>("worker_pid",0);
        if(version_.model!=selection.generation){version_.model=selection.generation;invalidate_locked();
          sink_->add({{"type","model_version"},{"target_tick",p.tick+1},{"model_generation",version_.model},{"processed_ns",p1::monotonic_ns()}});}}
     j.target_tick=p.tick+1;j.task_generation=s.version.task;j.model_generation=selection.generation;j.config_generation=s.version.config;j.schedule_generation=grid_.schedule_generation;j.clock_epoch=grid_.clock_epoch;j.tick_origin_steady_ns=p.origin;j.freeze_steady_ns=s.freeze;j.deadline_steady_ns=p.origin+p1::DEADLINE;j.target_steady_ns=p.origin+p1::T;j.target_sim_ns=target_sim;j.odom_stamp_ns=s.odom_stamp;j.imu_stamp_ns=s.mixed?s.imu_stamp:0;j.odom_receive_ns=s.odom_receive;j.imu_receive_ns=s.mixed?s.imu_receive:0;j.odom_sequence=s.odom_seq;j.imu_sequence=s.mixed?s.imu_seq:0;j.r_from_imu=s.mixed;j.horizon_steps=20;j.prediction_dt=.2;std::copy(x.data(),x.data()+6,j.frozen_state.begin());std::copy(s.state.data(),s.state.data()+6,j.target_state.begin());std::copy(ref.data(),ref.data()+126,j.reference.begin());j.frozen_clock_sim_ns=s.sim;j.frozen_clock_receive_ns=s.clock_receive;j.assumed_rtf=1.0;j.anchor_source=s.anchor_source;j.anchor_producer=s.anchor_producer;j.anchor_run_id=s.anchor_run;    for(auto & e:s.history){j.history_sim_ns.push_back(e.sim_ns);j.history_channel.push_back(e.channel);j.history_n.push_back(e.value);}j.anchor_n=s.anchor.n;j.anchor_sequence=s.anchor.seq;j.anchor_publish_ns=s.anchor.time;j.anchor_known=s.anchor.known;j.reset_warmstart=reset_warmstart;
+    j.reference_path_tangent=path_tangent;
     PrepTiming prep_timing{};
     int rollout_shift=0;
     {std::optional<ProposalEntry> latest_prop;bool has_prev=false;Eigen::MatrixXd prev_x,prev_u;uint64_t prev_tick=0;
@@ -1623,6 +1640,9 @@ expected_worker_pid_=declare_parameter<int64_t>("worker_pid",0);
             j.r_from_imu=true;j.horizon_steps=20;j.prediction_dt=0.2;
             for(int i=0;i<6;++i){j.frozen_state[i]=x[i];j.target_state[i]=x[i];}
             std::copy(ref_mat.data(),ref_mat.data()+126,j.reference.begin());
+            for(std::size_t k=0;k<j.reference_path_tangent.size();++k){
+              j.reference_path_tangent[k]=ref_mat(2,k);
+            }
             j.anchor_source="dry_run_nominal_command";j.anchor_producer="";j.anchor_run_id=run_;
             j.anchor_n=dry_run_nav_->nominal_continuity_n();
             const auto a_seq=dry_run_nav_->nominal_anchor_seq();

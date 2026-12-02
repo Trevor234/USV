@@ -102,6 +102,12 @@ def _ref_from_job(job: dict) -> np.ndarray:
     return np.asarray(job["reference"], dtype=np.float64).reshape(N + 1, 6).T
 
 
+def _path_tangent_from_job(job: dict) -> np.ndarray | None:
+    if "reference_path_tangent" in job:
+        return np.asarray(job["reference_path_tangent"], dtype=np.float64)
+    return None
+
+
 def _is_controlled_sim(contract: dict) -> bool:
     return (contract.get("schema") == "p1-execution-contract-v2-sim"
             and contract.get("qualification") == "controlled_sim")
@@ -178,6 +184,8 @@ def gate_reference(cands: list[dict], path_rows: np.ndarray, prof_rows: np.ndarr
                    horizon_config: HorizonShapingConfig | None = None) -> dict:
     worst = 0.0
     worst_tick = None
+    tangent_worst = 0.0
+    tangent_samples = 0
     mismatches = 0
     first_mismatch_tick = None
     horizon_samples = 0
@@ -274,7 +282,7 @@ def gate_reference(cands: list[dict], path_rows: np.ndarray, prof_rows: np.ndarr
             for evidence in (job, evidence_job)
         )
         want = _ref_from_job(job)
-        got, nearest = build_frozen_reference(
+        got, nearest, chi_path = build_frozen_reference(
             np.asarray(job["target_state"], dtype=np.float64),
             path_rows, profile, N=N, dt=DT, offset=offset, cruise=cruise,
             projection_mode=projection_mode, lead_s=lead_s,
@@ -282,6 +290,7 @@ def gate_reference(cands: list[dict], path_rows: np.ndarray, prof_rows: np.ndarr
             search_window_back=window_back, search_window_ahead=window_ahead,
             return_nearest=True,
             horizon_action=h_act, horizon_config=h_cfg,
+            return_path_tangent=True,
         )
         if metadata_mismatch or (monotonic_window and
                                  (not valid_window or logged.get("nearest_index") != nearest)):
@@ -291,6 +300,21 @@ def gate_reference(cands: list[dict], path_rows: np.ndarray, prof_rows: np.ndarr
         diff = float(np.max(np.abs(got - want)))
         if not math.isfinite(diff):
             diff = math.inf
+        tangent_records = [
+            evidence["reference_path_tangent"] for evidence in (job, evidence_job)
+            if "reference_path_tangent" in evidence
+        ]
+        if tangent_records:
+            tangent_samples += 1
+            for value in tangent_records:
+                logged_tangent = np.asarray(value, dtype=np.float64)
+                tangent_diff = (
+                    float(np.max(np.abs(chi_path - logged_tangent)))
+                    if logged_tangent.shape == (N + 1,) and np.all(np.isfinite(logged_tangent))
+                    else math.inf
+                )
+                tangent_worst = max(tangent_worst, tangent_diff)
+                diff = max(diff, tangent_diff)
         if diff > worst:
             worst, worst_tick = diff, tick
     out = {
@@ -299,6 +323,9 @@ def gate_reference(cands: list[dict], path_rows: np.ndarray, prof_rows: np.ndarr
         "passed": worst <= REF_GATE and mismatches == 0,
         "gate": REF_GATE, "samples": len(cands),
     }
+    if tangent_samples:
+        out["path_tangent_samples"] = tangent_samples
+        out["path_tangent_max_abs_diff"] = tangent_worst
     if horizon_samples or horizon_snapshot is not None:
         out["horizon_action_samples"] = horizon_samples
         out["horizon_action_max_abs_diff"] = horizon_action_worst
@@ -564,6 +591,7 @@ def gate_solve(
             u0, _ = solver.solve(
                 np.asarray(job["target_state"], dtype=np.float64),
                 _ref_from_job(job), _res_from_job(job), q, lam,
+                chi_path=_path_tangent_from_job(job),
             )
         except Exception:
             failures.append(tick)
@@ -617,16 +645,17 @@ def authority_probe(cands: list[dict], solver, lambda_pi: float, samples: int) -
             state = np.asarray(job["target_state"], dtype=np.float64)
             ref = _ref_from_job(job)
             res = _res_from_job(job)
+            chi_path = _path_tangent_from_job(job)
             try:
                 solver.reset_warmstart()
-                base, _ = solver.solve(state, ref, res, [0.0, 0.0], lam)
+                base, _ = solver.solve(state, ref, res, [0.0, 0.0], lam, chi_path=chi_path)
             except Exception:
                 diagnostics["failures"] += 1
                 continue
             for q_pi in grid[1:]:
                 try:
                     solver.reset_warmstart()
-                    u, _ = solver.solve(state, ref, res, list(q_pi), lam)
+                    u, _ = solver.solve(state, ref, res, list(q_pi), lam, chi_path=chi_path)
                 except Exception:
                     diagnostics["failures"] += 1
                     continue

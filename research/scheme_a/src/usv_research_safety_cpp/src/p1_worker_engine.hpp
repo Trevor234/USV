@@ -111,7 +111,8 @@ public:
       const model_txn::RegisteredModelTransaction::JobIdentity & identity,
       const model_txn::RegisteredModelTransaction::StopPredicate & stop,
       const model_txn::RegisteredModelTransaction::ExpiryPredicate & expired,
-      EngineOutcome * outcome);
+      EngineOutcome * outcome,
+      const double * path_tangent = nullptr);
 
   void relinearize_candidate();
 
@@ -125,7 +126,8 @@ public:
       double lambda_pi,
       const model_txn::RegisteredModelTransaction::StopPredicate & stop,
       const model_txn::RegisteredModelTransaction::ExpiryPredicate & expired,
-      EngineOutcome & outcome);
+      EngineOutcome & outcome,
+      const double * path_tangent = nullptr);
 
 #ifdef USV_RESEARCH_TEST_SEAMS
   /// 进程内测试接缝：在事务提交之后、真实准备之前插入一段可数的等待，
@@ -181,7 +183,8 @@ private:
       double lambda_pi,
       const model_txn::RegisteredModelTransaction::StopPredicate & stop,
       const model_txn::RegisteredModelTransaction::ExpiryPredicate & expired,
-      EngineOutcome * out);
+      EngineOutcome * out,
+      const double * path_tangent = nullptr);
 
   std::unique_ptr<EngineSession> session_;
   /// 本 Job 冻结的实执行锚点：事务 sync 会清后端 anchor，必须在事务之后

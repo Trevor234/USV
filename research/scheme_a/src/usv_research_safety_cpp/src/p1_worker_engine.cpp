@@ -243,7 +243,8 @@ std::pair<Eigen::Vector2d, usv_mpc::SolveInfo> WorkerEngine::solve(
     const model_txn::RegisteredModelTransaction::JobIdentity & identity,
     const model_txn::RegisteredModelTransaction::StopPredicate & stop,
     const model_txn::RegisteredModelTransaction::ExpiryPredicate & expired,
-    EngineOutcome * outcome)
+    EngineOutcome * outcome,
+    const double * path_tangent)
 {
   usv_mpc::SolveInfo info;
   info.success = false;
@@ -332,7 +333,7 @@ std::pair<Eigen::Vector2d, usv_mpc::SolveInfo> WorkerEngine::solve(
 #endif
 
   return solve_native_pass(job_id, axes.model, state, reference,
-                           stage_residuals, q_pi, lambda_pi, stop, expired, out);
+                           stage_residuals, q_pi, lambda_pi, stop, expired, out, path_tangent);
 }
 
 void WorkerEngine::relinearize_candidate()
@@ -349,7 +350,8 @@ std::pair<Eigen::Vector2d, usv_mpc::SolveInfo> WorkerEngine::solve_refinement_pa
     double lambda_pi,
     const model_txn::RegisteredModelTransaction::StopPredicate & stop,
     const model_txn::RegisteredModelTransaction::ExpiryPredicate & expired,
-    EngineOutcome & outcome)
+    EngineOutcome & outcome,
+    const double * path_tangent)
 {
   if (outcome.execution != EngineDisposition::CandidateReady ||
       outcome.native_solve_entries_this_job != 1 ||
@@ -359,7 +361,8 @@ std::pair<Eigen::Vector2d, usv_mpc::SolveInfo> WorkerEngine::solve_refinement_pa
     throw std::logic_error("refinement requires the first candidate of the admitted job");
   }
   auto answer = solve_native_pass(job_id, outcome.applied_generation, state, reference,
-                                  stage_residuals, q_pi, lambda_pi, stop, expired, &outcome);
+                                  stage_residuals, q_pi, lambda_pi, stop, expired, &outcome,
+                                  path_tangent);
   if (outcome.execution == EngineDisposition::JobRefused)
   {
     // A refused pass leaves an unshifted iterate for the expired tick.
@@ -378,7 +381,8 @@ std::pair<Eigen::Vector2d, usv_mpc::SolveInfo> WorkerEngine::solve_native_pass(
     double lambda_pi,
     const model_txn::RegisteredModelTransaction::StopPredicate & stop,
     const model_txn::RegisteredModelTransaction::ExpiryPredicate & expired,
-    EngineOutcome * out)
+    EngineOutcome * out,
+    const double * path_tangent)
 {
   usv_mpc::SolveInfo info;
   info.success = false;
@@ -403,7 +407,8 @@ std::pair<Eigen::Vector2d, usv_mpc::SolveInfo> WorkerEngine::solve_native_pass(
   const usv_acados::Candidate * candidate = nullptr;
   try
   {
-    candidate = &session_->backend().solve(state, reference, stage_residuals, q_pi, lambda_pi, hooks);
+    candidate = &session_->backend().solve(
+        state, reference, stage_residuals, q_pi, lambda_pi, hooks, path_tangent);
   }
   catch (const model_txn::Refusal & refusal)
   {

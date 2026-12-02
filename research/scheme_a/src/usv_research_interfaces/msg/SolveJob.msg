@@ -56,3 +56,5 @@ uint64 ppo_obs_seq
 float64[2] ppo_q_pi
 float64 ppo_lambda_pi
 string<=64 ppo_reject_reason
+# WO-1b decoupled path tangent (unshaped chi_path per horizon stage)
+float64[21] reference_path_tangent
