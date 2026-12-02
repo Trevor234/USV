@@ -6,7 +6,7 @@
 #include <usv_research_interfaces/msg/solve_job.hpp>
 #include <usv_research_interfaces/msg/solve_candidate.hpp>
 #include <usv_research_interfaces/msg/worker_capability.hpp>
-#include "p1_resources.hpp"
+#include "protocol.hpp"
 using Job=usv_research_interfaces::msg::SolveJob;
 using Candidate=usv_research_interfaces::msg::SolveCandidate;
 using Capability=usv_research_interfaces::msg::WorkerCapability;
@@ -21,10 +21,11 @@ static Job maximum(){Job j;j.schema_version=std::string(64,'a');j.run_id=std::st
 template<class M>static size_t serialized(const M & m){rclcpp::Serialization<M> serializer;rclcpp::SerializedMessage raw;serializer.serialize_message(&m,&raw);return raw.get_rcl_serialized_message().buffer_length;}
 TEST(Resources, InstalledSerializationAtFullJobAndCandidateBoundary){auto j=maximum();
   EXPECT_EQ(serialized(j),p1::max_job_cdr_bytes());
-  EXPECT_EQ(serialized(j),7532u);
+  EXPECT_EQ(serialized(j),7580u);
   EXPECT_LT(serialized(j),p1::resource_job_byte_hard_cap);Candidate c;c.job=j;c.worker_instance=std::string(64,'w');c.reason=std::string(256,'r');c.backend=std::string(16,'b');c.applied_gp_snapshot_sha256=std::string(64,'s');
   EXPECT_EQ(serialized(c),p1::max_candidate_cdr_bytes());
-  EXPECT_EQ(serialized(c),9876u);
+  EXPECT_EQ(serialized(c),9924u);
+  EXPECT_LT(serialized(c),p1::resource_candidate_byte_hard_cap);
   EXPECT_TRUE(p1::check_candidate_resources(c,p1::ResourceLimits{}));}
 TEST(Resources, ActualSizeMatchesSerializationAcrossPaddingAndHistory){for(size_t n:{0,1,2,255,256}){auto j=maximum();j.run_id=std::string(n%129,'a');j.anchor_source=std::string(n%33,'a');j.gp_snapshot_id=std::string(n%65,'g');j.history_sim_ns.resize(n);j.history_channel.resize(n);j.history_n.resize(n);
   EXPECT_EQ(serialized(j),p1::job_cdr_bytes(j));Candidate c;c.job=j;c.reason=std::string(n%257,'r');c.applied_gp_snapshot_sha256=std::string(n%65,'s');
@@ -54,6 +55,84 @@ TEST(Resources, ContractMustBeIntegralAndWithinHardCaps){for(auto key:{"history_
   EXPECT_THROW(p1::resource_limits_from_contract(c),std::runtime_error);for(auto bad:std::vector<Json>{true,1.0,"1",nullptr,0,-1,18446744073709551615ULL}){c=contract();c[key]=bad;
   EXPECT_THROW(p1::resource_limits_from_contract(c),std::runtime_error);}c=contract();c[key]=c[key].get<int>()+1;
   EXPECT_THROW(p1::resource_limits_from_contract(c),std::runtime_error);}}
+TEST(Resources, SupportsOnlyMatchingCdrLayoutPairs)
+{
+  for (const auto & [job_bytes, candidate_bytes] :
+      std::array<std::pair<int, int>, 3>{{{7361, 9708}, {7532, 9876}, {7580, 9924}}})
+  {
+    auto c = contract();
+    c["job_cdr_max_bytes"] = job_bytes;
+    c["candidate_cdr_max_bytes"] = candidate_bytes;
+    const auto limits = p1::resource_limits_from_contract(c);
+    EXPECT_EQ(limits.max_job_bytes, p1::resource_job_byte_hard_cap);
+    EXPECT_EQ(limits.max_candidate_bytes, p1::resource_candidate_byte_hard_cap);
+    c["candidate_cdr_max_bytes"] = candidate_bytes == 9924 ? 9876 : 9924;
+    EXPECT_THROW(p1::resource_limits_from_contract(c), std::runtime_error);
+  }
+}
+
+TEST(Resources, ValidatesFrozenGpResidualBasis)
+{
+  Job j;
+  j.schema_version = "p1-solve-job-v1";
+  j.run_id = "run";
+  j.boot_id = "boot";
+  j.contract_hash = "contract";
+  j.nominal_hash = "nominal";
+  j.worker_instance = "worker";
+  j.job_id = 1;
+  j.tick_origin_steady_ns = j.freeze_steady_ns = p1::monotonic_ns();
+  j.deadline_steady_ns = j.tick_origin_steady_ns + 150000000;
+  j.target_steady_ns = j.tick_origin_steady_ns + 200000000;
+  j.horizon_steps = 20;
+  j.prediction_dt = 0.2;
+  j.gp_generation = 1;
+  j.gp_snapshot_id = "snapshot";
+  j.gp_snapshot_sha256 = std::string(64, 'a');
+  j.stage_residuals_digest = std::string(64, 'b');
+  j.anchor_known = {true, true};
+  j.anchor_publish_ns = {j.freeze_steady_ns, j.freeze_steady_ns};
+  j.assumed_rtf = 1.0;
+  j.dob_enabled = true;
+  j.dob_wrench_world = {1.0, -2.0, 0.1};
+  j.gp_residual_scale = 0.25;
+  j.eso_horizon_decay = 0.9;
+  const auto validate = [](const Job & job) {
+    return p1::valid_job(job, "run", "boot", "contract", "nominal", "worker");
+  };
+
+  EXPECT_EQ(validate(j), "");
+  const auto logged = p1::job_json(j);
+  EXPECT_EQ(logged.at("dob_enabled"), j.dob_enabled);
+  EXPECT_EQ(logged.at("dob_wrench_world"), Json(j.dob_wrench_world));
+  EXPECT_EQ(logged.at("gp_residual_scale"), j.gp_residual_scale);
+  EXPECT_EQ(logged.at("eso_horizon_decay"), j.eso_horizon_decay);
+
+  const auto inf = std::numeric_limits<double>::infinity();
+  const auto nan = std::numeric_limits<double>::quiet_NaN();
+  for (const double value : {-0.01, 1.01, inf, nan}) {
+    auto bad = j;
+    bad.gp_residual_scale = value;
+    EXPECT_EQ(validate(bad), "invalid_gp_residual_basis");
+  }
+  for (const double value : {-0.01, 0.0, 1.01, inf, nan}) {
+    auto bad = j;
+    bad.eso_horizon_decay = value;
+    EXPECT_EQ(validate(bad), "invalid_gp_residual_basis");
+  }
+  for (const double value : {inf, nan}) {
+    auto bad = j;
+    bad.dob_wrench_world[1] = value;
+    EXPECT_EQ(validate(bad), "invalid_gp_residual_basis");
+  }
+
+  j.dob_enabled = false;
+  j.dob_wrench_world = {};
+  j.gp_residual_scale = 0.0;
+  j.eso_horizon_decay = 1.0;
+  EXPECT_EQ(validate(j), "");
+}
+
 TEST(Resources, ByteBudgetExactTypeMaximumIsAllowedButOneLessRejected){auto c=contract();c["max_job_bytes"]=7532;c["max_candidate_bytes"]=9876;
   EXPECT_NO_THROW(p1::resource_limits_from_contract(c));c["max_job_bytes"]=7531;
   EXPECT_THROW(p1::resource_limits_from_contract(c),std::runtime_error);c=contract();c["max_candidate_bytes"]=9875;

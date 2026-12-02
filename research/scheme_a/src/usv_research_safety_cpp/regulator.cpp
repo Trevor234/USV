@@ -1016,10 +1016,18 @@ expected_worker_pid_=declare_parameter<int64_t>("worker_pid",0);
       const double eff_eso_decay=horizon_active
           ? horizon_act.effective_rho_eso(horizon_policy_->horizon_config())
           : 1.0;
+      j.dob_enabled = static_cast<bool>(s.dob && s.dob->enabled());
+      j.dob_wrench_world = {0.0, 0.0, 0.0};
+      if (j.dob_enabled) {
+        const auto force = s.dob->force_world();
+        j.dob_wrench_world = {force[0], force[1], s.dob->moment_r()};
+      }
+      j.gp_residual_scale = eff_gp_beta;
+      j.eso_horizon_decay = eff_eso_decay;
       if(!bind_gp_and_ppo(j,j.target_tick,target_sim,p1::monotonic_ns(),s.state,ref,
           {s.anchor.n[0],s.anchor.n[1]},true,latest_prop,
           has_prev?&prev_x:nullptr,has_prev?&prev_u:nullptr,rollout_shift,&gp_block,&prep_timing,
-          s.dob?&*s.dob:nullptr,eff_gp_beta,eff_eso_decay)){
+          j.dob_enabled?&*s.dob:nullptr,j.gp_residual_scale,j.eso_horizon_decay)){
         sink_->add({{"type","job_not_submitted"},{"target_tick",p.tick+1},{"reason",gp_block},{"processed_ns",p1::monotonic_ns()}});continue;}}
     const int64_t prep_t3=p1::monotonic_ns();
     int64_t submit_commit_ns;
@@ -1036,8 +1044,6 @@ expected_worker_pid_=declare_parameter<int64_t>("worker_pid",0);
     logged_job["reference_projection_mode"]=meta.projection_mode;
     logged_job["reference_lead_s"]=meta.lead_s;
     if(s.dob) {
-      const auto force=s.dob->force_world();
-      logged_job["dob_wrench_world"]={force[0],force[1],s.dob->moment_r()};
       logged_job["gp_rollout_tick_shift"]=rollout_shift;
     }
     if(s.gp_trust_beta){
@@ -1646,6 +1652,10 @@ expected_worker_pid_=declare_parameter<int64_t>("worker_pid",0);
             j.odom_stamp_ns=od.stamp_ns;j.odom_receive_ns=od.receipt_ns;j.odom_sequence=od.seq;
             j.imu_stamp_ns=im.stamp_ns;j.imu_receive_ns=im.receipt_ns;j.imu_sequence=im.seq;
             j.r_from_imu=true;j.horizon_steps=20;j.prediction_dt=0.2;
+            j.dob_enabled = false;
+            j.dob_wrench_world = {0.0, 0.0, 0.0};
+            j.gp_residual_scale = 1.0;
+            j.eso_horizon_decay = 1.0;
             for(int i=0;i<6;++i){j.frozen_state[i]=x[i];j.target_state[i]=x[i];}
             std::copy(ref_mat.data(),ref_mat.data()+126,j.reference.begin());
             for(std::size_t k=0;k<j.reference_path_tangent.size();++k){

@@ -6,7 +6,10 @@ import numpy as np
 import pytest
 
 import fusion_env
-from fusion_controller import FusionController, build_gp_rollout_guess, evaluate_gp_horizon_with_ood
+from fusion_controller import (
+    FusionController, build_gp_rollout_guess, compute_same_basis_residual_diff,
+    evaluate_gp_horizon_with_ood,
+)
 from fusion_solver import DEFAULT_LIB_PATH, FusionSolver, FusionSolverError
 from gp_model import MultiChannelSparseGP, SparseChannelGP
 from usv_rl.dynamics import HydroParams
@@ -126,6 +129,8 @@ def test_controller_evaluates_gp_once_per_stage(residual_gp, use_callback):
     assert predict_spy.call_count == 20
     assert diag["gp_rti_passes"] == 1
     assert diag["gp_local_approx_diff"] == 0.0
+    assert diag["gp_local_approx_channel_diff"] == (0.0, 0.0, 0.0)
+    assert diag["gp_local_approx_norm_diff"] == 0.0
     assert solver.solve.call_count == 1
     solver.relinearize_candidate.assert_not_called()
     assert diag["pred_x"] is prev_x and diag["pred_u"] is prev_u
@@ -151,6 +156,7 @@ def test_controller_evaluates_gp_once_per_stage(residual_gp, use_callback):
     ]:
         np.testing.assert_allclose(actual, wanted, atol=1e-14, rtol=0)
     np.testing.assert_array_equal(res[:, -1], 0.0)
+    assert compute_same_basis_residual_diff(res, expected) == (0.0, (0.0, 0.0, 0.0), 0.0)
 
 
 def test_native_predictions_drive_shifted_rollout_across_env_steps(tmp_path, monkeypatch, residual_gp):
@@ -210,6 +216,17 @@ def test_native_predictions_drive_shifted_rollout_across_env_steps(tmp_path, mon
         env.close()
 
 
+def test_same_basis_residual_diff_uses_channel_sigmas_and_ignores_terminal_stage():
+    pre = np.zeros((3, 21))
+    post = pre.copy()
+    assert compute_same_basis_residual_diff(pre, post) == (0.0, (0.0, 0.0, 0.0), 0.0)
+    post[0, 0] = 0.03
+    post[1, 8] = -0.04
+    post[2, 19] = -0.025
+    post[:, 20] = 1.0
+    assert compute_same_basis_residual_diff(pre, post) == (0.04, (0.03, 0.04, 0.025), 2.5)
+
+
 def test_gp_rti_below_tolerance_keeps_first_candidate(residual_gp):
     solver = Mock()
     solver.solve.return_value = (np.zeros(2), 0.25)
@@ -222,6 +239,11 @@ def test_gp_rti_below_tolerance_keeps_first_candidate(residual_gp):
     _, diag = controller.step(np.zeros(6), path, None, np.zeros(2), np.zeros(2), 0.0)
     assert diag["gp_rti_passes"] == 1
     assert 0.0 < diag["gp_local_approx_diff"] < 0.1
+    post, _ = evaluate_gp_horizon_with_ood(residual_gp, diag["pred_x"], diag["pred_u"])
+    max_diff, channels, delta_norm = compute_same_basis_residual_diff(diag["residuals"], post)
+    assert diag["gp_local_approx_diff"] == max_diff
+    assert diag["gp_local_approx_channel_diff"] == channels
+    assert diag["gp_local_approx_norm_diff"] == delta_norm > 0.0
     assert solver.solve.call_count == 1
     solver.relinearize_candidate.assert_not_called()
 

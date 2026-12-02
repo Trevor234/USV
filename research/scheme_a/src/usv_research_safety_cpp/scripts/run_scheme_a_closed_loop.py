@@ -953,7 +953,10 @@ class Runner:
             plant_params["scenario_profile_file"] = str(scenario_profile)
         if args.plant_model_file:
             plant_params["plant_model_file"] = str(Path(args.plant_model_file).resolve())
-        worker_params_extra = {}
+        worker_params_extra = {
+            "gp_symmetrize_z2": args.gp_symmetrize_z2,
+            "gp_smooth_ood": args.gp_smooth_ood,
+        }
         regulator_params_extra = regulator_fusion_options(args)
         if args.oracle_plant_file:
             if args.gp_snapshot or args.gp_schedule:

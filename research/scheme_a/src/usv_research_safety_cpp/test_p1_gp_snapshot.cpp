@@ -447,6 +447,37 @@ TEST(GpSnapshotTest, ScalesGpAndOracleBeforeDobClippingAndRollout)
   }
 }
 
+TEST(GpSnapshotTest, FrozenDobBasisMatchesRolloutExactlyOnIdenticalTrajectory)
+{
+  const auto hydro = contract_hydro();
+  const auto nom_sha = p1_gp_snap::canonical_nominal_hydro_sha256(hydro);
+  const auto model = p1_gp::GpResidualModel::from_json_string(
+      make_signed_snapshot("same_basis", nom_sha, 0.22).dump(), nom_sha);
+  const Eigen::Vector3d wrench(100.0, -2.0, 0.1);
+  const auto regulator_dob = p1_dob::WorldFrameDob::from_wrench_estimate(hydro, wrench);
+  const auto worker_dob = p1_dob::WorldFrameDob::from_wrench_estimate(
+      hydro, {regulator_dob.force_world()[0], regulator_dob.force_world()[1], regulator_dob.moment_r()});
+  constexpr double beta = 0.25;
+  constexpr double decay = 0.9;
+  usv_mpc::Vector6d x0 = usv_mpc::Vector6d::Zero();
+  x0[3] = 0.6;
+  Eigen::MatrixXd ref = Eigen::MatrixXd::Zero(6, 21);
+  ref.row(3).setConstant(0.6);
+  Eigen::MatrixXd x, u;
+  p1_gp_snap::StageResidualEvalResult rollout;
+  p1_gp_snap::build_gp_rollout_guess(
+      x0, ref, {6.0, 6.0}, hydro, 0.2, -25.0, 25.0, 80.0,
+      model, true, nullptr, nullptr, 0, x, u, nullptr, &rollout, {}, &regulator_dob, beta, decay);
+  const auto same_basis = p1_gp_snap::evaluate_gp_horizon(
+      model, x, u, true, nullptr, {}, &worker_dob, beta, decay);
+  EXPECT_EQ(same_basis.residuals, rollout.residuals);
+  EXPECT_EQ(same_basis.digest, rollout.digest);
+  EXPECT_EQ(rollout.residuals[0], model.clip_bounds()[0][1]);
+  const auto no_decay = p1_gp_snap::evaluate_gp_horizon(
+      model, x, u, true, nullptr, {}, &worker_dob, beta, 1.0);
+  EXPECT_NE(no_decay.residuals, rollout.residuals);
+}
+
 TEST(GpSnapshotTest, RejectsMismatchedNominalHashExpectedShaAndOverlap)
 {
   const std::string nom_sha = p1_gp_snap::canonical_nominal_hydro_sha256(contract_hydro(), 0.2, 4);

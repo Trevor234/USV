@@ -1,12 +1,14 @@
 // Copyright 2026 USV Developer
 // SPDX-License-Identifier: MIT
 #pragma once
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <nlohmann/json.hpp>
 
 namespace p1 {
@@ -103,6 +105,10 @@ constexpr void append_job(CdrSize & s, const std::array<size_t, 9> & strings,
   s.scalar(8);                  // ppo_lambda_pi
   s.string(gp_ppo_strings[4]);  // ppo_reject_reason
   s.scalar(8, 21);              // reference_path_tangent
+  s.scalar(1);                  // dob_enabled
+  s.scalar(8, 3);               // dob_wrench_world
+  s.scalar(8);                  // gp_residual_scale
+  s.scalar(8);                  // eso_horizon_decay
 }
 
 constexpr void append_candidate(CdrSize & s, size_t worker, size_t reason,
@@ -172,12 +178,14 @@ constexpr size_t max_candidate_cdr_bytes(size_t history_capacity = resource_hist
   resource_detail::append_candidate(s, 64, 256, 16, 64);
   return s.body + 4;
 }
-static_assert(max_job_cdr_bytes() == 7532, "SolveJob CDR layout changed");
-static_assert(max_candidate_cdr_bytes() == 9876, "SolveCandidate CDR layout changed");
+static_assert(max_job_cdr_bytes() == 7580, "SolveJob CDR layout changed");
+static_assert(max_candidate_cdr_bytes() == 9924, "SolveCandidate CDR layout changed");
+static_assert(max_job_cdr_bytes() < resource_job_byte_hard_cap);
+static_assert(max_candidate_cdr_bytes() < resource_candidate_byte_hard_cap);
 
 // Validate the declared full IDL budget independently of the history cache.
-// Existing contracts carry the pre-tangent size pair. Their byte limits still
-// apply to the actual serialized size, including the tangent.
+// Locked contracts can declare earlier CDR layouts. Their configured limits
+// still apply to the actual serialized size.
 inline ResourceLimits resource_limits_from_contract(const nlohmann::json & c) {
   using resource_detail::integer_bound;
   if (c.value("schema", std::string{}) == "p1-execution-contract-v3") {
@@ -192,13 +200,15 @@ inline ResourceLimits resource_limits_from_contract(const nlohmann::json & c) {
     if (it == c.end() || !it->is_string() || it->get_ref<const std::string &>() != expected.second)
       throw std::runtime_error(std::string("unsupported resource policy: ") + expected.first);
   }
-  constexpr size_t legacy_job_bytes = 7361;
-  constexpr size_t legacy_candidate_bytes = 9708;
-  const auto job_bytes = integer_bound(c, "job_cdr_max_bytes", legacy_job_bytes, max_job_cdr_bytes());
-  if (job_bytes != legacy_job_bytes && job_bytes != max_job_cdr_bytes())
+  constexpr std::array<std::pair<size_t, size_t>, 3> supported_cdr_sizes{{
+    {7361, 9708}, {7532, 9876}, {max_job_cdr_bytes(), max_candidate_cdr_bytes()}}};
+  const auto job_bytes = integer_bound(
+    c, "job_cdr_max_bytes", supported_cdr_sizes.front().first, max_job_cdr_bytes());
+  const auto layout = std::find_if(supported_cdr_sizes.begin(), supported_cdr_sizes.end(),
+    [job_bytes](const auto & sizes) { return sizes.first == job_bytes; });
+  if (layout == supported_cdr_sizes.end())
     throw std::runtime_error("unsupported resource bound: job_cdr_max_bytes");
-  const auto candidate_bytes = job_bytes == legacy_job_bytes ?
-    legacy_candidate_bytes : max_candidate_cdr_bytes();
+  const auto candidate_bytes = layout->second;
   integer_bound(c, "candidate_cdr_max_bytes", candidate_bytes, candidate_bytes);
   ResourceLimits r;
   r.max_job_bytes = integer_bound(c, "max_job_bytes", job_bytes, resource_job_byte_hard_cap);

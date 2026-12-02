@@ -157,7 +157,7 @@ if(BUILD_TESTING)
 
  ament_add_gtest(test_p1_resources test_p1_resources.cpp)
  target_include_directories(test_p1_resources PRIVATE . ${CMAKE_CURRENT_SOURCE_DIR}/src)
- target_link_libraries(test_p1_resources nlohmann_json::nlohmann_json)
+ target_link_libraries(test_p1_resources usv_nmpc::mpc_core_lib nlohmann_json::nlohmann_json)
  ament_target_dependencies(test_p1_resources rclcpp usv_research_interfaces nav_msgs std_msgs)
  ament_add_pytest_test(test_p1_plant_receipts test_p1_plant_receipts.py)
  ament_add_pytest_test(test_capture_scheme_a_baseline test_capture_scheme_a_baseline.py)

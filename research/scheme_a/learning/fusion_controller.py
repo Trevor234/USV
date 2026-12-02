@@ -1025,6 +1025,18 @@ def evaluate_gp_horizon(
     return res
 
 
+def compute_same_basis_residual_diff(
+    resid_pre: np.ndarray, resid_post: np.ndarray,
+    sigma: tuple[float, float, float] = (0.02, 0.02, 0.01),
+) -> tuple[float, tuple[float, float, float], float]:
+    """Compare the 20 dynamics stages of two residual horizons on the same basis."""
+    du, dv, dr = map(float, np.max(
+        np.abs(resid_post[:, :N_HORIZON] - resid_pre[:, :N_HORIZON]), axis=1,
+    ))
+    delta_norm = max(du / sigma[0], dv / sigma[1], dr / sigma[2])
+    return max(du, dv, dr), (du, dv, dr), delta_norm
+
+
 # ----------------------------------------------------------------------
 # 控制器封装
 # ----------------------------------------------------------------------
@@ -1217,6 +1229,8 @@ class FusionController:
         pred_x, pred_u = self.solver.get_prediction()
         rti_passes = 1
         local_approx_diff = 0.0
+        ch_diff = (0.0, 0.0, 0.0)
+        delta_norm = 0.0
         if self.gp_rti_max_passes >= 2:
             resid_2, ood_2 = evaluate_gp_horizon_with_ood(
                 self.gp, pred_x, pred_u, self.gp_predict,
@@ -1224,7 +1238,7 @@ class FusionController:
                 smooth_ood_inner_ratio=self.smooth_ood_inner_ratio, dob=dob, gp_residual_scale=scale,
                 horizon_action=horizon_action, horizon_config=horizon_config,
             )
-            local_approx_diff = float(np.max(np.abs(resid_2[:, :N_HORIZON] - resid[:, :N_HORIZON])))
+            local_approx_diff, ch_diff, delta_norm = compute_same_basis_residual_diff(resid, resid_2)
             if local_approx_diff > self.gp_rti_relinearize_tol:
                 self.solver.relinearize_candidate()
                 u0, solve_ms_2 = self.solver.solve(
@@ -1252,6 +1266,8 @@ class FusionController:
             "lambda_pi_effective": effective_lambda_pi,
             "gp_rti_passes": rti_passes,
             "gp_local_approx_diff": local_approx_diff,
+            "gp_local_approx_channel_diff": ch_diff,
+            "gp_local_approx_norm_diff": delta_norm,
         }
         if self.gp_trust is not None:
             info.update(gp_trust_beta=self.gp_trust.beta_gp, gp_trust_score=self.gp_trust.score,

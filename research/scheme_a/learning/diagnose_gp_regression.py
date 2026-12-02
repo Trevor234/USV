@@ -15,7 +15,7 @@ from typing import Any
 import numpy as np
 
 THIS_DIR = Path(__file__).resolve().parent
-SCRIPTS_DIR = Path("/home/trevor/usv_scheme_a_wt/research/scheme_a/src/usv_research_safety_cpp/scripts")
+SCRIPTS_DIR = THIS_DIR.parent / "src/usv_research_safety_cpp/scripts"
 if str(THIS_DIR) not in sys.path:
     sys.path.insert(0, str(THIS_DIR))
 if str(SCRIPTS_DIR) not in sys.path:

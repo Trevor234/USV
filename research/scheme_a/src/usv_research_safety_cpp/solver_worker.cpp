@@ -724,17 +724,24 @@ private:
             stop, expired, &outcome, item.job.reference_path_tangent.data());
         result.solve_end_ns = p1::monotonic_ns();
 
+        std::optional<p1_dob::WorldFrameDob> job_dob;
+        if (item.job.dob_enabled)
+        {
+          const auto & wrench = item.job.dob_wrench_world;
+          job_dob = p1_dob::WorldFrameDob::from_wrench_estimate(
+              params_.hydro, Eigen::Vector3d(wrench[0], wrench[1], wrench[2]));
+        }
         const auto evaluate_prediction = [&] {
           return p1_gp_snap::evaluate_gp_horizon(
               gp_entry->model, answer.second.X_pred, answer.second.U_pred,
               gp_allow_ood_fallback_zero_, oracle_spec_.enabled ? &oracle_spec_ : nullptr,
-              gp_options_);
+              gp_options_, job_dob ? &*job_dob : nullptr,
+              item.job.gp_residual_scale, item.job.eso_horizon_decay);
         };
         std::optional<p1_gp_snap::StageResidualEvalResult> post_gp;
         double gp_post_ms = 0.0;
-        // The job carries a clipped GP+DOB sum. The worker cannot recover its
-        // observer wrench from that sum, so DOB jobs retain their frozen model.
-        if (gp_rti_max_passes_ >= 2 && !dob_enabled_ &&
+        // WO-4a selected path_1_telemetry_only. Keep one RTI pass under DOB.
+        if (gp_rti_max_passes_ >= 2 && !dob_enabled_ && !item.job.dob_enabled &&
             outcome.execution == p1::EngineDisposition::CandidateReady && !stop() && !expired())
         {
           const auto eval_start = p1::monotonic_ns();
@@ -838,6 +845,8 @@ private:
             answer.second.X_pred.cols() == 21 && answer.second.U_pred.rows() == 2 &&
             answer.second.U_pred.cols() == 20 && answer.second.X_pred.allFinite() &&
             answer.second.U_pred.allFinite() && answer.first.allFinite();
+        std::array<double, 3> channel_diff{};
+        double norm_diff = 0.0;
         if (result.prediction_available)
         {
           std::copy(answer.first.data(), answer.first.data() + 2,
@@ -856,12 +865,14 @@ private:
             gp_post_ms += static_cast<double>(p1::monotonic_ns() - eval_start) / 1e6;
           }
           result.gp_post_solve_residuals = post_gp->residuals;
-          double max_diff = 0.0;
-          for (std::size_t idx = 0; idx < 60; ++idx)
+          for (std::size_t idx = 0; idx < p1_gp_snap::kHorizonSteps * channel_diff.size(); ++idx)
           {
-            max_diff = std::max(max_diff, std::abs(post_gp->residuals[idx] - stage_residuals.data()[idx]));
+            auto & max_channel_diff = channel_diff[idx % channel_diff.size()];
+            max_channel_diff = std::max(max_channel_diff,
+                std::abs(post_gp->residuals[idx] - stage_residuals.data()[idx]));
           }
-          result.gp_local_approx_max_diff = max_diff;
+          result.gp_local_approx_max_diff = std::max({channel_diff[0], channel_diff[1], channel_diff[2]});
+          norm_diff = std::max({channel_diff[0] / 0.02, channel_diff[1] / 0.02, channel_diff[2] / 0.01});
           result.gp_ood_detected = post_gp->ood_detected;
           result.gp_ood_stage_count = post_gp->ood_stage_count;
         }
@@ -900,6 +911,8 @@ private:
                {"applied_gp_generation", result.applied_gp_generation},
                {"applied_gp_snapshot_sha256", result.applied_gp_snapshot_sha256},
                {"gp_local_approx_max_diff", result.gp_local_approx_max_diff},
+               {"gp_local_approx_channel_diff", channel_diff},
+               {"gp_local_approx_norm_diff", norm_diff},
                {"gp_ood_detected", result.gp_ood_detected},
                {"gp_ood_stage_count", result.gp_ood_stage_count},
                {"ppo_proposal_used", item.job.ppo_proposal_used},

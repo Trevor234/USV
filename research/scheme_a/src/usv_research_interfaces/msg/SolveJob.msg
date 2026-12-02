@@ -58,3 +58,8 @@ float64 ppo_lambda_pi
 string<=64 ppo_reject_reason
 # WO-1b decoupled path tangent (unshaped chi_path per horizon stage)
 float64[21] reference_path_tangent
+# WO-4b frozen DOB/GP scaling basis for same-basis post-solve RTI residual telemetry
+bool dob_enabled
+float64[3] dob_wrench_world
+float64 gp_residual_scale
+float64 eso_horizon_decay
