@@ -25,6 +25,10 @@ struct GpTrustGateConfig
   double alpha_min_wrench = 0.02;
   double f_ref_n = 4.0;
   double m_ref_nm = 1.0;
+  double low_exc_d2_thresh = 0.25;
+  double low_exc_r_bad_thresh = 1.0;
+  double low_exc_decay_rate = 0.0;
+  double low_exc_score_target = 0.0;
 };
 
 class DualHypothesisGpTrustGate
@@ -35,6 +39,13 @@ public:
       const GpTrustGateConfig & config = {})
   : config_(config), hydro_(hydro), dob_no_gp_(hydro, dob_config), dob_with_gp_(hydro, dob_config)
   {
+    if (!positive(config.low_exc_d2_thresh) || !positive(config.low_exc_r_bad_thresh) ||
+        !(config.low_exc_decay_rate >= 0.0 && config.low_exc_decay_rate <= 1.0) ||
+        !(std::isfinite(config.low_exc_score_target) &&
+          std::abs(config.low_exc_score_target) <= config.score_clip))
+    {
+      throw std::invalid_argument("invalid low-excitation GP trust gate configuration");
+    }
     if (enabled())
     {
       if (!dob_config.enabled) throw std::invalid_argument("gp_trust_enabled requires dob_enabled");
@@ -96,7 +107,19 @@ public:
     const double delta = std::clamp(
       ((r0 - r1) + cost_difference) / denominator, -config_.score_clip, config_.score_clip);
     const double retain = 1.0 - lambda_eff;
-    const double score = retain * score_ + lambda_eff * delta;
+    double score = retain * score_ + lambda_eff * delta;
+    if (config_.low_exc_decay_rate > 0.0)
+    {
+      const double min_r = std::min(r0, r1);
+      if (d2 < config_.low_exc_d2_thresh && min_r > config_.low_exc_r_bad_thresh)
+      {
+        const double sep_fac = 1.0 - d2 / config_.low_exc_d2_thresh;
+        const double err_fac = std::min(
+          1.0, (min_r - config_.low_exc_r_bad_thresh) / config_.low_exc_r_bad_thresh);
+        const double pull = config_.low_exc_decay_rate * sep_fac * err_fac;
+        score = (1.0 - pull) * score + pull * config_.low_exc_score_target;
+      }
+    }
     const double j0 = retain * j0_ + lambda_eff * r0;
     const double j1 = retain * j1_ + lambda_eff * r1;
     if (!std::isfinite(score) || !std::isfinite(j0) || !std::isfinite(j1)) return false;

@@ -2,6 +2,9 @@
 // SPDX-License-Identifier: MIT
 #include <gtest/gtest.h>
 
+#include <cstdlib>
+#include <cstring>
+#include <iostream>
 #include <limits>
 
 #include "p1_gp_trust_gate.hpp"
@@ -37,12 +40,150 @@ TEST(GpTrustGate, ValidatesEnabledConfigurations)
       &GpTrustGateConfig::beta_min, &GpTrustGateConfig::beta_init, &GpTrustGateConfig::score_clip,
       &GpTrustGateConfig::sigma_u, &GpTrustGateConfig::sigma_v, &GpTrustGateConfig::sigma_r,
       &GpTrustGateConfig::gamma_d, &GpTrustGateConfig::alpha_min_wrench,
-      &GpTrustGateConfig::f_ref_n, &GpTrustGateConfig::m_ref_nm})
+      &GpTrustGateConfig::f_ref_n, &GpTrustGateConfig::m_ref_nm,
+      &GpTrustGateConfig::low_exc_d2_thresh, &GpTrustGateConfig::low_exc_r_bad_thresh,
+      &GpTrustGateConfig::low_exc_decay_rate, &GpTrustGateConfig::low_exc_score_target})
   {
     auto invalid = config;
     invalid.*field = nan;
     EXPECT_THROW(DualHypothesisGpTrustGate({}, enabled_dob(), invalid), std::invalid_argument);
   }
+}
+
+GpTrustGateConfig c02_config()
+{
+  GpTrustGateConfig config;
+  config.enabled = true;
+  config.alpha_max = 0.08;
+  config.d0 = 0.2;
+  config.s_score = 0.12;
+  config.alpha_beta = 0.35;
+  config.alpha_min_wrench = 0.0;
+  return config;
+}
+
+TEST(GpTrustGate, LowExcitationPreservesGoodHistoryAndPullsBackBadHistory)
+{
+  const auto legacy_config = c02_config();
+  auto tuned_config = legacy_config;
+  tuned_config.low_exc_decay_rate = 0.3;
+  tuned_config.low_exc_score_target = -0.1;
+  usv_mpc::HydroParams hydro;
+  hydro.Xu = hydro.Xuu = 0.0;
+  auto dob = enabled_dob();
+  dob.max_force_n = 0.0;
+  DualHypothesisGpTrustGate legacy(hydro, dob, legacy_config), tuned(hydro, dob, tuned_config);
+  const Vector6d prev = Vector6d::Zero();
+  const Eigen::Vector2d command = Eigen::Vector2d::Zero();
+  double legacy_score = 0.0, legacy_beta = legacy_config.beta_init;
+  for (int tick = 0; tick < 140; ++tick)
+  {
+    Vector6d curr = prev;
+    Eigen::Vector3d gp = Eigen::Vector3d::Zero();
+    if (tick < 60)
+    {
+      gp[0] = tick % 2 ? -0.06 : 0.06;
+      curr[3] = tuned.dob_with_gp().filtered_velocity()[0] + gp[0];
+    }
+    else
+    {
+      const double h0 = tuned.dob_no_gp().filtered_velocity()[0];
+      const double h1 = tuned.dob_with_gp().filtered_velocity()[0];
+      gp[0] = h0 - h1;
+      curr[3] = h0 + (tick < 80 ? 0.005 : 0.04);
+    }
+    const double previous_score = tuned.score();
+    const double previous_beta = tuned.beta_gp();
+    ASSERT_TRUE(legacy.update(prev, command, curr, gp, 0.2));
+    ASSERT_TRUE(tuned.update(prev, command, curr, gp, 0.2));
+
+    const double lambda = legacy_config.alpha_max * legacy.last_d2() /
+      (legacy.last_d2() + legacy_config.d0);
+    legacy_score = (1.0 - lambda) * legacy_score + lambda * legacy.last_delta();
+    const double z = (legacy_score - legacy_config.tau0) / legacy_config.s_score;
+    const double exp_z = std::exp(-std::abs(z));
+    const double beta_raw = (z >= 0.0 ? 1.0 : exp_z) / (1.0 + exp_z);
+    legacy_beta = std::clamp((1.0 - legacy_config.alpha_beta) * legacy_beta +
+      legacy_config.alpha_beta * beta_raw, legacy_config.beta_min, 1.0);
+    const double actual_score = legacy.score(), actual_beta = legacy.beta_gp();
+    EXPECT_EQ(std::memcmp(&actual_score, &legacy_score, sizeof(double)), 0);
+    EXPECT_EQ(std::memcmp(&actual_beta, &legacy_beta, sizeof(double)), 0);
+
+    if (tick >= 60)
+    {
+      ASSERT_LT(tuned.last_d2(), tuned_config.low_exc_d2_thresh);
+      if (tick < 80)
+      {
+        EXPECT_LE(std::max(tuned.last_r0(), tuned.last_r1()), tuned_config.low_exc_r_bad_thresh);
+        EXPECT_EQ(tuned.score(), legacy.score());
+        EXPECT_EQ(tuned.beta_gp(), legacy.beta_gp());
+        EXPECT_GT(tuned.beta_gp(), 0.95);
+      }
+      else
+      {
+        EXPECT_GT(std::min(tuned.last_r0(), tuned.last_r1()), tuned_config.low_exc_r_bad_thresh);
+        EXPECT_LE(tuned.score(), previous_score);
+        EXPECT_LT(tuned.beta_gp(), previous_beta);
+      }
+    }
+  }
+  EXPECT_NEAR(tuned.score(), tuned_config.low_exc_score_target, 1e-8);
+  EXPECT_NEAR(tuned.beta_gp(), 1.0 / (1.0 + std::exp(0.1 / tuned_config.s_score)), 1e-8);
+  EXPECT_GT(legacy.beta_gp(), 0.95);
+}
+
+TEST(GpTrustGate, RandomizedPythonReplay)
+{
+  // Pytest supplies its own inputs and expected outputs through this test-only entry point.
+  if (std::getenv("USV_GP_TRUST_PYTHON_REPLAY") == nullptr) return;
+  auto config = c02_config();
+  ASSERT_TRUE(std::cin >> config.low_exc_d2_thresh >> config.low_exc_r_bad_thresh >>
+    config.low_exc_decay_rate >> config.low_exc_score_target);
+  auto dob = enabled_dob();
+  dob.pole_force = 0.80;
+  dob.pole_moment = 0.86;
+  usv_mpc::HydroParams hydro;
+  hydro.Nr_dot = -1.621220;
+  hydro.Nr = -4.286144;
+  hydro.Nrr = -0.001;
+  hydro.Yr_dot = 0.7;
+  hydro.Nv_dot = -0.8;
+  DualHypothesisGpTrustGate gate(hydro, dob, config);
+  int count;
+  ASSERT_TRUE(std::cin >> count);
+  ASSERT_GT(count, 0);
+  double max_diff = 0.0;
+  for (int tick = 0; tick < count; ++tick)
+  {
+    SCOPED_TRACE(tick);
+    bool reset;
+    double dt;
+    Vector6d prev, curr;
+    Eigen::Vector2d command;
+    Eigen::Vector3d gp;
+    ASSERT_TRUE(std::cin >> reset >> dt);
+    for (auto * state : {&prev, &curr})
+    {
+      for (int i = 0; i < state->size(); ++i) ASSERT_TRUE(std::cin >> (*state)[i]);
+    }
+    for (int i = 0; i < command.size(); ++i) ASSERT_TRUE(std::cin >> command[i]);
+    for (int i = 0; i < gp.size(); ++i) ASSERT_TRUE(std::cin >> gp[i]);
+    if (reset) gate.reset();
+    ASSERT_TRUE(gate.update(prev, command, curr, gp, dt));
+    const auto velocity = gate.filtered_velocity();
+    const auto force = gate.force_world();
+    for (const double actual : {gate.score(), gate.beta_gp(), gate.j0(), gate.j1(), gate.last_d2(),
+        gate.last_delta(), gate.last_r0(), gate.last_r1(), velocity[0], velocity[1], velocity[2],
+        force[0], force[1], gate.moment_r()})
+    {
+      double expected;
+      ASSERT_TRUE(std::cin >> expected);
+      const double diff = std::abs(actual - expected);
+      EXPECT_LE(diff, 1e-12);
+      max_diff = std::max(max_diff, diff);
+    }
+  }
+  std::cout << "maximum C++/Python gate difference = " << max_diff << '\n';
 }
 
 TEST(GpTrustGate, InvalidStepsAreAtomicAndResetClearsBothObservers)

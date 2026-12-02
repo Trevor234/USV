@@ -385,8 +385,20 @@ class GpTrustGateConfig:
     alpha_min_wrench: float = 0.02
     f_ref_n: float = 4.0
     m_ref_nm: float = 1.0
+    low_exc_d2_thresh: float = 0.25
+    low_exc_r_bad_thresh: float = 1.0
+    low_exc_decay_rate: float = 0.0
+    low_exc_score_target: float = 0.0
 
     def __post_init__(self) -> None:
+        if (
+            not all(math.isfinite(value) and value > 0.0
+                    for value in (self.low_exc_d2_thresh, self.low_exc_r_bad_thresh))
+            or not 0.0 <= self.low_exc_decay_rate <= 1.0
+            or not (math.isfinite(self.low_exc_score_target)
+                    and abs(self.low_exc_score_target) <= self.score_clip)
+        ):
+            raise ValueError("invalid low-excitation GP trust gate configuration")
         positive = (self.d0, self.s_score, self.score_clip, self.sigma_u,
                     self.sigma_v, self.sigma_r, self.f_ref_n, self.m_ref_nm)
         if self.enabled and (
@@ -464,6 +476,13 @@ class DualHypothesisGpTrustGate:
         delta = _clip(((r0 - r1) + cost_difference) / denominator, -cfg.score_clip, cfg.score_clip)
         retain = 1.0 - lambda_eff
         score = retain * self.score + lambda_eff * delta
+        if cfg.low_exc_decay_rate > 0.0:
+            min_r = min(r0, r1)
+            if d2 < cfg.low_exc_d2_thresh and min_r > cfg.low_exc_r_bad_thresh:
+                sep_fac = 1.0 - d2 / cfg.low_exc_d2_thresh
+                err_fac = min(1.0, (min_r - cfg.low_exc_r_bad_thresh) / cfg.low_exc_r_bad_thresh)
+                pull = cfg.low_exc_decay_rate * sep_fac * err_fac
+                score = (1.0 - pull) * score + pull * cfg.low_exc_score_target
         j0 = retain * self.j0 + lambda_eff * r0
         j1 = retain * self.j1 + lambda_eff * r1
         if not all(math.isfinite(v) for v in (score, j0, j1)):

@@ -141,6 +141,14 @@ class Regulator final:public rclcpp::Node {
     trust_config.alpha_min_wrench = declare_parameter<double>("gp_trust_alpha_min_wrench", trust_config.alpha_min_wrench);
     trust_config.f_ref_n = declare_parameter<double>("gp_trust_f_ref_n", trust_config.f_ref_n);
     trust_config.m_ref_nm = declare_parameter<double>("gp_trust_m_ref_nm", trust_config.m_ref_nm);
+    trust_config.low_exc_d2_thresh = declare_parameter<double>(
+      "gp_trust_low_exc_d2_thresh", trust_config.low_exc_d2_thresh);
+    trust_config.low_exc_r_bad_thresh = declare_parameter<double>(
+      "gp_trust_low_exc_r_bad_thresh", trust_config.low_exc_r_bad_thresh);
+    trust_config.low_exc_decay_rate = declare_parameter<double>(
+      "gp_trust_low_exc_decay_rate", trust_config.low_exc_decay_rate);
+    trust_config.low_exc_score_target = declare_parameter<double>(
+      "gp_trust_low_exc_score_target", trust_config.low_exc_score_target);
     if (trust_config.enabled) gp_trust_.emplace(params_.hydro, dob_config, trust_config);
     {const auto gp_snap_file=declare_parameter<std::string>("gp_snapshot_file","");
      const auto gp_snap_sha=declare_parameter<std::string>("gp_snapshot_sha256","");

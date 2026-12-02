@@ -1,6 +1,8 @@
 """Cross-language parity and closed-loop inputs for the dual-hypothesis WF-ESO."""
 from dataclasses import asdict, replace
 import json
+import math
+import os
 from pathlib import Path
 import subprocess
 
@@ -118,6 +120,109 @@ def test_release_cpp_python_parity_and_reflection(gamma):
     assert not py[83]["updated"] and not py[83]["has_velocity_estimate"]
     assert py[83]["updates"] == 0 and py[83]["beta_gp"] == config.beta_init
     assert py[84]["updates"] == 1 and py[167]["updates"] == 1
+
+
+@pytest.mark.parametrize(("field", "value"), [
+    ("low_exc_d2_thresh", 0.0),
+    ("low_exc_r_bad_thresh", float("inf")),
+    ("low_exc_decay_rate", float("nan")),
+    ("low_exc_decay_rate", -0.01),
+    ("low_exc_decay_rate", 1.01),
+    ("low_exc_score_target", 2.01),
+])
+def test_invalid_low_excitation_config(field, value):
+    with pytest.raises(ValueError, match="low-excitation"):
+        GpTrustGateConfig(**{field: value})
+
+
+def test_c02_disabled_is_bit_identical_and_low_excitation_only_pulls_back_both_bad():
+    from horizon_ppo_v9 import C02_TRUST_CONFIG
+
+    assert C02_TRUST_CONFIG.low_exc_decay_rate == 0.0
+    config = replace(C02_TRUST_CONFIG, low_exc_decay_rate=0.3, low_exc_score_target=-0.1)
+    hydro = replace(HYDRO, Xu=0.0, Xuu=0.0)
+    dob = replace(DOB, max_force_n=0.0)
+    legacy = DualHypothesisGpTrustGate(hydro, dob, C02_TRUST_CONFIG)
+    tuned = DualHypothesisGpTrustGate(hydro, dob, config)
+    prev, command = np.zeros(6), np.zeros(2)
+    score, beta = 0.0, C02_TRUST_CONFIG.beta_init
+    for tick in range(140):
+        curr, gp = prev.copy(), np.zeros(3)
+        h0 = tuned.dob_no_gp.filtered_velocity()[0]
+        h1 = tuned.dob_with_gp.filtered_velocity()[0]
+        if tick < 60:
+            gp[0] = 0.06 * (-1)**tick
+            curr[3] = h1 + gp[0]
+        else:
+            gp[0] = h0 - h1
+            curr[3] = h0 + (0.005 if tick < 80 else 0.04)
+        previous_score, previous_beta = tuned.score, tuned.beta_gp
+        assert legacy.update(prev, command, curr, gp, DT)
+        assert tuned.update(prev, command, curr, gp, DT)
+
+        weight = config.alpha_max * legacy.last_d2 / (legacy.last_d2 + config.d0)
+        score = (1.0 - weight) * score + weight * legacy.last_delta
+        z = (score - config.tau0) / config.s_score
+        exp_z = math.exp(-abs(z))
+        raw = (1.0 if z >= 0.0 else exp_z) / (1.0 + exp_z)
+        beta = min(1.0, max(config.beta_min, (1.0 - config.alpha_beta) * beta + config.alpha_beta * raw))
+        assert (legacy.score.hex(), legacy.beta_gp.hex()) == (score.hex(), beta.hex())
+
+        if tick < 60:
+            continue
+        assert tuned.last_d2 < config.low_exc_d2_thresh
+        if tick < 80:
+            assert max(tuned.last_r0, tuned.last_r1) <= config.low_exc_r_bad_thresh
+            assert tuned.score == legacy.score and tuned.beta_gp == legacy.beta_gp > 0.95
+        else:
+            assert min(tuned.last_r0, tuned.last_r1) > config.low_exc_r_bad_thresh
+            assert tuned.score <= previous_score and tuned.beta_gp < previous_beta
+    assert tuned.score == pytest.approx(config.low_exc_score_target, abs=1e-8)
+    assert tuned.beta_gp == pytest.approx(1.0 / (1.0 + math.exp(0.1 / config.s_score)), abs=1e-8)
+    assert legacy.beta_gp > 0.95
+
+
+@pytest.mark.parametrize("rate", [0.0, 0.2])
+def test_randomized_c02_low_excitation_cpp_python_parity(rate):
+    from horizon_ppo_v9 import C02_TRUST_CONFIG
+
+    config = replace(C02_TRUST_CONFIG, low_exc_d2_thresh=0.5, low_exc_decay_rate=rate,
+                     low_exc_score_target=-0.1)
+    gate = DualHypothesisGpTrustGate(HYDRO, DOB, config)
+    rng = np.random.default_rng(7291)
+    count = 600
+    payload = [f"{config.low_exc_d2_thresh} {config.low_exc_r_bad_thresh} {rate} "
+               f"{config.low_exc_score_target} {count}"]
+    classes = set()
+    prev = np.array([1.0, 0.8, 0.3, 0.55, -0.12, 0.09])
+    for tick in range(count):
+        reset = tick in (151, 333)
+        if reset:
+            gate.reset()
+        dt = float(rng.uniform(0.1, 0.25))
+        command = rng.uniform(3.0, 6.0, size=2)
+        gp = rng.normal(0, 0.004 if tick % 60 < 40 else 0.03, size=3)
+        curr = USVDynamicModel(dt=dt, params=HYDRO).forward(prev, command)
+        curr[3:] += gp + rng.normal(0, 0.03 if tick % 60 < 20 else 0.004, size=3)
+        assert gate.update(prev, command, curr, gp, dt)
+        classes.add((gate.last_d2 < config.low_exc_d2_thresh,
+                     min(gate.last_r0, gate.last_r1) > config.low_exc_r_bad_thresh))
+        values = (dt, *prev, *curr, *command, *gp, gate.score, gate.beta_gp, gate.j0, gate.j1,
+                  gate.last_d2, gate.last_delta, gate.last_r0, gate.last_r1,
+                  *gate.filtered_velocity(), *gate.force_world, gate.moment_r)
+        payload.append(f"{int(reset)} " + " ".join(str(float(v)) for v in values))
+        prev = curr
+    assert {(True, True), (True, False)} <= classes
+    executable = (Path(os.environ.get("USV_SCHEME_A_BUILD_BASE", ROOT / "build/scheme_a"))
+                  / "usv_research_safety_cpp/test_p1_gp_trust_gate")
+    result = subprocess.run(
+        [str(executable), "--gtest_filter=GpTrustGate.RandomizedPythonReplay"],
+        input="\n".join(payload), capture_output=True, text=True, timeout=30,
+        env={**os.environ, "USV_GP_TRUST_PYTHON_REPLAY": "1"},
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "maximum C++/Python gate difference" in result.stdout
+    print(f"low_exc_decay_rate={rate}: " + result.stdout.split("maximum C++/Python", 1)[1].splitlines()[0])
 
 
 def test_dob_reports_pre_update_innovation_without_changing_default_api():
