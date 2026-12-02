@@ -196,6 +196,9 @@ class Case:
     profile: str
     arm: str
     plant: Path
+    scenario_files: tuple[Path, Path] | None = None
+    decisions: int = DECISIONS
+    yaw_rate_mode: str | None = None
 
     @property
     def key(self) -> tuple[str, str, str]:
@@ -258,6 +261,7 @@ def source_manifest(cases: list[Case], trust: dict[str, Any], policies: dict[str
         INSTALL / "setup.bash",
         *policies.values(),
         *(case.plant for case in cases),
+        *(path for case in cases for path in (case.scenario_files or ())),
         *(NODES / f"p1_{name}" for name in ("x86_plant", "solver_worker", "regulator", "contract_validate")),
         *(LEARNING / name for name in (
             "calibrate_phase_b.py",
@@ -324,14 +328,10 @@ def command_lines(
         "--source-hashes",
         str(sources),
         "--stop-after-decisions",
-        str(DECISIONS),
+        str(case.decisions),
         "--align-tick-phase",
         "--ros-domain-id",
         str(domain),
-        "--maneuver",
-        ep["maneuver"],
-        "--maneuver-seed",
-        str(ep["seed"]),
         "--plant-model-file",
         str(case.plant),
         "--dataset-source",
@@ -341,8 +341,15 @@ def command_lines(
         "--gp-snapshot-sha256",
         gp_sha,
     ]
-    if ep["cruise_speed"] is not None:
-        runner += ["--cruise-speed", str(ep["cruise_speed"])]
+    if case.scenario_files:
+        path, profile = case.scenario_files
+        runner += ["--scenario-path-file", str(path), "--scenario-profile-file", str(profile)]
+    else:
+        runner += ["--maneuver", ep["maneuver"], "--maneuver-seed", str(ep["seed"])]
+        if ep["cruise_speed"] is not None:
+            runner += ["--cruise-speed", str(ep["cruise_speed"])]
+    if case.yaw_rate_mode:
+        runner += ["--horizon-yaw-rate-consistency-mode", case.yaw_rate_mode]
     for key, value in arm_fusion_options(case.arm, trust).items():
         flag = "--" + key.replace("_", "-")
         if value is True:
@@ -504,15 +511,28 @@ def collect_metrics(
         if case.arm in HORIZON_ARMS
         else None
     )
+    fusion_options = arm_fusion_options(case.arm, trust)
+    if case.yaw_rate_mode:
+        fusion_options["horizon_yaw_rate_consistency_mode"] = case.yaw_rate_mode
+    if case.scenario_files:
+        custom_hashes = {kind: artifact_hashes[str(path)] for kind, path in
+                         zip(("path", "profile"), case.scenario_files, strict=True)}
+        scenario_matches = record["options"].get("scenario_file_sha256") == custom_hashes and all(
+            sha256_file(run / f"scenario_{kind}.txt") == digest for kind, digest in custom_hashes.items()
+        )
+    else:
+        scenario_matches = record["maneuver"] == {
+            "name": ep["maneuver"], "seed": ep["seed"], "cruise_speed": ep["cruise_speed"],
+        }
     if (
         record["scenario"] != SCENARIO
         or record["align_tick_phase"] is not True
-        or record["options"]["stop_after_decisions"] != DECISIONS
+        or record["options"]["stop_after_decisions"] != case.decisions
         or record["dataset_source"] != ep["dataset_source"]
         or record["plant_model_file"] != str(case.plant.resolve())
         or record["options"]["plant_model_file_sha256"] != artifact_hashes[str(case.plant)]
-        or record["maneuver"] != {"name": ep["maneuver"], "seed": ep["seed"], "cruise_speed": ep["cruise_speed"]}
-        or record["fusion_options"] != arm_fusion_options(case.arm, trust)
+        or not scenario_matches
+        or record["fusion_options"] != fusion_options
         or record.get("gp_snapshot") != str(GP_POOLED.resolve())
         or record.get("horizon_policy") != expected_horizon
         or "ppo_proposal" in record
@@ -531,11 +551,11 @@ def collect_metrics(
     worker = load_jsonl(run / "worker.source.jsonl")
     candidates = [row for row in worker if row["type"] == "candidate" and row["solver_invoked"]]
     decisions = sorted((row for row in reg if row["type"] == "decision"), key=lambda row: row["tick"])
-    window = {row["tick"] for row in decisions[:DECISIONS]}
+    window = {row["tick"] for row in decisions[:case.decisions]}
     targets = {row["job"]["target_tick"] for row in candidates}
-    coverage = len(window & targets) / DECISIONS
-    if len(window) != DECISIONS or coverage < MIN_COVERAGE:
-        raise ValueError(f"Insufficient live solver coverage: {len(window & targets)}/{DECISIONS}")
+    coverage = len(window & targets) / case.decisions
+    if len(window) != case.decisions or coverage < MIN_COVERAGE:
+        raise ValueError(f"Insufficient live solver coverage: {len(window & targets)}/{case.decisions}")
 
     job_rows = [row for row in reg if row["type"] == "job"]
     job_rows_by_id = {int(row["job"]["job_id"]): row for row in job_rows}
@@ -610,7 +630,7 @@ def collect_metrics(
         "candidate_count": len(candidates),
         "candidate_ticks_in_window": len(window & targets),
         "candidate_coverage": coverage,
-        "accepted_decisions_in_window": sum(bool(row["candidate_accepted"]) for row in decisions[:DECISIONS]),
+        "accepted_decisions_in_window": sum(bool(row["candidate_accepted"]) for row in decisions[:case.decisions]),
         "submitted_jobs": len(jobs),
         "worker_record_types": dict(Counter(row["type"] for row in worker)),
         "gp_snapshot_ids": snapshots,

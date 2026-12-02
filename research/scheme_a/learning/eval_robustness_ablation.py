@@ -371,9 +371,11 @@ def run_robustness_episode(
     *,
     ticks: int = DEFAULT_TICKS,
     wrench: ExternalWrenchProfile | None = None,
+    noise_model: NavigationNoiseModel | None = None,
     dob_config: WorldFrameDOBConfig | None = None,
     keep_trajectory: bool = False,
     plant_profile: str = "manifest",
+    actual_plant: HydroParams | None = None,
     arm_override: Arm | None = None,
     contract_path: Path = CONTRACT,
     reference: tuple[np.ndarray, np.ndarray] | None = None,
@@ -394,10 +396,10 @@ def run_robustness_episode(
     wrench_level, noise_level = REGIMES[regime_id]
     if wrench is None:
         wrench = ExternalWrenchProfile.from_preset(wrench_level, ep["seed"])
-    noise = NavigationNoiseModel.from_preset(noise_level, ep["seed"], ticks)
+    noise = noise_model if noise_model is not None else NavigationNoiseModel.from_preset(noise_level, ep["seed"], ticks)
     contract = _read_json(contract_path)
     nominal_hydro = HydroParams(**contract["hydro"])
-    actual_hydro = _plant_hydro(ep, nominal_hydro, plant_profile)
+    actual_hydro = actual_plant if actual_plant is not None else _plant_hydro(ep, nominal_hydro, plant_profile)
     plant_dyn = USVDynamicModel(dt=DT, params=actual_hydro)
     switch_tick, switched_plant = -1, None
     if plant_switch is not None:

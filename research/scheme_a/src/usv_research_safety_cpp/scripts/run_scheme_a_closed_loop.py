@@ -467,6 +467,10 @@ GP_TRUST_DEFAULTS = {
     "alpha_min_wrench": 0.02,
     "f_ref_n": 4.0,
     "m_ref_nm": 1.0,
+    "low_exc_d2_thresh": 0.25,
+    "low_exc_r_bad_thresh": 1.0,
+    "low_exc_decay_rate": 0.0,
+    "low_exc_score_target": 0.0,
 }
 
 PPO_SMOOTH_GATE_DEFAULTS = {
@@ -508,6 +512,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--clock-diagnostics", action="store_true")
     p.add_argument("--candidate-root", default=None)
     p.add_argument("--maneuver", default=None, choices=MANEUVER_TYPES)
+    p.add_argument("--scenario-path-file", type=Path)
+    p.add_argument("--scenario-profile-file", type=Path)
     p.add_argument("--maneuver-seed", type=int, default=0)
     p.add_argument("--cruise-speed", type=float, default=None)
     p.add_argument("--plant-model-file", default=None)
@@ -938,7 +944,13 @@ class Runner:
         seconds = float(args.stop_after_s or 0) + 8.0
         if args.stop_after_decisions:
             seconds = args.stop_after_decisions * 0.2 + 8.0
-        if args.maneuver:
+        if args.scenario_path_file:
+            for kind, destination in (("path", scenario_path), ("profile", scenario_profile)):
+                source = getattr(args, f"scenario_{kind}_file")
+                destination.write_bytes(source.read_bytes())
+                if sha256(destination) != args.scenario_file_hashes[kind]:
+                    raise ValueError(f"Custom scenario {kind} changed after input binding")
+        elif args.maneuver:
             path_rows, profile_rows = generate_maneuver_path_and_profile(
                 args.maneuver, seconds + 2.0, seed=args.maneuver_seed,
                 cruise_speed=args.cruise_speed)
@@ -954,7 +966,7 @@ class Runner:
         base = self.scenario_params()
         plant_params = {**base, "source_file": str(self.out / "plant.source.jsonl"),
                         "scenario_path_file": str(scenario_path)}
-        if args.maneuver:
+        if args.maneuver or args.scenario_profile_file:
             plant_params["scenario_profile_file"] = str(scenario_profile)
         if args.plant_model_file:
             plant_params["plant_model_file"] = str(Path(args.plant_model_file).resolve())
@@ -1597,7 +1609,13 @@ def candidate_preflight(args: argparse.Namespace, out: Path, root: Path) -> dict
 
 
 def main() -> int:
-    args = build_parser().parse_args()
+    parser = build_parser()
+    args = parser.parse_args()
+    custom = {"path": args.scenario_path_file, "profile": args.scenario_profile_file}
+    if any(custom.values()):
+        if args.maneuver or not all(path is not None and path.is_file() for path in custom.values()):
+            parser.error("Custom scenarios require both existing path and profile files and exclude --maneuver")
+        args.scenario_file_hashes = {kind: sha256(path) for kind, path in custom.items()}
     if args.gp_trust_enabled and not args.dob_enabled:
         raise SystemExit("--gp-trust-enabled requires --dob-enabled")
     horizon_policy_resolved = None
@@ -1679,6 +1697,8 @@ def main() -> int:
         options["maneuver_seed"] = args.maneuver_seed
         if args.cruise_speed is not None:
             options["cruise_speed"] = float(args.cruise_speed)
+    if args.scenario_path_file:
+        options["scenario_file_sha256"] = args.scenario_file_hashes
     if args.plant_model_file:
         options["plant_model_file_sha256"] = sha256(Path(args.plant_model_file))
     if args.dataset_source:
