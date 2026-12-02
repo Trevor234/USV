@@ -49,7 +49,7 @@ struct ModelDescriptor
   int nu;                  // 控制维
   int n_aug;               // 增广状态维 (n_phys + nu)
   int n_ref;               // 参考维 (kinematic 3 / dynamic 6)
-  int np;                  // 每阶段参数维 (kinematic 3 / dynamic 12)
+  int np;                  // 每阶段参数维 (kinematic 3 / dynamic 13)
   int np_global;           // 全局参数维
   int ny_0;                // stage 0 残差维
   int ny;                  // stage 残差维

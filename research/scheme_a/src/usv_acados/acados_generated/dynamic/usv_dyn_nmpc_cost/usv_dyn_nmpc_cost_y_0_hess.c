@@ -37,7 +37,6 @@ extern "C" {
 #define casadi_s4 CASADI_PREFIX(s4)
 #define casadi_s5 CASADI_PREFIX(s5)
 #define casadi_s6 CASADI_PREFIX(s6)
-#define casadi_s7 CASADI_PREFIX(s7)
 
 /* Symbol visibility in DLLs */
 #ifndef CASADI_SYMBOL_EXPORT
@@ -59,13 +58,12 @@ static const casadi_int casadi_s1[3] = {2, 1, 1};
 static const casadi_int casadi_s2[3] = {0, 1, 1};
 static const casadi_int casadi_s3[3] = {13, 1, 1};
 static const casadi_int casadi_s4[3] = {0, 0, 1};
-static const casadi_int casadi_s5[3] = {12, 1, 1};
-static const casadi_int casadi_s6[3] = {103, 1, 1};
-static const casadi_int casadi_s7[14] = 
+static const casadi_int casadi_s5[3] = {103, 1, 1};
+static const casadi_int casadi_s6[14] = 
   {10, 10, 0, 0, 0, 0, 0, 1,
   1, 1, 1, 1, 1, 4};
 
-/* usv_dyn_nmpc_cost_y_0_hess:(i0[8],i1[2],i2[0],i3[13],i4[],i5[12],i6[103])->(o0[10x10,1nz]) */
+/* usv_dyn_nmpc_cost_y_0_hess:(i0[8],i1[2],i2[0],i3[13],i4[],i5[13],i6[103])->(o0[10x10,1nz]) */
 static int casadi_f0(const casadi_real** arg, casadi_real** res, casadi_int* iw, casadi_real* w, int mem) {
   casadi_real a0, a1, a2, a3;
   a0=arg[6]? arg[6][63] : 0;
@@ -149,15 +147,15 @@ CASADI_SYMBOL_EXPORT const casadi_int* usv_dyn_nmpc_cost_y_0_hess_sparsity_in(ca
     case 2: return casadi_s2;
     case 3: return casadi_s3;
     case 4: return casadi_s4;
-    case 5: return casadi_s5;
-    case 6: return casadi_s6;
+    case 5: return casadi_s3;
+    case 6: return casadi_s5;
     default: return 0;
   }
 }
 
 CASADI_SYMBOL_EXPORT const casadi_int* usv_dyn_nmpc_cost_y_0_hess_sparsity_out(casadi_int i) {
   switch (i) {
-    case 0: return casadi_s7;
+    case 0: return casadi_s6;
     default: return 0;
   }
 }

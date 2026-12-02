@@ -161,6 +161,15 @@ int p1_fusion_solve(
   const double * res_3x21_rowmajor, const double q_pi[2], double lambda_pi,
   double out_u0[2], double * out_solve_ms)
 {
+  return p1_fusion_solve_v2(handle, state6, ref_6x21_rowmajor, nullptr,
+           res_3x21_rowmajor, q_pi, lambda_pi, out_u0, out_solve_ms);
+}
+
+int p1_fusion_solve_v2(
+  void * handle, const double state6[6], const double * ref_6x21_rowmajor,
+  const double * chi_path_21, const double * res_3x21_rowmajor,
+  const double q_pi[2], double lambda_pi, double out_u0[2], double * out_solve_ms)
+{
   auto * self = static_cast<FusionHandle *>(handle);
   if (self == nullptr) {
     return fail("p1_fusion_solve: handle is NULL");
@@ -183,7 +192,7 @@ int p1_fusion_solve(
     load_row_major(ref_6x21_rowmajor, 6, kCols, self->reference);
     load_row_major(res_3x21_rowmajor, 3, kCols, self->residuals);
     const auto & candidate = self->backend.solve(
-      state, self->reference, self->residuals, q, lambda_pi);
+      state, self->reference, self->residuals, q, lambda_pi, usv_acados::SolveHooks{}, chi_path_21);
     if (!candidate.finite) {
       return fail("p1_fusion_solve: 求解器未产出有限候选, status=" +
         std::to_string(candidate.status));

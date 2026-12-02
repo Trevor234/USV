@@ -37,7 +37,6 @@ extern "C" {
 #define casadi_s3 CASADI_PREFIX(s3)
 #define casadi_s4 CASADI_PREFIX(s4)
 #define casadi_s5 CASADI_PREFIX(s5)
-#define casadi_s6 CASADI_PREFIX(s6)
 
 /* Symbol visibility in DLLs */
 #ifndef CASADI_SYMBOL_EXPORT
@@ -67,15 +66,14 @@ static const casadi_int casadi_s0[3] = {8, 1, 1};
 static const casadi_int casadi_s1[3] = {2, 1, 1};
 static const casadi_int casadi_s2[3] = {0, 1, 1};
 static const casadi_int casadi_s3[3] = {0, 0, 1};
-static const casadi_int casadi_s4[3] = {12, 1, 1};
+static const casadi_int casadi_s4[3] = {13, 1, 1};
 static const casadi_int casadi_s5[3] = {103, 1, 1};
-static const casadi_int casadi_s6[3] = {13, 1, 1};
 
-/* usv_dyn_nmpc_cost_y_fun:(i0[8],i1[2],i2[0],i3[],i4[12],i5[103])->(o0[13]) */
+/* usv_dyn_nmpc_cost_y_fun:(i0[8],i1[2],i2[0],i3[],i4[13],i5[103])->(o0[13]) */
 static int casadi_f0(const casadi_real** arg, casadi_real** res, casadi_int* iw, casadi_real* w, int mem) {
   casadi_real a0, a1, a2, a3, a4, a5, a6, a7, a8, a9;
   a0=arg[5]? arg[5][64] : 0;
-  a1=arg[4]? arg[4][2] : 0;
+  a1=arg[4]? arg[4][12] : 0;
   a2=cos(a1);
   a3=arg[0]? arg[0][0] : 0;
   a4=arg[4]? arg[4][0] : 0;
@@ -90,80 +88,83 @@ static int casadi_f0(const casadi_real** arg, casadi_real** res, casadi_int* iw,
   a0=(a0*a4);
   if (res[0]!=0) res[0][0]=a0;
   a0=arg[5]? arg[5][65] : 0;
-  a5=(a2*a5);
-  a3=(a1*a3);
-  a5=(a5-a3);
-  a0=(a0*a5);
+  a2=(a2*a5);
+  a1=(a1*a3);
+  a2=(a2-a1);
+  a0=(a0*a2);
   if (res[0]!=0) res[0][1]=a0;
   a0=arg[5]? arg[5][66] : 0;
-  a5=arg[0]? arg[0][3] : 0;
-  a3=arg[4]? arg[4][3] : 0;
-  a5=(a5-a3);
-  a0=(a0*a5);
+  a2=arg[0]? arg[0][3] : 0;
+  a1=arg[4]? arg[4][3] : 0;
+  a2=(a2-a1);
+  a0=(a0*a2);
   if (res[0]!=0) res[0][2]=a0;
   a0=arg[5]? arg[5][67] : 0;
-  a5=arg[0]? arg[0][4] : 0;
-  a4=arg[4]? arg[4][4] : 0;
-  a5=(a5-a4);
-  a0=(a0*a5);
+  a2=arg[0]? arg[0][4] : 0;
+  a3=arg[4]? arg[4][4] : 0;
+  a2=(a2-a3);
+  a0=(a0*a2);
   if (res[0]!=0) res[0][3]=a0;
   a0=arg[5]? arg[5][68] : 0;
-  a5=arg[0]? arg[0][5] : 0;
-  a4=arg[4]? arg[4][5] : 0;
-  a5=(a5-a4);
-  a0=(a0*a5);
+  a2=arg[0]? arg[0][5] : 0;
+  a3=arg[4]? arg[4][5] : 0;
+  a2=(a2-a3);
+  a0=(a0*a2);
   if (res[0]!=0) res[0][4]=a0;
   a0=arg[5]? arg[5][69] : 0;
-  a5=arg[0]? arg[0][2] : 0;
+  a2=arg[0]? arg[0][2] : 0;
+  a3=sin(a2);
+  a5=arg[4]? arg[4][2] : 0;
   a4=sin(a5);
-  a4=(a4-a1);
-  a4=(a0*a4);
-  if (res[0]!=0) res[0][5]=a4;
+  a3=(a3-a4);
+  a3=(a0*a3);
+  if (res[0]!=0) res[0][5]=a3;
+  a2=cos(a2);
   a5=cos(a5);
-  a5=(a5-a2);
-  a0=(a0*a5);
+  a2=(a2-a5);
+  a0=(a0*a2);
   if (res[0]!=0) res[0][6]=a0;
   a0=arg[5]? arg[5][70] : 0;
-  a5=5.0000000000000000e-01;
-  a2=arg[1]? arg[1][0] : 0;
-  a4=arg[1]? arg[1][1] : 0;
-  a1=(a2+a4);
-  a1=(a5*a1);
+  a2=5.0000000000000000e-01;
+  a5=arg[1]? arg[1][0] : 0;
+  a3=arg[1]? arg[1][1] : 0;
+  a4=(a5+a3);
+  a4=(a2*a4);
   a6=arg[5]? arg[5][43] : 0;
   a7=arg[5]? arg[5][3] : 0;
   a8=arg[5]? arg[5][2] : 0;
-  a9=casadi_fabs(a3);
+  a9=casadi_fabs(a1);
   a8=(a8*a9);
   a7=(a7+a8);
-  a7=(a5*a7);
-  a7=(a7*a3);
+  a7=(a2*a7);
+  a7=(a7*a1);
   a6=(a6*a7);
-  a1=(a1+a6);
-  a0=(a0*a1);
+  a4=(a4+a6);
+  a0=(a0*a4);
   if (res[0]!=0) res[0][7]=a0;
   a0=arg[5]? arg[5][71] : 0;
-  a1=(a4-a2);
-  a5=(a5*a1);
-  a0=(a0*a5);
+  a4=(a3-a5);
+  a2=(a2*a4);
+  a0=(a0*a2);
   if (res[0]!=0) res[0][8]=a0;
   a0=arg[5]? arg[5][72] : 0;
-  a5=arg[0]? arg[0][6] : 0;
-  a5=(a2-a5);
-  a0=(a0*a5);
+  a2=arg[0]? arg[0][6] : 0;
+  a2=(a5-a2);
+  a0=(a0*a2);
   if (res[0]!=0) res[0][9]=a0;
   a0=arg[5]? arg[5][73] : 0;
-  a5=arg[0]? arg[0][7] : 0;
-  a5=(a4-a5);
-  a0=(a0*a5);
+  a2=arg[0]? arg[0][7] : 0;
+  a2=(a3-a2);
+  a0=(a0*a2);
   if (res[0]!=0) res[0][10]=a0;
   a0=arg[4]? arg[4][11] : 0;
-  a5=arg[4]? arg[4][9] : 0;
-  a2=(a2-a5);
-  a2=(a0*a2);
-  if (res[0]!=0) res[0][11]=a2;
-  a2=arg[4]? arg[4][10] : 0;
-  a4=(a4-a2);
-  a0=(a0*a4);
+  a2=arg[4]? arg[4][9] : 0;
+  a5=(a5-a2);
+  a5=(a0*a5);
+  if (res[0]!=0) res[0][11]=a5;
+  a5=arg[4]? arg[4][10] : 0;
+  a3=(a3-a5);
+  a0=(a0*a3);
   if (res[0]!=0) res[0][12]=a0;
   return 0;
 }
@@ -239,7 +240,7 @@ CASADI_SYMBOL_EXPORT const casadi_int* usv_dyn_nmpc_cost_y_fun_sparsity_in(casad
 
 CASADI_SYMBOL_EXPORT const casadi_int* usv_dyn_nmpc_cost_y_fun_sparsity_out(casadi_int i) {
   switch (i) {
-    case 0: return casadi_s6;
+    case 0: return casadi_s4;
     default: return 0;
   }
 }

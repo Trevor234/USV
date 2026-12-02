@@ -34,7 +34,7 @@ kinematic (usv_kin_mpc_*, 方案 A 运动学):
 
 dynamic (usv_dyn_nmpc_*, 方案 B 动力学):
   - 增广状态 x_aug=[x,y,psi,u,v,r,T_L_prev,T_R_prev] (nx=8)
-  - 控制 u=[T_L,T_R] (nu=2), 每阶段参数 p=[x_ref, res_nu, q_pi, beta_pi] (np=12)
+  - 控制 u=[T_L,T_R] (nu=2), 每阶段参数 p=[x_ref, res_nu, q_pi, beta_pi, chi_path] (np=13)
   - p_global (31) = 19 水动力学 + 6 Q + 2 R + 2 Rd + Qf_scale + drag_ff_gain
   - 变化率非线性约束 h=u-x[6:8], |h| <= dT_max*dt (nh=2, 含 con_h_expr_0)
   - NONLINEAR_LS (ny_0=ny=13, ny_e=7), cost_scaling=[dt,...,dt,1] (acados 默认)
@@ -164,11 +164,11 @@ def build_dynamic_ocp(N, dt, T_max, T_min, dT_max):
 
     nx_phys, nu = 6, 2
     nx_aug = nx_phys + nu  # 8
-    np_, npg = 12, N_P_GLOBAL
+    np_, npg = 13, N_P_GLOBAL
 
     x = ca.SX.sym("x", nx_aug)
     u = ca.SX.sym("u", nu)
-    p = ca.SX.sym("p", np_)              # [x_ref(6), res_nu(3), q_pi(2), beta_pi(1)]
+    p = ca.SX.sym("p", np_)              # [x_ref(6), res_nu(3), q_pi(2), beta_pi, chi_path]
     p_global = ca.SX.sym("p_global", npg)
 
     x_phys = x[:nx_phys]
@@ -199,7 +199,8 @@ def build_dynamic_ocp(N, dt, T_max, T_min, dT_max):
     x_ref = p[:6]
     q_pi = p[9:11]
     beta_pi = p[11]
-    c_ref, s_ref = ca.cos(x_ref[2]), ca.sin(x_ref[2])
+    chi_path = p[12]
+    c_path, s_path = ca.cos(chi_path), ca.sin(chi_path)
     Xu, Xuu = p_global[PG_INDICES["Xu"]], p_global[PG_INDICES["Xuu"]]
     v_ref = x_ref[3]
     T_cm_ff = 0.5 * (-Xu - Xuu * ca.fabs(v_ref)) * v_ref
@@ -211,8 +212,8 @@ def build_dynamic_ocp(N, dt, T_max, T_min, dT_max):
     # WP7: beta_pi = sqrt(2*lambda_pi/dt) 在 cost_scaling=dt 下给出 lambda_pi*||u - q_pi||^2 (仅 stage 0 非零).
     def state_residual(xk, scale):
         dx, dy = xk[0] - x_ref[0], xk[1] - x_ref[1]
-        e_lag = c_ref * dx + s_ref * dy
-        e_ct = -s_ref * dx + c_ref * dy
+        e_lag = c_path * dx + s_path * dy
+        e_ct = -s_path * dx + c_path * dy
         state_res = ca.vertcat(
             ca.sqrt(2 * scale * Q[0]) * e_lag,
             ca.sqrt(2 * scale * Q[1]) * e_ct,
@@ -687,7 +688,7 @@ def main():
                                 args.dt_max)
         expected = {
             "dims": {
-                "N": args.horizon, "nx": 8, "nu": 2, "np": 12, "np_global": N_P_GLOBAL,
+                "N": args.horizon, "nx": 8, "nu": 2, "np": 13, "np_global": N_P_GLOBAL,
                 "ny_0": 13, "ny": 13, "ny_e": 7, "nh": 2, "nh_0": 2, "nbx_0": 8,
             },
             "solver_options": {

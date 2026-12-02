@@ -63,6 +63,13 @@ int p1_fusion_solve(
   const double * res_3x21_rowmajor, const double q_pi[2], double lambda_pi,
   double out_u0[2], double * out_solve_ms);
 
+/// chi_path_21 contains N+1 finite stage tangents in radians, including the terminal stage.
+/// A NULL tangent pointer selects the unwrapped reference heading.
+int p1_fusion_solve_v2(
+  void * handle, const double state6[6], const double * ref_6x21_rowmajor,
+  const double * chi_path_21, const double * res_3x21_rowmajor,
+  const double q_pi[2], double lambda_pi, double out_u0[2], double * out_solve_ms);
+
 typedef struct FusionHandle FusionHandle;
 
 /// Copy the most recent successful solve's physical states (6x21) and controls (2x20).

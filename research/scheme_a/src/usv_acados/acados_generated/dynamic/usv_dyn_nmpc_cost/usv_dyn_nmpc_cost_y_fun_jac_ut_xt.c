@@ -39,7 +39,6 @@ extern "C" {
 #define casadi_s5 CASADI_PREFIX(s5)
 #define casadi_s6 CASADI_PREFIX(s6)
 #define casadi_s7 CASADI_PREFIX(s7)
-#define casadi_s8 CASADI_PREFIX(s8)
 
 /* Symbol visibility in DLLs */
 #ifndef CASADI_SYMBOL_EXPORT
@@ -69,23 +68,22 @@ static const casadi_int casadi_s0[3] = {8, 1, 1};
 static const casadi_int casadi_s1[3] = {2, 1, 1};
 static const casadi_int casadi_s2[3] = {0, 1, 1};
 static const casadi_int casadi_s3[3] = {0, 0, 1};
-static const casadi_int casadi_s4[3] = {12, 1, 1};
+static const casadi_int casadi_s4[3] = {13, 1, 1};
 static const casadi_int casadi_s5[3] = {103, 1, 1};
-static const casadi_int casadi_s6[3] = {13, 1, 1};
-static const casadi_int casadi_s7[35] = 
+static const casadi_int casadi_s6[35] = 
   {10, 13, 0, 2, 4, 5, 6, 7,
   8, 9, 11, 13, 15, 17, 18, 19,
   2, 3, 2, 3, 5, 6, 7, 4,
   4, 0, 1, 0, 1, 0, 8, 1,
   9, 0, 1};
-static const casadi_int casadi_s8[3] = {13, 0, 1};
+static const casadi_int casadi_s7[3] = {13, 0, 1};
 
-/* usv_dyn_nmpc_cost_y_fun_jac_ut_xt:(i0[8],i1[2],i2[0],i3[],i4[12],i5[103])->(o0[13],o1[10x13,19nz],o2[13x0]) */
+/* usv_dyn_nmpc_cost_y_fun_jac_ut_xt:(i0[8],i1[2],i2[0],i3[],i4[13],i5[103])->(o0[13],o1[10x13,19nz],o2[13x0]) */
 static int casadi_f0(const casadi_real** arg, casadi_real** res, casadi_int* iw, casadi_real* w, int mem) {
   casadi_real a00, a01, a02, a03, a04, a05, a06, a07, a08, a09, a10, a11;
   casadi_real a12, a13, a14, a15, a16, a17, a18, a19;
   a00=arg[5]? arg[5][74] : 0;
-  a01=arg[4]? arg[4][2] : 0;
+  a01=arg[4]? arg[4][12] : 0;
   a02=cos(a01);
   a03=arg[0]? arg[0][0] : 0;
   a04=arg[4]? arg[4][0] : 0;
@@ -126,11 +124,14 @@ static int casadi_f0(const casadi_real** arg, casadi_real** res, casadi_int* iw,
   a08=arg[5]? arg[5][79] : 0;
   a09=arg[0]? arg[0][2] : 0;
   a10=sin(a09);
-  a11=(a10-a01);
-  a11=(a08*a11);
-  if (res[0]!=0) res[0][5]=a11;
+  a11=arg[4]? arg[4][2] : 0;
+  a12=sin(a11);
+  a12=(a10-a12);
+  a12=(a08*a12);
+  if (res[0]!=0) res[0][5]=a12;
   a09=cos(a09);
-  a11=(a09-a02);
+  a11=cos(a11);
+  a11=(a09-a11);
   a11=(a08*a11);
   if (res[0]!=0) res[0][6]=a11;
   a11=arg[5]? arg[5][80] : 0;
@@ -283,9 +284,9 @@ CASADI_SYMBOL_EXPORT const casadi_int* usv_dyn_nmpc_cost_y_fun_jac_ut_xt_sparsit
 
 CASADI_SYMBOL_EXPORT const casadi_int* usv_dyn_nmpc_cost_y_fun_jac_ut_xt_sparsity_out(casadi_int i) {
   switch (i) {
-    case 0: return casadi_s6;
-    case 1: return casadi_s7;
-    case 2: return casadi_s8;
+    case 0: return casadi_s4;
+    case 1: return casadi_s6;
+    case 2: return casadi_s7;
     default: return 0;
   }
 }

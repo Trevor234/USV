@@ -94,10 +94,17 @@ def main() -> None:
     lib_path = Path(lib_path_realpath)
     if not lib_path.is_file():
         raise FileNotFoundError(lib_path)
+    if lib_path.parent != DEFAULT_LIB.parent or not (
+        lib_path.name == DEFAULT_LIB.name or lib_path.name.startswith(DEFAULT_LIB.name + ".")
+    ):
+        raise ValueError(f"Expected the worktree's installed acados backend, got {lib_path}")
     os.environ["USV_ACADOS_LIB"] = lib_path_realpath
 
-    import eval_horizon_ppo_v9_benchmark as benchmark
+    from eval_v9_post_audit_ab import _load_benchmark
+
+    benchmark = _load_benchmark()
     import eval_robustness_ablation as robustness
+    import fusion_controller
     import fusion_solver
     from audit_v9_scorecard import (
         D12, DURATION_FIELDS, ENERGY, PEAK, PROGRESS, RMSE, TV, V9_S42,
@@ -108,10 +115,13 @@ def main() -> None:
 
     if fusion_solver.DEFAULT_LIB_PATH != lib_path_realpath:
         raise AssertionError(f"Solver default {fusion_solver.DEFAULT_LIB_PATH} differs from {lib_path_realpath}")
+    for module in (benchmark, robustness, fusion_controller, fusion_solver):
+        if Path(module.__file__).resolve().parent != Path(__file__).resolve().parent:
+            raise RuntimeError(f"Expected the local {module.__name__}, got {module.__file__}")
     lib_sha256 = sha256_file(lib_path)
     snapshot_path = args.snapshot.resolve(strict=True)
     snapshot_sha256 = sha256_file(snapshot_path)
-    if not args.skip_sealed_assert and snapshot_sha256 != benchmark.EXPECTED_S42_BEST_CTE_SHA256:
+    if snapshot_sha256 != benchmark.EXPECTED_S42_BEST_CTE_SHA256:
         raise AssertionError(f"Unexpected sealed snapshot SHA-256: {snapshot_sha256}")
 
     # Pass the local Energy v2 contract explicitly to avoid the legacy WORKTREE default.

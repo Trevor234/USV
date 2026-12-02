@@ -330,6 +330,18 @@ const Candidate & AcadosBackend::solve(
   double lambda_pi,
   const SolveHooks & hooks)
 {
+  return solve(physical_state, reference, stage_residuals, q_pi, lambda_pi, hooks, nullptr);
+}
+
+const Candidate & AcadosBackend::solve(
+  const Eigen::Ref<const Eigen::VectorXd> & physical_state,
+  const Eigen::Ref<const Eigen::MatrixXd> & reference,
+  const Eigen::Ref<const Eigen::MatrixXd> & stage_residuals,
+  const Eigen::Vector2d & q_pi,
+  double lambda_pi,
+  const SolveHooks & hooks,
+  const double * path_tangent)
+{
   Impl & d = *impl_;
   const detail::ModelDescriptor & desc = d.descriptor;
 
@@ -369,6 +381,11 @@ const Candidate & AcadosBackend::solve(
   d.invalidate_candidate();
 
   const int N = desc.N;
+  if (path_tangent != nullptr &&
+    !Eigen::Map<const Eigen::VectorXd>(path_tangent, N + 1).allFinite())
+  {
+    throw std::invalid_argument(std::string(desc.symbol) + ": chi_path must be finite");
+  }
 
   // 1. x0 增广 [state; anchor]
   d.x0_aug.head(desc.n_phys) = physical_state;
@@ -426,7 +443,7 @@ const Candidate & AcadosBackend::solve(
       wrap_to_pi(d.reference_buffer[2] - ref_psi_prev);
     d.reference_buffer[2] = solved;
     ref_psi_prev = solved;
-    if (desc.np == 12) {
+    if (desc.np == 13) {
       d.reference_buffer[6] = stage_residuals(0, k);
       d.reference_buffer[7] = stage_residuals(1, k);
       d.reference_buffer[8] = stage_residuals(2, k);
@@ -435,6 +452,7 @@ const Candidate & AcadosBackend::solve(
         d.reference_buffer[10] = q_pi(1);
         d.reference_buffer[11] = beta_pi_stage0;
       }
+      d.reference_buffer[12] = path_tangent == nullptr ? solved : path_tangent[k];
     }
     d.count_update_params(k, d.ops.update_params(
       d.capsule, k, d.reference_buffer.data(), desc.np));

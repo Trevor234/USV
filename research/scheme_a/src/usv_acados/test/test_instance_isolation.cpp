@@ -131,7 +131,7 @@ struct CostEvaluation
 
 CostEvaluation EvaluateCost(
   const Eigen::VectorXd & global, const Eigen::Matrix<double, 8, 1> & state,
-  const Eigen::Vector2d & thrust, const Eigen::Matrix<double, 12, 1> & stage,
+  const Eigen::Vector2d & thrust, const Eigen::Matrix<double, 13, 1> & stage,
   bool terminal)
 {
   Eigen::VectorXd data(usv_dyn_nmpc_p_global_precompute_fun_sparsity_out(0)[0]);
@@ -170,8 +170,9 @@ TEST(DynamicOcp, RotatedLagAndContouringWeightsApplyAtStageAndTerminal)
   problem.p_global(19) = 3.0;
   problem.p_global(20) = 17.0;
   for (double heading : {std::acos(-1.0) / 4.0, std::acos(-1.0) / 2.0}) {
-    Eigen::Matrix<double, 12, 1> stage = Eigen::Matrix<double, 12, 1>::Zero();
+    Eigen::Matrix<double, 13, 1> stage = Eigen::Matrix<double, 13, 1>::Zero();
     stage(2) = heading;
+    stage(12) = heading;
     Eigen::Matrix<double, 8, 1> state = Eigen::Matrix<double, 8, 1>::Zero();
     state(2) = heading;
     for (bool terminal : {false, true}) {
@@ -195,8 +196,8 @@ TEST(DynamicOcp, IsotropicZeroGainPreservesLegacyCostAndGaussNewtonHessian)
   Eigen::Matrix<double, 8, 1> state;
   state << 0.7, -1.3, -0.2, 0.9, -0.3, 0.4, 1.8, 3.2;
   const Eigen::Vector2d thrust(2.3, -1.4);
-  Eigen::Matrix<double, 12, 1> stage;
-  stage << -0.3, 2.1, 0.7, 0.6, -0.1, 0.2, 0, 0, 0, 1.2, -2.3, 0.35;
+  Eigen::Matrix<double, 13, 1> stage;
+  stage << -0.3, 2.1, 0.7, 0.6, -0.1, 0.2, 0, 0, 0, 1.2, -2.3, 0.35, 0.7;
   const auto error = state.head<6>() - stage.head<6>();
   const double state_cost = pg.segment<6>(19).dot(error.cwiseAbs2()) -
     pg(21) * error(2) * error(2) + 2.0 * pg(21) * (1.0 - std::cos(error(2)));
@@ -450,6 +451,97 @@ TEST(FusionCapi, RelinearizationUsesUnshiftedCandidateAndPreservesRateAnchor)
 
   p1_fusion_reset_warmstart(handle.get());
   EXPECT_NE(p1_fusion_relinearize_candidate(handle.get()), 0);
+}
+
+TEST(FusionCapi, ExplicitMatchingPathTangentPreservesLegacyPredictionBits)
+{
+  const auto problem = DynamicProblem();
+  void * legacy_raw = nullptr;
+  ASSERT_EQ(p1_fusion_create(problem.p_global.data(), -25.0, 25.0, 16.0, &legacy_raw), 0);
+  const std::unique_ptr<void, decltype(& p1_fusion_destroy)> legacy(legacy_raw, p1_fusion_destroy);
+  void * v2_raw = nullptr;
+  ASSERT_EQ(p1_fusion_create(problem.p_global.data(), -25.0, 25.0, 16.0, &v2_raw), 0);
+  const std::unique_ptr<void, decltype(& p1_fusion_destroy)> v2(v2_raw, p1_fusion_destroy);
+  Eigen::VectorXd state(6);
+  state << 0.1, -0.2, 0.5, 0.3, -0.02, 0.01;
+  Eigen::Matrix<double, 6, 21, Eigen::RowMajor> ref = StraightReference(6, 20, 0.2, 0.6);
+  ref.row(2).setConstant(0.5);
+  const Eigen::Matrix<double, 3, 21, Eigen::RowMajor> residuals =
+    Eigen::Matrix<double, 3, 21, Eigen::RowMajor>::Zero();
+  const Eigen::Vector2d q(3.0, 6.0);
+  Eigen::Vector2d legacy_u0, v2_u0;
+  ASSERT_EQ(p1_fusion_solve(legacy.get(), state.data(), ref.data(), residuals.data(),
+    q.data(), 0.005, legacy_u0.data(), nullptr), 0) << p1_fusion_last_error();
+  ASSERT_EQ(p1_fusion_solve_v2(v2.get(), state.data(), ref.data(), ref.row(2).data(),
+    residuals.data(), q.data(), 0.005, v2_u0.data(), nullptr), 0) << p1_fusion_last_error();
+  EXPECT_EQ(std::memcmp(legacy_u0.data(), v2_u0.data(), 2 * sizeof(double)), 0);
+
+  std::array<double, 6 * 21> legacy_x, v2_x;
+  std::array<double, 2 * 20> legacy_u, v2_u;
+  ASSERT_EQ(p1_fusion_get_prediction(static_cast<FusionHandle *>(legacy.get()),
+    legacy_x.data(), legacy_u.data(), nullptr, 0), 0);
+  ASSERT_EQ(p1_fusion_get_prediction(static_cast<FusionHandle *>(v2.get()),
+    v2_x.data(), v2_u.data(), nullptr, 0), 0);
+  EXPECT_EQ(std::memcmp(legacy_x.data(), v2_x.data(), sizeof(legacy_x)), 0);
+  EXPECT_EQ(std::memcmp(legacy_u.data(), v2_u.data(), sizeof(legacy_u)), 0);
+
+  auto bad_path = ref.row(2).eval();
+  bad_path(20) = std::numeric_limits<double>::infinity();
+  v2_u0.setConstant(123.0);
+  EXPECT_NE(p1_fusion_solve_v2(v2.get(), state.data(), ref.data(), bad_path.data(),
+    residuals.data(), q.data(), 0.005, v2_u0.data(), nullptr), 0);
+  const char * error = p1_fusion_last_error();
+  EXPECT_EQ(std::strncmp(error, "p1_fusion_solve: ", sizeof("p1_fusion_solve: ") - 1), 0);
+  EXPECT_NE(std::strstr(error, "chi_path must be finite"), nullptr);
+  EXPECT_EQ(v2_u0, Eigen::Vector2d::Constant(123.0));
+  EXPECT_NE(p1_fusion_get_prediction(static_cast<FusionHandle *>(v2.get()),
+    v2_x.data(), v2_u.data(), nullptr, 0), 0);
+}
+
+TEST(DynamicOcp, CrabbingHeadingDoesNotRotatePositionErrorWhenPathIsFixed)
+{
+  auto problem = DynamicProblem();
+  problem.p_global(19) = 1.0;
+  problem.p_global(20) = 100.0;
+  Eigen::VectorXd state = Eigen::VectorXd::Zero(6);
+  state(1) = 0.5;
+  const double crab = std::acos(-1.0) / 3.0;
+  Eigen::Matrix<double, 8, 1> state_aug = Eigen::Matrix<double, 8, 1>::Zero();
+  state_aug.head<6>() = state;
+  Eigen::Matrix<double, 13, 1> stage = Eigen::Matrix<double, 13, 1>::Zero();
+  for (bool terminal : {false, true}) {
+    stage(2) = 0.0;
+    stage(12) = 0.0;
+    const auto straight = EvaluateCost(problem.p_global, state_aug, Eigen::Vector2d::Zero(),
+        stage, terminal);
+    stage(2) = crab;
+    const auto fixed = EvaluateCost(problem.p_global, state_aug, Eigen::Vector2d::Zero(),
+        stage, terminal);
+    const double scale = terminal ? problem.p_global(29) : 1.0;
+    EXPECT_EQ(straight.residual.head<2>(), fixed.residual.head<2>());
+    EXPECT_NEAR(0.5 * fixed.residual.head<2>().squaredNorm(), 25.0 * scale, 1e-12);
+    EXPECT_NEAR(0.5 * fixed.residual.segment<2>(5).squaredNorm(),
+      2.0 * scale * problem.p_global(21) * (1.0 - std::cos(crab)), 1e-12);
+    stage(12) = crab;
+    const auto rotated = EvaluateCost(problem.p_global, state_aug, Eigen::Vector2d::Zero(),
+        stage, terminal);
+    EXPECT_LT(rotated.residual.head<2>().squaredNorm(), fixed.residual.head<2>().squaredNorm());
+    EXPECT_EQ(rotated.residual.segment<2>(5), fixed.residual.segment<2>(5));
+  }
+
+  Eigen::MatrixXd ref = StraightReference(6, 20, 0.2, 0.6);
+  ref.row(2).setConstant(crab);
+  const Eigen::MatrixXd residuals = Eigen::MatrixXd::Zero(3, 21);
+  const Eigen::RowVectorXd chi_path = Eigen::RowVectorXd::Zero(21);
+  usv_acados::AcadosBackend fixed(usv_acados::Model::Dynamic, problem);
+  usv_acados::AcadosBackend rotated(usv_acados::Model::Dynamic, problem);
+  const auto & a = fixed.solve(state, ref, residuals, Eigen::Vector2d::Zero(), 0.0,
+      usv_acados::SolveHooks{}, chi_path.data());
+  const auto & b = rotated.solve(state, ref, residuals, Eigen::Vector2d::Zero(), 0.0);
+  ASSERT_TRUE(a.finite);
+  ASSERT_TRUE(b.finite);
+  EXPECT_GT(std::abs(fixed.candidate_cost() - rotated.candidate_cost()), 1e-3);
+  EXPECT_GT((a.U.col(0) - b.U.col(0)).norm(), 1e-3);
 }
 
 TEST(AcadosInstanceIsolation, DimensionsFollowModel)

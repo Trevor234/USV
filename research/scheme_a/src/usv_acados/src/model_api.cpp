@@ -42,7 +42,7 @@ namespace detail
 // 原 usv_nmpc 的代码只断言了残差维, 这里把全部尺寸一次性钉住。
 static_assert(USV_DYN_NMPC_NX == 8, "dynamic generated nx != 8");
 static_assert(USV_DYN_NMPC_NU == 2, "dynamic generated nu != 2");
-static_assert(USV_DYN_NMPC_NP == 12, "dynamic generated np != 12");
+static_assert(USV_DYN_NMPC_NP == 13, "dynamic generated np != 13");
 static_assert(USV_DYN_NMPC_NP_GLOBAL == 31, "dynamic generated np_global != 31");
 static_assert(USV_DYN_NMPC_NBX0 == 8, "dynamic generated nbx_0 != 8");
 static_assert(USV_DYN_NMPC_NY0 == 13, "dynamic generated ny_0 != 13");

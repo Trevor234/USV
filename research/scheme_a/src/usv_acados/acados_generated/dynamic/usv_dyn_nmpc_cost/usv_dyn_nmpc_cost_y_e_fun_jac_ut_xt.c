@@ -57,7 +57,7 @@ extern "C" {
 static const casadi_int casadi_s0[3] = {8, 1, 1};
 static const casadi_int casadi_s1[3] = {0, 1, 1};
 static const casadi_int casadi_s2[3] = {0, 0, 1};
-static const casadi_int casadi_s3[3] = {12, 1, 1};
+static const casadi_int casadi_s3[3] = {13, 1, 1};
 static const casadi_int casadi_s4[3] = {103, 1, 1};
 static const casadi_int casadi_s5[3] = {7, 1, 1};
 static const casadi_int casadi_s6[19] = 
@@ -66,11 +66,11 @@ static const casadi_int casadi_s6[19] =
   5, 2, 2};
 static const casadi_int casadi_s7[3] = {7, 0, 1};
 
-/* usv_dyn_nmpc_cost_y_e_fun_jac_ut_xt:(i0[8],i1[0],i2[0],i3[],i4[12],i5[103])->(o0[7],o1[8x7,9nz],o2[7x0]) */
+/* usv_dyn_nmpc_cost_y_e_fun_jac_ut_xt:(i0[8],i1[0],i2[0],i3[],i4[13],i5[103])->(o0[7],o1[8x7,9nz],o2[7x0]) */
 static int casadi_f0(const casadi_real** arg, casadi_real** res, casadi_int* iw, casadi_real* w, int mem) {
-  casadi_real a00, a01, a02, a03, a04, a05, a06, a07, a08, a09, a10;
+  casadi_real a00, a01, a02, a03, a04, a05, a06, a07, a08, a09, a10, a11;
   a00=arg[5]? arg[5][96] : 0;
-  a01=arg[4]? arg[4][2] : 0;
+  a01=arg[4]? arg[4][12] : 0;
   a02=cos(a01);
   a03=arg[0]? arg[0][0] : 0;
   a04=arg[4]? arg[4][0] : 0;
@@ -111,11 +111,14 @@ static int casadi_f0(const casadi_real** arg, casadi_real** res, casadi_int* iw,
   a07=arg[5]? arg[5][101] : 0;
   a08=arg[0]? arg[0][2] : 0;
   a09=sin(a08);
-  a10=(a09-a01);
-  a10=(a07*a10);
-  if (res[0]!=0) res[0][5]=a10;
+  a10=arg[4]? arg[4][2] : 0;
+  a11=sin(a10);
+  a11=(a09-a11);
+  a11=(a07*a11);
+  if (res[0]!=0) res[0][5]=a11;
   a08=cos(a08);
-  a10=(a08-a02);
+  a10=cos(a10);
+  a10=(a08-a10);
   a10=(a07*a10);
   if (res[0]!=0) res[0][6]=a10;
   a10=(a00*a02);

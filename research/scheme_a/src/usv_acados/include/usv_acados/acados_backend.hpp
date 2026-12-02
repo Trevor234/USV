@@ -167,6 +167,17 @@ public:
     double lambda_pi,
     const SolveHooks & hooks = SolveHooks{});
 
+  /// Dynamic position errors use N+1 finite path tangents in radians.
+  /// A null path_tangent uses the unwrapped desired heading at each stage.
+  const Candidate & solve(
+    const Eigen::Ref<const Eigen::VectorXd> & physical_state,
+    const Eigen::Ref<const Eigen::MatrixXd> & reference,
+    const Eigen::Ref<const Eigen::MatrixXd> & stage_residuals,
+    const Eigen::Vector2d & q_pi,
+    double lambda_pi,
+    const SolveHooks & hooks,
+    const double * path_tangent);
+
   /// 运行期全局参数事务: 维度/有限性检查通过后调用 set_p_global,
   /// 返回真实状态码。进入前使旧候选失效; 不清 warm 与 C++ 参数镜像。
   /// 非零状态必须由调用方 (事务层终端) 隔离, 不得继续求解。

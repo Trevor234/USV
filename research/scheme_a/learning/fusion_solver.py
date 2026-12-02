@@ -106,8 +106,9 @@ class FusionSolver:
         residuals,
         q_pi,
         lambda_pi: float,
+        chi_path=None,
     ) -> tuple[np.ndarray, float]:
-        """求解一拍，返回 (u0[2], solve_ms)。ref=(6,N+1)，residuals=(3,N+1)。"""
+        """Solve one tick with an optional (N+1,) path tangent in radians."""
         if self._closed:
             raise FusionSolverError("solver 已关闭")
         st = np.ascontiguousarray(np.asarray(state6, dtype=np.float64).reshape(-1))
@@ -127,12 +128,24 @@ class FusionSolver:
         # C++ 侧按行主序映射：C 顺序 (rows, cols) 连续内存即为行主序
         ref_c = np.ascontiguousarray(ref_arr)
         res_c = np.ascontiguousarray(res_arr)
+        solve = self._lib.p1_fusion_solve
+        tangent_args = ()
+        if chi_path is not None:
+            tangent = np.asarray(chi_path, dtype=np.float64)
+            if tangent.shape != (OBS_COLS,) or not np.all(np.isfinite(tangent)):
+                raise ValueError(f"chi_path must have shape ({OBS_COLS},) and be finite")
+            tangent = np.ascontiguousarray(tangent)
+            solve = getattr(self._lib, "p1_fusion_solve_v2", None)
+            if solve is None:
+                raise FusionSolverError("p1_fusion_solve: loaded library lacks p1_fusion_solve_v2")
+            tangent_args = (tangent.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),)
         out_u0 = (ctypes.c_double * 2)()
         out_ms = ctypes.c_double(0.0)
-        rc = self._lib.p1_fusion_solve(
+        rc = solve(
             self._handle,
             st.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
             ref_c.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            *tangent_args,
             res_c.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
             q.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
             ctypes.c_double(float(lambda_pi)),
@@ -140,7 +153,7 @@ class FusionSolver:
             ctypes.byref(out_ms),
         )
         if rc != 0:
-            raise FusionSolverError(self._last_error(f"p1_fusion_solve rc={rc}"))
+            raise FusionSolverError(self._last_error(f"p1_fusion_solve: rc={rc}"))
         return np.array([out_u0[0], out_u0[1]], dtype=np.float64), float(out_ms.value)
 
     def get_prediction(self) -> tuple[np.ndarray, np.ndarray]:
@@ -265,6 +278,11 @@ def _load_lib(lib_path: str | None) -> ctypes.CDLL:
         ctypes.POINTER(ctypes.c_double),   # out_u0
         ctypes.POINTER(ctypes.c_double),   # out_solve_ms
     ]
+    solve_v2 = getattr(lib, "p1_fusion_solve_v2", None)
+    if solve_v2 is not None:
+        legacy_args = lib.p1_fusion_solve.argtypes
+        solve_v2.restype = ctypes.c_int
+        solve_v2.argtypes = [*legacy_args[:3], ctypes.POINTER(ctypes.c_double), *legacy_args[3:]]
     lib.p1_fusion_get_prediction.restype = ctypes.c_int
     lib.p1_fusion_get_prediction.argtypes = [
         ctypes.c_void_p, ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double),

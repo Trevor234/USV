@@ -39,7 +39,7 @@
 #define USV_DYN_NMPC_NX     8
 #define USV_DYN_NMPC_NZ     0
 #define USV_DYN_NMPC_NU     2
-#define USV_DYN_NMPC_NP     12
+#define USV_DYN_NMPC_NP     13
 #define USV_DYN_NMPC_NP_GLOBAL     31
 #define USV_DYN_NMPC_NBX    0
 #define USV_DYN_NMPC_NBX0   8

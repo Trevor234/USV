@@ -18,6 +18,7 @@ import math
 from collections.abc import Callable
 from copy import copy
 from dataclasses import dataclass, replace
+from inspect import Parameter, signature
 from pathlib import Path
 from typing import Any
 
@@ -582,14 +583,16 @@ def build_frozen_reference(
     return_nearest: bool = False,
     projection_observer: Callable[[int, int, float], None] | None = None,
     *,
+    return_path_tangent: bool = False,
     horizon_action: HorizonShapingAction | None = None,
     horizon_config: HorizonShapingConfig | None = None,
-) -> np.ndarray | tuple[np.ndarray, int]:
+) -> np.ndarray | tuple[np.ndarray, int | np.ndarray] | tuple[np.ndarray, int, np.ndarray]:
     """返回 (6, N+1) 参考：行 = [x, y, psi, v, 0, r]。
 
     profile 与 path 等长时走 profile_time 分支（生产运行器的正常路径）；
     否则退回匀速弧长采样（与 C++ cruise_arc_fallback 一致）。
     return_nearest=True 时同时返回最近路径点的索引，空路径为 -1。
+    return_path_tangent=True 时在返回值末尾附加未整形的路径切向角。
     """
     if projection_mode not in ("discrete_offset", "polyline_time"):
         raise ValueError(f"unknown reference projection mode: {projection_mode!r}")
@@ -606,6 +609,9 @@ def build_frozen_reference(
     path = np.asarray(path_xypsi, dtype=np.float64)
     ref = np.zeros((6, N + 1), dtype=np.float64)
     if len(path) == 0:
+        if return_path_tangent:
+            chi_path = ref[2, :].copy()
+            return (ref, -1, chi_path) if return_nearest else (ref, chi_path)
         return (ref, -1) if return_nearest else ref
     x0, y0 = float(state6[0]), float(state6[1])
     last = len(path) - 1
@@ -625,6 +631,18 @@ def build_frozen_reference(
         distances = np.hypot(window[:, 0] - x0, window[:, 1] - y0)
     nearest = first_allowed + int(np.argmin(distances))
     idx = min(nearest + max(1, int(offset)), last)
+
+    def finish_reference():
+        chi_path = ref[2, :].copy() if return_path_tangent else None
+        _shape_reference_heading(ref, horizon_action, config)
+        if request_projection:
+            heading = float(state6[2])
+            _unwrap_reference_heading(ref[2, :], heading)
+            if chi_path is not None:
+                _unwrap_reference_heading(chi_path, heading)
+        if chi_path is not None:
+            return (ref, nearest, chi_path) if return_nearest else (ref, chi_path)
+        return (ref, nearest) if return_nearest else ref
 
     if synced:
         pr = np.asarray(profile_rows, dtype=np.float64)
@@ -646,10 +664,7 @@ def build_frozen_reference(
             ref[0, k], ref[1, k], ref[2, k] = s.x, s.y, s.psi
             ref[3, k], ref[4, k], ref[5, k] = s.v, 0.0, s.r
             j = s.j
-        _shape_reference_heading(ref, horizon_action, config)
-        if request_projection:
-            _unwrap_reference_heading(ref, float(state6[2]))
-        return (ref, nearest) if return_nearest else ref
+        return finish_reference()
 
     # cruise_arc_fallback
     arc = [0.0]
@@ -674,10 +689,7 @@ def build_frozen_reference(
         else:
             ref[0, k], ref[1, k], ref[2, k] = path[ii][0], path[ii][1], path[ii][2]
         ref[3, k], ref[4, k], ref[5, k] = cruise, 0.0, 0.0
-    _shape_reference_heading(ref, horizon_action, config)
-    if request_projection:
-        _unwrap_reference_heading(ref, float(state6[2]))
-    return (ref, nearest) if return_nearest else ref
+    return finish_reference()
 
 
 def _project_adjacent_segments(
@@ -741,10 +753,10 @@ def _shape_reference_heading(
             ref[5, k] += delta_r
 
 
-def _unwrap_reference_heading(ref: np.ndarray, heading: float) -> None:
-    for k in range(ref.shape[1]):
-        heading += wrap_angle(float(ref[2, k]) - heading)
-        ref[2, k] = heading
+def _unwrap_reference_heading(headings: np.ndarray, heading: float) -> None:
+    for k, value in enumerate(headings):
+        heading += wrap_angle(float(value) - heading)
+        headings[k] = heading
 
 
 # ----------------------------------------------------------------------
@@ -993,8 +1005,15 @@ class FusionController:
         gp_rti_max_passes: int = 1,
         gp_rti_relinearize_tol: float = 1e-3,
         gp_trust: DualHypothesisGpTrustGate | None = None,
+        decouple_path_tangent: bool = True,
     ) -> None:
         self.solver = solver
+        self.decouple_path_tangent = decouple_path_tangent
+        # Injected solvers may still expose the original five-argument protocol.
+        self._solver_accepts_path_tangent = solver is not None and any(
+            p.name == "chi_path" or p.kind == Parameter.VAR_KEYWORD
+            for p in signature(solver.solve).parameters.values()
+        )
         self.gp = gp
         self.gp_trust = gp_trust if gp_trust is not None and gp_trust.enabled else None
         observer = self.gp_trust if self.gp_trust is not None else dob
@@ -1115,10 +1134,18 @@ class FusionController:
             search_start_index=self._reference_progress,
             search_window_back=self.search_window_back, search_window_ahead=self.search_window_ahead,
             return_nearest=self.monotonic_window,
+            return_path_tangent=True,
             projection_observer=projection_observer,
             horizon_action=horizon_action, horizon_config=horizon_config,
         )
-        ref, nearest = reference if self.monotonic_window else (reference, -1)
+        if self.monotonic_window:
+            ref, nearest, chi_path = reference
+        else:
+            ref, chi_path = reference
+            nearest = -1
+        solve_kwargs = {}
+        if self._solver_accepts_path_tangent:
+            solve_kwargs["chi_path"] = chi_path if self.decouple_path_tangent else None
         anchor = np.asarray(anchors, dtype=np.float64).reshape(2)
         x_guess, u_guess, resid, ood_count, stage0_std_rms = build_gp_rollout_guess(
             np.asarray(state6, dtype=np.float64), ref, anchor, self.hydro, self.gp,
@@ -1132,7 +1159,7 @@ class FusionController:
         gate_weight = (1.0 if smooth_gate is None else
                        compute_smooth_gate_weight(state6, ref, stage0_std_rms, smooth_gate))
         effective_lambda_pi = lambda_pi * gate_weight
-        u0, solve_ms = self.solver.solve(state6, ref, resid, q_pi, effective_lambda_pi)
+        u0, solve_ms = self.solver.solve(state6, ref, resid, q_pi, effective_lambda_pi, **solve_kwargs)
         pred_x, pred_u = self.solver.get_prediction()
         rti_passes = 1
         local_approx_diff = 0.0
@@ -1146,7 +1173,9 @@ class FusionController:
             local_approx_diff = float(np.max(np.abs(resid_2[:, :N_HORIZON] - resid[:, :N_HORIZON])))
             if local_approx_diff > self.gp_rti_relinearize_tol:
                 self.solver.relinearize_candidate()
-                u0, solve_ms_2 = self.solver.solve(state6, ref, resid_2, q_pi, effective_lambda_pi)
+                u0, solve_ms_2 = self.solver.solve(
+                    state6, ref, resid_2, q_pi, effective_lambda_pi, **solve_kwargs,
+                )
                 pred_x, pred_u = self.solver.get_prediction()
                 resid, ood_count = resid_2, ood_2
                 solve_ms += solve_ms_2
@@ -1156,6 +1185,7 @@ class FusionController:
         self._reference_progress = max(self._reference_progress, nearest)
         info = {
             "reference": ref,
+            "path_tangent": chi_path,
             "rollout_x": x_guess,
             "rollout_u": u_guess,
             "pred_x": pred_x,
