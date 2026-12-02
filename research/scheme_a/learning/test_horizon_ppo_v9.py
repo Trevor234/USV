@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 from dataclasses import replace
+import hashlib
+import json
 import os
 
 import numpy as np
@@ -281,7 +283,15 @@ def test_analytic_d12_base_and_composed_z2_equivariance():
     assert abs(h_b.delta_lead_s - h_exp.delta_lead_s) < 1e-12
 
 
-def test_equivariant_policy_and_snapshot_export_parity(tmp_path):
+@pytest.mark.parametrize("horizon_config", [
+    None,
+    replace(
+        DEFAULT_HORIZON_V9_CONFIG,
+        yaw_rate_consistency_mode="derived_from_psi",
+        max_yaw_rate_inconsistency_radps=0.075,
+    ),
+])
+def test_equivariant_policy_and_snapshot_export_parity(tmp_path, horizon_config):
     env = DummyVecEnv([
         lambda: HorizonFusionEnv(
             contract_path=CONTRACT, gp_snapshot=GP_POOLED,
@@ -326,7 +336,7 @@ def test_equivariant_policy_and_snapshot_export_parity(tmp_path):
         assert float(torch.max(torch.abs(m_obs)).item()) < 0.05
 
         snap_path = tmp_path / "horizon_policy.json"
-        meta = export_horizon_policy_snapshot(model, vn, snap_path)
+        meta = export_horizon_policy_snapshot(model, vn, snap_path, horizon_config=horizon_config)
         assert meta["max_torch_diff"] < 1e-5
         assert meta["max_z2_diff"] < 1e-12
         assert meta["max_composed_z2_diff"] < 1e-12
@@ -334,6 +344,25 @@ def test_equivariant_policy_and_snapshot_export_parity(tmp_path):
         assert snap.sha256 == meta["sha256"]
         assert snap.mode == "d12_residual_4d"
         assert snap.stage_kappa_gain == 0.0
+        cfg = snap.horizon_config()
+        expected_cfg = horizon_config or DEFAULT_HORIZON_V9_CONFIG
+        assert cfg.yaw_rate_consistency_mode == expected_cfg.yaw_rate_consistency_mode
+        assert cfg.max_yaw_rate_inconsistency_radps == expected_cfg.max_yaw_rate_inconsistency_radps
+        doc = json.loads(snap_path.read_text())
+        mapping = doc["action_mapping"]
+        if horizon_config is None:
+            assert "yaw_rate_consistency_mode" not in mapping
+            assert "max_yaw_rate_inconsistency_radps" not in mapping
+        for field, invalid in (
+            ("yaw_rate_consistency_mode", "invalid"),
+            ("max_yaw_rate_inconsistency_radps", -0.01),
+            ("max_yaw_rate_inconsistency_radps", "0.05"),
+            ("max_yaw_rate_inconsistency_radps", float("inf")),
+        ):
+            doc["action_mapping"] = {**mapping, field: invalid}
+            snap_path.write_text(json.dumps(doc))
+            with pytest.raises(ValueError, match=field):
+                HorizonPolicySnapshot.from_json(snap_path)
     finally:
         vn.close()
 
@@ -432,6 +461,58 @@ def test_horizon_fusion_env_kinematic_consistency_penalty(monkeypatch):
         )
     finally:
         env.close()
+
+
+@pytest.mark.parametrize("mode,e_ct", [("legacy", 0.35), ("derived_from_psi", -0.35), ("derived_from_psi", 0.20)])
+def test_horizon_fusion_env_corridor_and_unused_yaw_penalties(monkeypatch, mode, e_ct):
+    cfg = replace(DEFAULT_HORIZON_V9_CONFIG, yaw_rate_consistency_mode=mode)
+    env = HorizonFusionEnv(
+        contract_path=CONTRACT, gp_snapshot=GP_POOLED, maneuver_seconds=12.0,
+        mismatch_buckets=("nominal",), wrench_levels=("W0",), noise_levels=("N0",),
+        horizon_config=cfg, decouple_path_tangent=False, corridor_hinge_thresh_m=0.20,
+    )
+    base_reward = env._base._reward
+
+    def reward_with_cte(*args):
+        reward = base_reward(*args)
+        env._base._last_e_ct = e_ct
+        return reward
+
+    monkeypatch.setattr(env._base, "_reward", reward_with_cte)
+    action = np.array([0.0, 0.0, -0.75, 0.0], dtype=np.float32)
+    try:
+        assert env.controller.decouple_path_tangent is False
+        assert env.controller.horizon_config is env.horizon_config is cfg
+
+        def step_reward():
+            env.reset(seed=101)
+            _, reward, _, _, info = env.step(action)
+            assert info["solver_ok"]
+            assert info["e_ct"] == e_ct
+            return reward
+
+        unpenalized = step_reward()
+        scale = env._base.cost_params.reward_scale
+        env.corridor_hinge_weight = 2400.0
+        corridor_reward = step_reward()
+        excess = max(0.0, abs(e_ct) - 0.20)
+        assert unpenalized - corridor_reward == pytest.approx(scale * 2400.0 * excess**2, abs=1e-12)
+
+        env.unused_yaw_rate_action_weight = 0.02
+        yaw_penalty = scale * 0.02 * float(action[2])**2 if mode == "derived_from_psi" else 0.0
+        assert corridor_reward - step_reward() == pytest.approx(yaw_penalty, abs=1e-12)
+    finally:
+        env.close()
+
+
+@pytest.mark.parametrize("field,value", [
+    ("corridor_hinge_weight", -1.0),
+    ("corridor_hinge_thresh_m", float("nan")),
+    ("unused_yaw_rate_action_weight", float("inf")),
+])
+def test_horizon_fusion_env_rejects_invalid_penalty_config(field, value):
+    with pytest.raises(ValueError, match=field):
+        HorizonFusionEnv(contract_path=CONTRACT, gp_snapshot=GP_POOLED, **{field: value})
 
 
 def test_train_default_contract_is_energy_v2_and_coupled_regimes():
@@ -573,8 +654,8 @@ def test_summarize_multiseed_aggregation_and_median_selection():
     assert "`s303`" in md
 
 
-def test_cpp_horizon_policy_parity_and_z2_symmetry():
-    import json
+@pytest.mark.parametrize("yaw_rate_mode,dt", [("legacy", 0.2), ("derived_from_psi", 0.25)])
+def test_cpp_horizon_policy_parity_and_z2_symmetry(tmp_path, yaw_rate_mode, dt):
     import subprocess
     from pathlib import Path
     from usv_rl.dynamics import HydroParams
@@ -604,6 +685,16 @@ def test_cpp_horizon_policy_parity_and_z2_symmetry():
     )
     assert snapshot_path.is_file(), f"Missing locked snapshot: {snapshot_path}"
     expected_sha = "1e0dfa032060003953cc5ba0829d95f6baf0313895a0ee97709147f2ab4f5b3f"
+    assert hashlib.sha256(snapshot_path.read_bytes()).hexdigest() == expected_sha
+    if yaw_rate_mode == "derived_from_psi":
+        doc = json.loads(snapshot_path.read_bytes())
+        doc["action_mapping"].update(
+            yaw_rate_consistency_mode=yaw_rate_mode,
+            max_yaw_rate_inconsistency_radps=0.075,
+        )
+        snapshot_path = tmp_path / snapshot_path.name
+        snapshot_path.write_text(json.dumps(doc), encoding="utf-8")
+        expected_sha = hashlib.sha256(snapshot_path.read_bytes()).hexdigest()
     snap = HorizonPolicySnapshot.from_json(snapshot_path)
     assert snap.sha256 == expected_sha
     hcfg = snap.horizon_config()
@@ -686,7 +777,7 @@ def test_cpp_horizon_policy_parity_and_z2_symmetry():
                 traj_path,
                 traj_prof,
                 N=20,
-                dt=0.2,
+                dt=dt,
                 offset=2,
                 cruise=0.6,
                 projection_mode="polyline_time",
@@ -711,7 +802,7 @@ def test_cpp_horizon_policy_parity_and_z2_symmetry():
                 "gp_step_res": gp_res.tolist(),
                 "base_lead_s": 0.26,
                 "offset": 2,
-                "dt": 0.2,
+                "dt": dt,
                 "cruise": 0.6,
                 "projection_mode": "polyline_time",
             })

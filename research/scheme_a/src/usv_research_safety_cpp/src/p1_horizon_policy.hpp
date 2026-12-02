@@ -8,6 +8,7 @@
 
 #include <array>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include <Eigen/Dense>
@@ -27,6 +28,11 @@ inline constexpr std::array<double, kLookaheadDim> kDefaultLookaheadM = {
 inline constexpr int kProgressWindow = 8;
 inline constexpr double kProgressGateM = 1.0;
 inline constexpr double kCurvatureLookaheadM = 0.6;
+
+inline constexpr bool valid_yaw_rate_consistency_mode(std::string_view mode) noexcept
+{
+  return mode == "legacy" || mode == "derived_from_psi" || mode == "bounded_soft";
+}
 
 struct HorizonShapingConfig
 {
@@ -150,7 +156,7 @@ public:
   const std::string & mode() const noexcept { return mode_; }
   int obs_dim() const noexcept { return obs_dim_; }
   int action_dim() const noexcept { return action_dim_; }
-  HorizonShapingConfig horizon_config() const noexcept;
+  HorizonShapingConfig horizon_config() const;
 
 private:
   Eigen::VectorXd mlp_forward(const Eigen::Matrix<double, kObsV3Dim, 1> & obs_norm_masked) const;
@@ -183,6 +189,8 @@ private:
   double delta_r_scale_ = 0.25;
   double stage_kappa_gain_ = 0.0;
   double max_stage_kappa_psi_rad_ = 0.30;
+  std::string yaw_rate_consistency_mode_ = "legacy";
+  double max_yaw_rate_inconsistency_radps_ = 0.05;
   double d12_k_crab_ = 0.05;
   double d12_k_kappa_ = 0.50;
   double d12_psi_max_rad_ = 0.25;

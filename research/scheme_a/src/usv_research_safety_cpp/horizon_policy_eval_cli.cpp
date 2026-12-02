@@ -196,7 +196,7 @@ int main()
             Eigen::MatrixXd ref_mat = usv_mpc::build_frozen_reference(
                 state6, ref_input, 20, dt, offset, st.value("cruise", 0.6), ref_opts, nullptr);
             p1_horizon::shape_and_unwrap_reference(
-                ref_mat, state6[2], act, cfg, ref_opts.projection_mode == "polyline_time");
+                ref_mat, state6[2], act, cfg, ref_opts.projection_mode == "polyline_time", dt);
             Json rows = Json::array();
             for (int r = 0; r < ref_mat.rows(); ++r)
             {
@@ -287,7 +287,7 @@ int main()
         ref_opts.lead_s = act.effective_lead_s(base_lead_s, offset, dt, cfg);
         auto ref_mat = usv_mpc::build_frozen_reference(
             state6, ref_input, 20, dt, offset, cruise, ref_opts, nullptr);
-        p1_horizon::shape_and_unwrap_reference(ref_mat, state6[2], act, cfg, true);
+        p1_horizon::shape_and_unwrap_reference(ref_mat, state6[2], act, cfg, true, dt);
         const auto t1 = std::chrono::steady_clock::now();
         checksum += ref_mat(2, 0);
         pipe_us.push_back(std::chrono::duration<double, std::micro>(t1 - t0).count());

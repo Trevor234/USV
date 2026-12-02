@@ -15,6 +15,7 @@ for _var in (
     os.environ[_var] = "1"
 
 import argparse
+from dataclasses import replace
 import hashlib
 import json
 import math
@@ -30,13 +31,24 @@ from stable_baselines3.common.vec_env import DummyVecEnv, SubprocVecEnv, VecNorm
 
 from calibrate_phase_b import E2_V2
 from eval_robustness_ablation import GP_POOLED
+import fusion_controller
+import horizon_ppo_v9
+from fusion_controller import YAW_RATE_CONSISTENCY_MODES
 from horizon_ppo_v9 import (
     ACTION_V9_DIM,
+    DEFAULT_HORIZON_V9_CONFIG,
     EquivariantHorizonPolicy,
     HorizonFusionEnv,
     SymmetricVecNormalizeV3,
     export_horizon_policy_snapshot,
 )
+
+LEARNING_DIR = Path(__file__).resolve().parent
+for _module in (horizon_ppo_v9, fusion_controller):
+    if Path(_module.__file__).resolve().parent != LEARNING_DIR:
+        raise RuntimeError(
+            f"Expected {_module.__name__} in {LEARNING_DIR}, imported {_module.__file__}"
+        )
 
 DEFAULT_CONTRACT = E2_V2
 EXPECTED_E2_V2_SHA256 = "bf413e6903cf59e8b9def3157d78c6edc223b474c3ee93974a492888016c2452"
@@ -45,6 +57,7 @@ WORKDIR_D = Path(
     "/home/trevor/MPC/03_方案A_研发全周期产物库/08_后续研发与新批次产物/"
     "scheme_A_oe_paper_v9_horizon_ppo_work"
 )
+DEFAULT_OUT_ROOT = LEARNING_DIR.parents[2] / "build" / "rl_models"
 
 
 def _verify_contract_metadata(contract_path: Path) -> tuple[str, float]:
@@ -92,12 +105,13 @@ def make_horizon_env(
     rank: int = 0,
     eval_schedule: list[tuple[str, str, str, int]] | None = None,
     contract_path: Path = DEFAULT_CONTRACT,
+    **env_options,
 ):
     def _init():
-        kwargs = {}
-        if eval_schedule is not None:
-            kwargs["eval_schedule"] = eval_schedule
-        env = HorizonFusionEnv(contract_path=contract_path, gp_snapshot=GP_POOLED, **kwargs)
+        env = HorizonFusionEnv(
+            contract_path=contract_path, gp_snapshot=GP_POOLED,
+            eval_schedule=eval_schedule, **env_options,
+        )
         env.reset(seed=seed + rank)
         return Monitor(env)
 
@@ -109,18 +123,23 @@ def _evaluate_horizon_schedule(
     n_episodes: int,
     model=None,
 ) -> dict:
-    """Evaluate a deterministic eval schedule once, returning reward, CTE RMSE (mm), and progress."""
+    """Evaluate reward, CTE RMSE and peaks, corridor exceedance, and progress on one schedule."""
     eval_env.training = False
     eval_env.norm_reward = False
     eval_env.env_method("reset_eval_cycle")
     obs = eval_env.reset()
+    dt_s = float(eval_env.get_attr("dt", indices=0)[0])
     ep_rews: list[float] = []
     ep_ctes_mm: list[float] = []
+    ep_peaks_mm: list[float] = []
+    ep_exceed_s_030: list[float] = []
     ep_progs_m: list[float] = []
     ep_lens: list[int] = []
     ep_succs: list[bool] = []
     cur_rew = 0.0
     cur_ct2: list[float] = []
+    cur_peak_m = 0.0
+    cur_exceed_count = 0
     cur_len = 0
     while len(ep_rews) < n_episodes:
         if model is None:
@@ -130,21 +149,31 @@ def _evaluate_horizon_schedule(
         obs, rewards, dones, infos = eval_env.step(actions)
         info = infos[0]
         cur_rew += float(rewards[0])
-        cur_ct2.append(float(info["e_ct"]) ** 2)
+        abs_ct_m = abs(float(info["e_ct"]))
+        cur_ct2.append(abs_ct_m**2)
+        cur_peak_m = max(cur_peak_m, abs_ct_m)
+        cur_exceed_count += int(abs_ct_m > 0.30)
         cur_len += 1
         if bool(dones[0]):
             ep_rews.append(cur_rew)
             ep_ctes_mm.append(math.sqrt(sum(cur_ct2) / max(1, len(cur_ct2))) * 1000.0)
+            ep_peaks_mm.append(cur_peak_m * 1000.0)
+            ep_exceed_s_030.append(cur_exceed_count * dt_s)
             ep_progs_m.append(float(info["traveled_s"]))
             ep_lens.append(cur_len)
             ep_succs.append(bool(info.get("is_success", False)))
             cur_rew = 0.0
             cur_ct2 = []
+            cur_peak_m = 0.0
+            cur_exceed_count = 0
             cur_len = 0
     return {
         "mean_reward": float(np.mean(ep_rews)),
         "std_reward": float(np.std(ep_rews)),
         "mean_cte_mm": float(np.mean(ep_ctes_mm)),
+        "peak_cte_p95_mm": float(np.percentile(ep_peaks_mm, 95)),
+        "peak_cte_max_mm": float(np.max(ep_peaks_mm)),
+        "mean_cte_exceed_s_030": float(np.mean(ep_exceed_s_030)),
         "mean_prog_m": float(np.mean(ep_progs_m)),
         "mean_ep_length": float(np.mean(ep_lens)),
         "success_rate": float(np.mean(ep_succs)),
@@ -152,7 +181,7 @@ def _evaluate_horizon_schedule(
 
 
 class SyncVecNormalizeHorizonEvalCallback(BaseCallback):
-    """Single-pass deterministic evaluator saving both max-reward (`best`) and min-CTE (`best_cte`)."""
+    """Save reward, CTE, and peak-constrained CTE checkpoints from one evaluation."""
 
     def __init__(
         self,
@@ -161,10 +190,12 @@ class SyncVecNormalizeHorizonEvalCallback(BaseCallback):
         train_env: SymmetricVecNormalizeV3,
         best_dir: Path,
         best_cte_dir: Path,
+        best_balanced_dir: Path,
         log_path: Path,
         eval_freq: int,
         n_eval_episodes: int,
         d12_eval_cte_mm: float,
+        d12_eval_peak_p95_mm: float,
         min_eval_prog_m: float,
         verbose: int = 1,
     ) -> None:
@@ -173,15 +204,19 @@ class SyncVecNormalizeHorizonEvalCallback(BaseCallback):
         self._train_env_ref = train_env
         self.best_dir = Path(best_dir)
         self.best_cte_dir = Path(best_cte_dir)
+        self.best_balanced_dir = Path(best_balanced_dir)
         self.log_path = Path(log_path)
         self.eval_freq = int(eval_freq)
         self.n_eval_episodes = int(n_eval_episodes)
         self.d12_eval_cte_mm = float(d12_eval_cte_mm)
+        self.d12_eval_peak_p95_mm = float(d12_eval_peak_p95_mm)
         self.min_eval_prog_m = float(min_eval_prog_m)
         self.best_mean_reward = -math.inf
         self.best_eval_cte_mm = math.inf
+        self.best_balanced_cte_mm = math.inf
         self.last_mean_reward = -math.inf
         self.eval_history: list[dict] = []
+        self._eval_pending = False
 
     def _save_bundle(self, target_dir: Path) -> None:
         target_dir.mkdir(parents=True, exist_ok=True)
@@ -191,6 +226,24 @@ class SyncVecNormalizeHorizonEvalCallback(BaseCallback):
     def _on_step(self) -> bool:
         if self.eval_freq <= 0 or self.n_calls % self.eval_freq != 0:
             return True
+        if self.n_calls % self.model.n_steps == 0:
+            # SB3 calls on_step before PPO trains on the completed rollout.
+            self._eval_pending = True
+        else:
+            self._evaluate()
+        return True
+
+    def _on_rollout_start(self) -> None:
+        if self._eval_pending:
+            self._eval_pending = False
+            self._evaluate()
+
+    def _on_training_end(self) -> None:
+        if self._eval_pending:
+            self._eval_pending = False
+            self._evaluate()
+
+    def _evaluate(self) -> None:
         if self._train_env_ref.norm_obs:
             self.eval_env.obs_rms = self._train_env_ref.obs_rms
         self.eval_env.ret_rms = self._train_env_ref.ret_rms
@@ -199,6 +252,7 @@ class SyncVecNormalizeHorizonEvalCallback(BaseCallback):
         mean_rew = stats["mean_reward"]
         mean_cte = stats["mean_cte_mm"]
         mean_prog = stats["mean_prog_m"]
+        peak_p95 = stats["peak_cte_p95_mm"]
         self.last_mean_reward = mean_rew
 
         entry = {"timesteps": int(self.num_timesteps), **stats}
@@ -210,6 +264,9 @@ class SyncVecNormalizeHorizonEvalCallback(BaseCallback):
 
         self.logger.record("eval/mean_reward", mean_rew)
         self.logger.record("eval/mean_cte_mm", mean_cte)
+        self.logger.record("eval/peak_cte_p95_mm", peak_p95)
+        self.logger.record("eval/peak_cte_max_mm", stats["peak_cte_max_mm"])
+        self.logger.record("eval/mean_cte_exceed_s_030", stats["mean_cte_exceed_s_030"])
         self.logger.record("eval/mean_prog_m", mean_prog)
         self.logger.record("eval/mean_ep_length", stats["mean_ep_length"])
         self.logger.record("eval/success_rate", stats["success_rate"])
@@ -219,6 +276,9 @@ class SyncVecNormalizeHorizonEvalCallback(BaseCallback):
             f"Eval num_timesteps={self.num_timesteps} eval_cte_mm={mean_cte:.3f} "
             f"(vs D12={mean_cte - self.d12_eval_cte_mm:+.3f}) eval_prog_m={mean_prog:.2f} "
             f"(min={self.min_eval_prog_m:.2f}) mean_reward={mean_rew:.2f} +/- {stats['std_reward']:.2f} "
+            f"peak_cte_p95_mm={peak_p95:.3f} (limit={self.d12_eval_peak_p95_mm + 5.0:.3f}) "
+            f"peak_cte_max_mm={stats['peak_cte_max_mm']:.3f} "
+            f"mean_cte_exceed_s_030={stats['mean_cte_exceed_s_030']:.3f} "
             f"success_rate={stats['success_rate']:.4f}",
             flush=True,
         )
@@ -232,7 +292,13 @@ class SyncVecNormalizeHorizonEvalCallback(BaseCallback):
             self.best_eval_cte_mm = mean_cte
             self._save_bundle(self.best_cte_dir)
             print("New best eval CTE!", flush=True)
-        return True
+
+        if (mean_cte < self.best_balanced_cte_mm
+                and peak_p95 <= self.d12_eval_peak_p95_mm + 5.0
+                and mean_prog >= self.min_eval_prog_m):
+            self.best_balanced_cte_mm = mean_cte
+            self._save_bundle(self.best_balanced_dir)
+            print("New best balanced eval CTE!", flush=True)
 
 
 def _export_saved_checkpoint(
@@ -240,6 +306,8 @@ def _export_saved_checkpoint(
     raw_eval: DummyVecEnv,
     checkpoint_name: str,
     extra_meta: dict,
+    *,
+    horizon_config: fusion_controller.HorizonShapingConfig,
 ) -> dict | None:
     model_zip = ckpt_dir / "best_model.zip"
     vn_pkl = ckpt_dir / "vecnormalize.pkl"
@@ -252,6 +320,7 @@ def _export_saved_checkpoint(
     return export_horizon_policy_snapshot(
         ckpt_model, vn, ckpt_dir / "horizon_policy.json",
         extra_meta={"checkpoint": checkpoint_name, **extra_meta},
+        horizon_config=horizon_config,
     )
 
 
@@ -274,14 +343,35 @@ def train_seed(
     n_eval_episodes: int = 27,
     device: str = "cuda",
     out_root: Path | None = None,
+    yaw_rate_consistency_mode: str = "legacy",
+    max_yaw_rate_inconsistency_radps: float = 0.05,
+    corridor_hinge_weight: float = 0.0,
+    corridor_hinge_thresh_m: float = 0.20,
+    unused_yaw_rate_action_weight: float = 0.0,
+    decouple_path_tangent: bool = True,
 ) -> dict:
     t0 = time.monotonic()
     contract_path = Path(contract_path)
     contract_sha256, contract_lead_s = _verify_contract_metadata(contract_path)
 
-    root = (out_root or (WORKDIR_D / "rl_models")) / f"{run_prefix}_s{seed}"
+    horizon_config = replace(
+        DEFAULT_HORIZON_V9_CONFIG,
+        yaw_rate_consistency_mode=yaw_rate_consistency_mode,
+        max_yaw_rate_inconsistency_radps=max_yaw_rate_inconsistency_radps,
+    )
+    env_options = dict(
+        horizon_config=horizon_config,
+        corridor_hinge_weight=corridor_hinge_weight,
+        corridor_hinge_thresh_m=corridor_hinge_thresh_m,
+        unused_yaw_rate_action_weight=unused_yaw_rate_action_weight,
+        decouple_path_tangent=decouple_path_tangent,
+    )
+    root = ((out_root or DEFAULT_OUT_ROOT) / f"{run_prefix}_s{seed}").resolve()
+    if root.is_relative_to(WORKDIR_D.resolve()) or root.is_relative_to(Path("/home/trevor/usv_scheme_a_wt").resolve()):
+        raise ValueError(f"training output must be outside read-only directories: {root}")
     best_dir = root / "best"
     best_cte_dir = root / "best_cte"
+    best_balanced_dir = root / "best_balanced"
     final_dir = root / "final"
     best_dir.mkdir(parents=True, exist_ok=True)
     best_cte_dir.mkdir(parents=True, exist_ok=True)
@@ -299,14 +389,19 @@ def train_seed(
         flush=True,
     )
 
-    train_fns = [make_horizon_env(seed, rank=i, contract_path=contract_path) for i in range(n_envs)]
+    train_fns = [
+        make_horizon_env(seed, rank=i, contract_path=contract_path, **env_options)
+        for i in range(n_envs)
+    ]
     raw_train = SubprocVecEnv(train_fns, start_method="spawn") if n_envs > 1 else DummyVecEnv(train_fns)
     train_env = SymmetricVecNormalizeV3(raw_train, norm_obs=True, norm_reward=True, clip_obs=10.0)
 
     eval_seed = 900_000 + seed * 100
     eval_schedule = build_deterministic_eval_schedule(eval_seed, n_episodes=n_eval_episodes)
     raw_eval = DummyVecEnv([
-        make_horizon_env(eval_seed, rank=0, eval_schedule=eval_schedule, contract_path=contract_path),
+        make_horizon_env(
+            eval_seed, rank=0, eval_schedule=eval_schedule, contract_path=contract_path, **env_options,
+        ),
     ])
     eval_env = SymmetricVecNormalizeV3(raw_eval, norm_obs=True, norm_reward=False, clip_obs=10.0)
     eval_env.training = False
@@ -316,7 +411,7 @@ def train_seed(
     print(
         f"D12 4-D eval baseline ({n_eval_episodes} eps): cte={d12_eval['mean_cte_mm']:.3f}mm "
         f"prog={d12_eval['mean_prog_m']:.2f}m (min_eval_prog_m={min_eval_prog_m:.2f}m) "
-        f"rew={d12_eval['mean_reward']:.2f}",
+        f"rew={d12_eval['mean_reward']:.2f} peak_cte_p95_mm={d12_eval['peak_cte_p95_mm']:.3f}",
         flush=True,
     )
 
@@ -325,10 +420,12 @@ def train_seed(
         train_env=train_env,
         best_dir=best_dir,
         best_cte_dir=best_cte_dir,
+        best_balanced_dir=best_balanced_dir,
         log_path=root / "eval_logs",
         eval_freq=max(1, eval_freq_steps // n_envs),
         n_eval_episodes=n_eval_episodes,
         d12_eval_cte_mm=d12_eval["mean_cte_mm"],
+        d12_eval_peak_p95_mm=d12_eval["peak_cte_p95_mm"],
         min_eval_prog_m=min_eval_prog_m,
         verbose=1,
     )
@@ -363,15 +460,25 @@ def train_seed(
         final_export = export_horizon_policy_snapshot(
             model, train_env, final_dir / "horizon_policy.json",
             extra_meta={"seed": seed, "checkpoint": "final", "total_steps": total_steps},
+            horizon_config=horizon_config,
         )
         best_export = _export_saved_checkpoint(
             best_dir, raw_eval, "best",
             {"seed": seed, "best_mean_reward": float(callback.best_mean_reward), "total_steps": total_steps},
+            horizon_config=horizon_config,
         )
         best_cte_export = _export_saved_checkpoint(
             best_cte_dir, raw_eval, "best_cte",
             {"seed": seed, "best_eval_cte_mm": float(callback.best_eval_cte_mm), "total_steps": total_steps},
+            horizon_config=horizon_config,
         )
+        best_balanced_export = None
+        if math.isfinite(callback.best_balanced_cte_mm):
+            best_balanced_export = _export_saved_checkpoint(
+                best_balanced_dir, raw_eval, "best_balanced",
+                {"seed": seed, "best_eval_cte_mm": callback.best_balanced_cte_mm, "total_steps": total_steps},
+                horizon_config=horizon_config,
+            )
     finally:
         train_env.close()
         eval_env.close()
@@ -385,13 +492,22 @@ def train_seed(
         "total_steps": total_steps,
         "wall_time_s": round(time.monotonic() - t0, 2),
         "d12_eval_cte_mm": d12_eval["mean_cte_mm"],
+        "d12_eval_peak_p95_mm": d12_eval["peak_cte_p95_mm"],
         "d12_eval_prog_m": d12_eval["mean_prog_m"],
         "d12_eval_reward": d12_eval["mean_reward"],
+        "min_eval_prog_m": min_eval_prog_m,
+        "yaw_rate_consistency_mode": horizon_config.yaw_rate_consistency_mode,
+        "max_yaw_rate_inconsistency_radps": horizon_config.max_yaw_rate_inconsistency_radps,
+        "corridor_hinge_weight": corridor_hinge_weight,
+        "corridor_hinge_thresh_m": corridor_hinge_thresh_m,
+        "unused_yaw_rate_action_weight": unused_yaw_rate_action_weight,
+        "decouple_path_tangent": decouple_path_tangent,
         "best_mean_reward": float(callback.best_mean_reward) if math.isfinite(callback.best_mean_reward) else None,
         "best_eval_cte_mm": float(callback.best_eval_cte_mm) if math.isfinite(callback.best_eval_cte_mm) else None,
         "eval_history": callback.eval_history,
         "best_snapshot": best_export,
         "best_cte_snapshot": best_cte_export,
+        "best_balanced_snapshot": best_balanced_export,
         "final_snapshot": final_export,
     }
     (root / "train_summary.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
@@ -413,6 +529,12 @@ def main() -> int:
     parser.add_argument("--n-eval-episodes", type=int, default=27)
     parser.add_argument("--device", default="cuda")
     parser.add_argument("--out-root", type=Path, default=None)
+    parser.add_argument("--yaw-rate-consistency-mode", choices=YAW_RATE_CONSISTENCY_MODES, default="legacy")
+    parser.add_argument("--max-yaw-rate-inconsistency-radps", type=float, default=0.05)
+    parser.add_argument("--corridor-hinge-weight", type=float, default=0.0)
+    parser.add_argument("--corridor-hinge-thresh-m", type=float, default=0.20)
+    parser.add_argument("--unused-yaw-rate-action-weight", type=float, default=0.0)
+    parser.add_argument("--decouple-path-tangent", action=argparse.BooleanOptionalAction, default=True)
     args = parser.parse_args()
     train_seed(
         seed=args.seed,
@@ -427,6 +549,12 @@ def main() -> int:
         n_eval_episodes=args.n_eval_episodes,
         device=args.device,
         out_root=args.out_root,
+        yaw_rate_consistency_mode=args.yaw_rate_consistency_mode,
+        max_yaw_rate_inconsistency_radps=args.max_yaw_rate_inconsistency_radps,
+        corridor_hinge_weight=args.corridor_hinge_weight,
+        corridor_hinge_thresh_m=args.corridor_hinge_thresh_m,
+        unused_yaw_rate_action_weight=args.unused_yaw_rate_action_weight,
+        decouple_path_tangent=args.decouple_path_tangent,
     )
     return 0
 

@@ -330,7 +330,7 @@ void shape_and_unwrap_reference(
   const bool derived = yaw_rate_mode == "derived_from_psi";
   const bool bounded = yaw_rate_mode == "bounded_soft";
   const double bound = config.max_yaw_rate_inconsistency_radps;
-  if ((!derived && !bounded && yaw_rate_mode != "legacy") ||
+  if (!valid_yaw_rate_consistency_mode(yaw_rate_mode) ||
       !std::isfinite(bound) || bound < 0.0)
   {
     throw std::invalid_argument("invalid yaw-rate consistency mode or bound");
@@ -424,7 +424,15 @@ HorizonPolicySnapshot HorizonPolicySnapshot::from_json_file(
     }
   }
 
-  const auto doc = nlohmann::json::parse(raw);
+  nlohmann::json doc;
+  try
+  {
+    doc = nlohmann::json::parse(raw);
+  }
+  catch (const nlohmann::json::exception & err)
+  {
+    throw std::runtime_error(std::string("invalid horizon policy JSON: ") + err.what());
+  }
   if (doc.value("obs_contract_version", std::string()) != "ppo-obs-v3")
   {
     throw std::runtime_error("horizon_policy obs_contract_version must be ppo-obs-v3");
@@ -496,6 +504,29 @@ HorizonPolicySnapshot HorizonPolicySnapshot::from_json_file(
   }
 
   const auto mapping = doc.value("action_mapping", nlohmann::json::object());
+  if (mapping.contains("yaw_rate_consistency_mode"))
+  {
+    const auto & mode = mapping.at("yaw_rate_consistency_mode");
+    if (!mode.is_string() || !valid_yaw_rate_consistency_mode(mode.get_ref<const std::string &>()))
+    {
+      throw std::runtime_error("invalid action_mapping.yaw_rate_consistency_mode");
+    }
+    snap.yaw_rate_consistency_mode_ = mode.get<std::string>();
+  }
+  if (mapping.contains("max_yaw_rate_inconsistency_radps"))
+  {
+    const auto & bound = mapping.at("max_yaw_rate_inconsistency_radps");
+    if (!bound.is_number())
+    {
+      throw std::runtime_error("action_mapping.max_yaw_rate_inconsistency_radps must be numeric");
+    }
+    snap.max_yaw_rate_inconsistency_radps_ = bound.get<double>();
+    if (!std::isfinite(snap.max_yaw_rate_inconsistency_radps_) ||
+        snap.max_yaw_rate_inconsistency_radps_ < 0.0)
+    {
+      throw std::runtime_error("action_mapping.max_yaw_rate_inconsistency_radps must be finite and nonnegative");
+    }
+  }
   const std::string default_mode = (act_dim == 4) ? "d12_residual_4d" : "absolute";
   snap.mode_ = mapping.value("mode", default_mode);
   const bool is_residual = (
@@ -530,7 +561,7 @@ HorizonPolicySnapshot HorizonPolicySnapshot::from_json_file(
   return snap;
 }
 
-HorizonShapingConfig HorizonPolicySnapshot::horizon_config() const noexcept
+HorizonShapingConfig HorizonPolicySnapshot::horizon_config() const
 {
   HorizonShapingConfig cfg;
   cfg.psi_decay = 1.0;
@@ -542,6 +573,8 @@ HorizonShapingConfig HorizonPolicySnapshot::horizon_config() const noexcept
   cfg.max_delta_n_m = max_delta_n_m_;
   cfg.max_delta_r_radps = max_delta_r_radps_;
   cfg.max_stage_kappa_psi_rad = max_stage_kappa_psi_rad_;
+  cfg.yaw_rate_consistency_mode = yaw_rate_consistency_mode_;
+  cfg.max_yaw_rate_inconsistency_radps = max_yaw_rate_inconsistency_radps_;
   return cfg;
 }
 

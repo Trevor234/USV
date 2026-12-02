@@ -206,6 +206,11 @@ class Regulator final:public rclcpp::Node {
      horizon_ppo_enabled_=declare_parameter<bool>("horizon_ppo_enabled",false);
      horizon_policy_file_=declare_parameter<std::string>("horizon_policy_file","");
      horizon_policy_sha256_=declare_parameter<std::string>("horizon_policy_sha256","");
+     horizon_yaw_rate_consistency_mode_=declare_parameter<std::string>("horizon_yaw_rate_consistency_mode","");
+     if(!horizon_yaw_rate_consistency_mode_.empty() &&
+         !p1_horizon::valid_yaw_rate_consistency_mode(horizon_yaw_rate_consistency_mode_)){
+       throw std::runtime_error("invalid horizon_yaw_rate_consistency_mode");
+     }
      if(horizon_ppo_enabled_){
        if(ppo_enabled_)throw std::runtime_error("horizon_ppo_enabled cannot be combined with legacy ppo_enabled");
        if(!gp_trust_)throw std::runtime_error("horizon_ppo_enabled requires gp_trust_enabled");
@@ -889,6 +894,10 @@ expected_worker_pid_=declare_parameter<int64_t>("worker_pid",0);
     p1_horizon::ReferenceCache horizon_ref_cache;
     uint64_t horizon_cache_task=0;
     int horizon_prog_idx=0;
+    auto horizon_cfg=horizon_policy_ ? horizon_policy_->horizon_config() : p1_horizon::HorizonShapingConfig{};
+    if(!horizon_yaw_rate_consistency_mode_.empty()){
+      horizon_cfg.yaw_rate_consistency_mode=horizon_yaw_rate_consistency_mode_;
+    }
     while(!prep_stop_){Preparation p;{std::unique_lock<std::mutex> l(prep_mutex_);prep_cv_.wait_for(l,std::chrono::milliseconds(100),[this]{return prep_stop_||pending_.has_value();});if(prep_stop_)break;if(!pending_)continue;p=*pending_;pending_.reset();}
     if(preparation_barrier_->take()){
       auto start=p1::monotonic_ns();preparation_barrier_active_=true;
@@ -951,7 +960,7 @@ expected_worker_pid_=declare_parameter<int64_t>("worker_pid",0);
         auto eff_ref_options=reference_options;
         const int ref_offset=c_.at("reference_start_offset").get<int>();
         eff_ref_options.lead_s=horizon_act.effective_lead_s(
-            eff_ref_options.lead_s, ref_offset, params_.dt, horizon_policy_->horizon_config());
+            eff_ref_options.lead_s, ref_offset, params_.dt, horizon_cfg);
         Eigen::MatrixXd out_ref=usv_mpc::build_frozen_reference(
             s.state,*s.ref,20,.2,ref_offset,c_.at("cruise_speed"),eff_ref_options,&meta);
         double heading=s.state[2];
@@ -963,8 +972,8 @@ expected_worker_pid_=declare_parameter<int64_t>("worker_pid",0);
           }
         }
         p1_horizon::shape_and_unwrap_reference(
-            out_ref, s.state[2], horizon_act, horizon_policy_->horizon_config(),
-            eff_ref_options.projection_mode=="polyline_time");
+            out_ref, s.state[2], horizon_act, horizon_cfg,
+            eff_ref_options.projection_mode=="polyline_time", params_.dt);
         horizon_active=true;
         return out_ref;
       }
@@ -1014,7 +1023,7 @@ expected_worker_pid_=declare_parameter<int64_t>("worker_pid",0);
           ? std::clamp(s.gp_trust_beta.value_or(1.0)+horizon_act.delta_beta_gp, 0.0, 1.0)
           : s.gp_trust_beta.value_or(1.0);
       const double eff_eso_decay=horizon_active
-          ? horizon_act.effective_rho_eso(horizon_policy_->horizon_config())
+          ? horizon_act.effective_rho_eso(horizon_cfg)
           : 1.0;
       j.dob_enabled = static_cast<bool>(s.dob && s.dob->enabled());
       j.dob_wrench_world = {0.0, 0.0, 0.0};
@@ -1063,13 +1072,14 @@ expected_worker_pid_=declare_parameter<int64_t>("worker_pid",0);
       logged_job["horizon_policy_sha256"]=horizon_policy_->sha256();
       logged_job["horizon_policy_mode"]=horizon_policy_->mode();
       if(horizon_active){
+        logged_job["horizon_yaw_rate_consistency_mode"]=horizon_cfg.yaw_rate_consistency_mode;
         logged_job["horizon_prog_idx"]=horizon_prog_idx;
         logged_job["horizon_raw_action"]=std::vector<double>(
             horizon_raw_act.data(), horizon_raw_act.data()+horizon_raw_act.size());
         logged_job["horizon_action"]={
           {"delta_psi_rad", horizon_act.delta_psi_rad},
           {"delta_beta_gp", horizon_act.delta_beta_gp},
-          {"rho_eso", horizon_act.effective_rho_eso(horizon_policy_->horizon_config())},
+          {"rho_eso", horizon_act.effective_rho_eso(horizon_cfg)},
           {"delta_lead_s", horizon_act.delta_lead_s},
           {"delta_n_m", horizon_act.delta_n_m},
           {"delta_r_radps", horizon_act.delta_r_radps},
@@ -1804,6 +1814,7 @@ expected_worker_pid_=declare_parameter<int64_t>("worker_pid",0);
   p1_smooth_gate::SmoothGateConfig ppo_smooth_gate_{};
   p1::ResourceLimits resources_;model_reference::Registry registry_;model_reference::Grid grid_;model_reference::Options model_options_{};p1_gp_snap::GpSnapshotRegistry gp_registry_{};std::string nominal_hydro_sha_,oracle_plant_file_,oracle_actual_sha_;p1_gp_snap::OracleHydroSpec oracle_spec_{};bool gp_allow_ood_fallback_zero_=true;bool align_tick_to_plant_origin_=false;int64_t tick_phase_offset_ns_=10000000LL;bool ppo_enabled_=false;double ppo_lambda_pi_=0.0;std::string ppo_expected_policy_sha_,ppo_expected_obs_contract_;int64_t ppo_max_age_ns_=450000000LL;
   bool horizon_ppo_enabled_=false;std::string horizon_policy_file_,horizon_policy_sha256_;std::optional<p1_horizon::HorizonPolicySnapshot> horizon_policy_;
+  std::string horizon_yaw_rate_consistency_mode_;
   std::deque<ProposalEntry> proposals_;Eigen::MatrixXd last_cand_x_,last_cand_u_;uint64_t last_cand_tick_=0;RunVersion version_;p1::Anchor anchor_;p1::Admission admission_;std::shared_ptr<const p1::Candidate> candidate_;std::deque<p1::Job> jobs_;std::deque<usv_mpc::HeldInputEvent> history_;std::deque<p1::PublicationEvent> publication_history_;uint64_t legacy_sequence_=0;std::shared_ptr<const usv_mpc::ReferenceInput> ref_;usv_mpc::Vector6d state_=usv_mpc::Vector6d::Zero();
   uint64_t current_tick_=0,job_id_=0,decision_seq_=0,odom_received_=0,imu_received_=0,odom_seq_=0,imu_seq_=0,path_seq_=0,profile_seq_=0,worker_active_=0,last_controlled_receipt_seq_=0;int64_t worker_active_since_=0,odom_stamp_=0,imu_stamp_=0,odom_receive_=0,imu_receive_=0,clock_receive_=0,sim_=0,last_clock_advance_=0,last_accepted_=0;bool mixed_=false;std::atomic<bool> paused_{false},rtf_valid_{false};double rtf_=0;p1::ClockWindow clock_window_;std::deque<Declared> declared_history_;
   rclcpp::Publisher<p1::Job>::SharedPtr job_pub_;rclcpp::Publisher<usv_research_interfaces::msg::PlantCommand>::SharedPtr plant_pub_;uint64_t plant_sequence_=0;rclcpp::Subscription<usv_research_interfaces::msg::PlantReceipt>::SharedPtr receipt_sub_;rclcpp::Subscription<usv_research_interfaces::msg::PlantHoldClose>::SharedPtr hold_close_sub_;p1_receipt::ReceiptAnchor receipts_{};std::string plant_producer_;bool command_pending_=false;uint64_t pending_execution_before_=0;uint64_t pending_sequence_=0;rclcpp::Publisher<p1::Decision>::SharedPtr decision_pub_;rclcpp::Publisher<std_msgs::msg::Float64>::SharedPtr left_,right_;

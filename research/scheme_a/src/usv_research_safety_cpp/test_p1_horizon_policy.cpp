@@ -131,6 +131,33 @@ TEST(HorizonPolicy, ValidatesSchemaAndSha256)
   EXPECT_THROW(p1_horizon::HorizonPolicySnapshot::from_json_file(bad_path), std::runtime_error);
 }
 
+TEST(HorizonPolicy, LoadsYawRateConsistencyMetadata)
+{
+  auto doc = make_linear_equivariant_snapshot_json();
+  const auto load_config = [&doc] {
+    const auto path = write_temp_json("test_horizon_policy_yaw_rate.json", doc);
+    return p1_horizon::HorizonPolicySnapshot::from_json_file(path).horizon_config();
+  };
+  const auto defaults = load_config();
+  EXPECT_EQ(defaults.yaw_rate_consistency_mode, "legacy");
+  EXPECT_DOUBLE_EQ(defaults.max_yaw_rate_inconsistency_radps, 0.05);
+
+  auto & mapping = doc["action_mapping"];
+  mapping["yaw_rate_consistency_mode"] = "derived_from_psi";
+  mapping["max_yaw_rate_inconsistency_radps"] = 0.075;
+  const auto derived = load_config();
+  EXPECT_EQ(derived.yaw_rate_consistency_mode, "derived_from_psi");
+  EXPECT_DOUBLE_EQ(derived.max_yaw_rate_inconsistency_radps, 0.075);
+
+  mapping["yaw_rate_consistency_mode"] = "invalid";
+  EXPECT_THROW(load_config(), std::runtime_error);
+  mapping["yaw_rate_consistency_mode"] = "bounded_soft";
+  mapping["max_yaw_rate_inconsistency_radps"] = -0.01;
+  EXPECT_THROW(load_config(), std::runtime_error);
+  mapping["max_yaw_rate_inconsistency_radps"] = "0.05";
+  EXPECT_THROW(load_config(), std::runtime_error);
+}
+
 TEST(HorizonPolicy, EnforcesExactSE2AndZ2Symmetry)
 {
   const auto path = write_temp_json("test_horizon_policy_sym.json", make_linear_equivariant_snapshot_json());

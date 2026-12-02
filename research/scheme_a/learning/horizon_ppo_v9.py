@@ -36,6 +36,7 @@ from fusion_controller import (
     HorizonShapingAction,
     HorizonShapingConfig,
     WorldFrameDOBConfig,
+    YAW_RATE_CONSISTENCY_MODES,
     kinematic_yaw_rates,
     mirror_horizon_action_z2,
     reference_window_options,
@@ -482,6 +483,8 @@ class HorizonPolicySnapshot:
     max_lead_s: float = MAX_LEAD_S
     frozen_lead_s: float = DEFAULT_FROZEN_LEAD_S
     sha256: str = ""
+    yaw_rate_consistency_mode: str = "legacy"
+    max_yaw_rate_inconsistency_radps: float = 0.05
 
     @classmethod
     def from_json(cls, path: Path) -> "HorizonPolicySnapshot":
@@ -496,6 +499,18 @@ class HorizonPolicySnapshot:
         weights = tuple(np.asarray(layer["weight"], dtype=np.float64) for layer in layers)
         biases = tuple(np.asarray(layer["bias"], dtype=np.float64) for layer in layers)
         mapping = doc.get("action_mapping", {})
+        yaw_rate_mode = mapping.get("yaw_rate_consistency_mode", "legacy")
+        if yaw_rate_mode not in YAW_RATE_CONSISTENCY_MODES:
+            raise ValueError("invalid action_mapping.yaw_rate_consistency_mode")
+        yaw_rate_bound = mapping.get("max_yaw_rate_inconsistency_radps", 0.05)
+        if type(yaw_rate_bound) not in (int, float):
+            raise ValueError("action_mapping.max_yaw_rate_inconsistency_radps must be numeric")
+        try:
+            yaw_rate_bound = float(yaw_rate_bound)
+        except OverflowError:
+            yaw_rate_bound = math.inf
+        if not math.isfinite(yaw_rate_bound) or yaw_rate_bound < 0.0:
+            raise ValueError("action_mapping.max_yaw_rate_inconsistency_radps must be finite and nonnegative")
         mode = str(mapping.get("mode", "d12_residual_4d" if act_dim == 4 else "absolute"))
         default_psi_scale = (
             RESIDUAL_DELTA_PSI_SCALE
@@ -537,6 +552,8 @@ class HorizonPolicySnapshot:
             max_lead_s=float(mapping.get("max_lead_s", MAX_LEAD_S)),
             frozen_lead_s=float(mapping.get("frozen_lead_s", DEFAULT_FROZEN_LEAD_S)),
             sha256=hashlib.sha256(raw_bytes).hexdigest(),
+            yaw_rate_consistency_mode=yaw_rate_mode,
+            max_yaw_rate_inconsistency_radps=yaw_rate_bound,
         )
 
     def horizon_config(self) -> HorizonShapingConfig:
@@ -550,6 +567,8 @@ class HorizonPolicySnapshot:
             max_delta_n_m=self.max_delta_n_m,
             max_delta_r_radps=self.max_delta_r_radps,
             max_stage_kappa_psi_rad=self.max_stage_kappa_psi_rad,
+            yaw_rate_consistency_mode=self.yaw_rate_consistency_mode,
+            max_yaw_rate_inconsistency_radps=self.max_yaw_rate_inconsistency_radps,
         )
 
     def _mlp_forward(self, obs_norm_masked: np.ndarray) -> np.ndarray:
@@ -701,7 +720,14 @@ class HorizonPolicySnapshot:
         )
 
 
-def export_horizon_policy_snapshot(model, vecnorm: VecNormalize, out_json: Path, extra_meta: dict | None = None) -> dict:
+def export_horizon_policy_snapshot(
+    model,
+    vecnorm: VecNormalize,
+    out_json: Path,
+    extra_meta: dict | None = None,
+    *,
+    horizon_config: HorizonShapingConfig | None = None,
+) -> dict:
     """Export trained `EquivariantHorizonPolicy` + `SymmetricVecNormalizeV3` to verified JSON."""
     policy = model.policy
     if not isinstance(policy, EquivariantHorizonPolicy):
@@ -752,6 +778,11 @@ def export_horizon_policy_snapshot(model, vecnorm: VecNormalize, out_json: Path,
         "actor_layers": layers,
         "extra_meta": extra_meta or {},
     }
+    if horizon_config is not None:
+        doc["action_mapping"].update(
+            yaw_rate_consistency_mode=horizon_config.yaw_rate_consistency_mode,
+            max_yaw_rate_inconsistency_radps=float(horizon_config.max_yaw_rate_inconsistency_radps),
+        )
     out_json = Path(out_json)
     out_json.parent.mkdir(parents=True, exist_ok=True)
     out_json.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
@@ -848,11 +879,27 @@ class HorizonFusionEnv(gym.Env):
         eval_schedule: list[tuple[str, str, str, int]] | None = None,
         kinematic_consistency_weight: float = 0.0,
         horizon_config: HorizonShapingConfig | None = None,
+        decouple_path_tangent: bool = True,
+        corridor_hinge_weight: float = 0.0,
+        corridor_hinge_thresh_m: float = 0.20,
+        unused_yaw_rate_action_weight: float = 0.0,
         **env_kwargs: Any,
     ) -> None:
         super().__init__()
         from eval_robustness_ablation import NOISE_PRESETS, REGIMES, WRENCH_PRESETS
         from usv_rl.envs.usv_tracking_env import UsvTrackingEnv
+
+        self.horizon_config = horizon_config or DEFAULT_HORIZON_V9_CONFIG
+        self.corridor_hinge_weight = float(corridor_hinge_weight)
+        self.corridor_hinge_thresh_m = float(corridor_hinge_thresh_m)
+        self.unused_yaw_rate_action_weight = float(unused_yaw_rate_action_weight)
+        for name, value in (
+            ("corridor_hinge_weight", self.corridor_hinge_weight),
+            ("corridor_hinge_thresh_m", self.corridor_hinge_thresh_m),
+            ("unused_yaw_rate_action_weight", self.unused_yaw_rate_action_weight),
+        ):
+            if not math.isfinite(value) or value < 0.0:
+                raise ValueError(f"{name} must be finite and nonnegative")
 
         defaults = {
             "path_type": "scheme_a_mix",
@@ -965,7 +1012,8 @@ class HorizonFusionEnv(gym.Env):
             smooth_ood=True,
             gp_rti_max_passes=1,
             gp_trust=self.gp_trust,
-            horizon_config=horizon_config or DEFAULT_HORIZON_V9_CONFIG,
+            decouple_path_tangent=decouple_path_tangent,
+            horizon_config=self.horizon_config,
         )
         self._prev_x: np.ndarray | None = None
         self._prev_u: np.ndarray | None = None
@@ -1140,6 +1188,14 @@ class HorizonFusionEnv(gym.Env):
             self.action_smooth_weight * float(np.sum(np.square(act_diff)))
             + self.surge_lag_weight * (surge_lag * surge_lag)
         )
+        if self.corridor_hinge_weight > 0.0:
+            excess = max(0.0, abs(base._last_e_ct) - self.corridor_hinge_thresh_m)
+            reward -= base.cost_params.reward_scale * self.corridor_hinge_weight * excess**2
+        if (self.horizon_config.yaw_rate_consistency_mode == "derived_from_psi"
+                and self.unused_yaw_rate_action_weight > 0.0):
+            reward -= (
+                base.cost_params.reward_scale * self.unused_yaw_rate_action_weight * float(a[2] * a[2])
+            )
         if not solver_ok:
             reward -= 5.0
         elif self.kinematic_consistency_weight > 0.0:

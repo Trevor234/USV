@@ -538,6 +538,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--horizon-ppo-enabled", action="store_true")
     p.add_argument("--horizon-policy-file", default=None)
     p.add_argument("--horizon-policy-sha256", default="")
+    p.add_argument("--horizon-yaw-rate-consistency-mode", default="",
+                   choices=("", "legacy", "derived_from_psi", "bounded_soft"))
     p.add_argument("--oracle-plant-file", default=None)
     p.add_argument("--align-tick-phase", action="store_true")
     return p
@@ -555,6 +557,9 @@ def regulator_fusion_options(args: argparse.Namespace) -> dict:
         options["gp_trust_enabled"] = True
         options.update({f"gp_trust_{name}": getattr(args, f"gp_trust_{name}")
                         for name in GP_TRUST_DEFAULTS})
+    yaw_rate_mode = getattr(args, "horizon_yaw_rate_consistency_mode", "")
+    if yaw_rate_mode:
+        options["horizon_yaw_rate_consistency_mode"] = yaw_rate_mode
     return options
 
 
@@ -1682,7 +1687,8 @@ def main() -> int:
         options["oracle_plant_file_sha256"] = sha256(Path(args.oracle_plant_file))
     if args.align_tick_phase:
         options["align_tick_phase"] = True
-    if args.dob_enabled or args.gp_symmetrize_z2 or args.gp_smooth_ood:
+    if (args.dob_enabled or args.gp_symmetrize_z2 or args.gp_smooth_ood
+            or getattr(args, "horizon_yaw_rate_consistency_mode", "")):
         options["fusion_options"] = regulator_fusion_options(args)
     if getattr(args, "horizon_ppo_enabled", False):
         options["horizon_policy"] = {"enabled": True, "sha256": horizon_policy_actual_sha}
