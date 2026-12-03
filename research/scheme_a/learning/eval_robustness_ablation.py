@@ -17,6 +17,7 @@ from typing import Any, Callable
 
 import numpy as np
 
+from acceptance_metrics import DEFAULT_CTE_THRESHOLDS_M, MissionAcceptanceSpec, classify_episode_acceptance
 from closed_loop_metrics import path_polyline_metrics, sha256_file
 from diagnose_gp_regression import paired_wilcoxon_and_bootstrap
 from eval_fusion_arms import SPLIT_MANIFEST, WORKTREE
@@ -384,6 +385,7 @@ def run_robustness_episode(
     horizon_policy: Callable[[FusionController, np.ndarray], HorizonShapingAction] | None = None,
     horizon_config: HorizonShapingConfig | None = None,
     plant_switch: tuple[int, str] | None = None,
+    acceptance_spec: MissionAcceptanceSpec = MissionAcceptanceSpec(),
 ) -> dict[str, Any]:
     """Run one delayed-control episode with isolated plant and observation paths."""
     if ticks < 1:
@@ -571,10 +573,14 @@ def run_robustness_episode(
     states_end = np.asarray(states_end, dtype=np.float64)
     u_exec = np.asarray(u_exec, dtype=np.float64)
     all_finite = bool(np.all(np.isfinite(states_end)) and np.all(np.isfinite(u_exec)))
-    tracking = dict.fromkeys(TRACKING_METRICS)
-    if all_finite:
-        geom = path_polyline_metrics(states_end, path_xypsi, profile_rows[:, :3])
-        tracking = {key: geom[key] for key in TRACKING_METRICS}
+    geometry_options = {}
+    if acceptance_spec.corridor_threshold_m not in DEFAULT_CTE_THRESHOLDS_M:
+        geometry_options["cte_thresholds_m"] = (*DEFAULT_CTE_THRESHOLDS_M, acceptance_spec.corridor_threshold_m)
+    geom = path_polyline_metrics(
+        states_end if all_finite else states_end[:0], path_xypsi, profile_rows[:, :3], **geometry_options,
+    )
+    tracking = {key: geom[key] if all_finite else None for key in TRACKING_METRICS}
+    completion_ratio = geom["completion_ratio"] if all_finite else None
     result = {
         "episode_name": ep["episode_name"],
         "seed": ep["seed"],
@@ -589,6 +595,12 @@ def run_robustness_episode(
         "ticks": ticks,
         "ticks_executed": len(u_exec),
         **tracking,
+        "completion_ratio": completion_ratio,
+        "path_completion_fraction": (
+            min(1.0, completion_ratio) if completion_ratio is not None and math.isfinite(completion_ratio) else None
+        ),
+        **{key: None if isinstance(value, float) and not math.isfinite(value) else value
+           for key, value in geom.items() if key.startswith("cte_")},
         **_control_effort(u_exec, tracking["along_track_progress_m"]),
         "ppo_active_pct": 100.0 * active_ppo_ticks / ticks,
         "solver_ms_mean": float(np.mean(solver_ms)) if solver_ms else None,
@@ -599,6 +611,7 @@ def run_robustness_episode(
         "all_finite": all_finite,
         "success": all_finite and solver_failures == 0 and tracking["cross_track_max_m"] < CTE_SUCCESS_LIMIT,
     }
+    result.update(classify_episode_acceptance(result, acceptance_spec))
     if keep_trajectory:
         result.update(states_end=states_end, u_exec=u_exec)
     if gp_trust_beta_trace:

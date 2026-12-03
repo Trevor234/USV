@@ -5,11 +5,14 @@ from __future__ import annotations
 import argparse
 from collections import defaultdict
 import json
+import math
 from pathlib import Path
 import re
 from tempfile import NamedTemporaryFile
 
 import numpy as np
+
+from acceptance_metrics import MissionAcceptanceSpec, classify_episode_acceptance, corridor_within_limits, threshold_tag
 
 
 ARCHIVE_ROOT = Path(
@@ -29,6 +32,7 @@ REQUIRED_ARMS = (C02, D12, V9_S42)
 COMPARISONS = ((V9_S42, D12), (V9_S42, C02), (D12, C02))
 EXPECTED_CASES = 648
 EXPECTED_CLUSTERS = 12
+SUITE_AB_TICKS = 301  # The original sealed Suite A/B rows omit the planned tick count.
 N_BOOT = 10_000
 BOOTSTRAP_SEED = 42
 RMSE = "cross_track_rmse_m"
@@ -65,9 +69,11 @@ def case_key(row: dict) -> CaseKey:
     )
 
 
-def prepare_output_dir(path: Path) -> Path:
+def prepare_output_dir(path: Path, *, protect_frozen_work_orders: bool = False) -> Path:
     out = path.resolve()
-    if any(out.is_relative_to(archive.resolve()) for archive in (V9_ARCHIVE, V8_ARCHIVE)):
+    protected = (V9_ARCHIVE, V8_ARCHIVE, Path("/home/trevor/usv_scheme_a_wt"))
+    if (any(out.is_relative_to(root.resolve()) for root in protected)
+            or (protect_frozen_work_orders and any(re.fullmatch(r"wo_0[0-7](?:_.*)?", part) for part in out.parts))):
         raise ValueError(f"Output directory is inside a sealed archive: {out}")
     out.mkdir(parents=True, exist_ok=True)
     return out
@@ -128,7 +134,57 @@ def metric_values(rows: list[dict], field: str) -> np.ndarray:
     return values
 
 
-def summarize_arm(rows: list[dict], d12_energy: float) -> dict:
+def _acceptance_summary(rows: list[dict], spec: MissionAcceptanceSpec) -> dict:
+    decisions = [classify_episode_acceptance({"expected_ticks": row.get("ticks", SUITE_AB_TICKS), **row}, spec)
+                 for row in rows]
+    run_count = sum(result["run_completed"] for result in decisions)
+    summary = {"run_completion_count": run_count, "run_completion_rate": run_count / len(rows)}
+
+    completion = [(row.get("path_completion_fraction"), result["task_completed"])
+                  for row, result in zip(rows, decisions, strict=True)]
+    observed = [(fraction, passed) for fraction, passed in completion
+                if fraction is not None and math.isfinite(fraction)]
+    if observed:
+        fractions, passes = zip(*observed)
+        summary.update(
+            path_completion_observed_count=len(observed),
+            task_completion_count=sum(passes), task_completion_rate=sum(passes) / len(observed),
+            mean_path_completion_fraction=math.fsum(fractions) / len(fractions),
+            min_path_completion_fraction=min(fractions),
+        )
+
+    # A failed run cannot pass. For completed runs, a legacy row with missing corridor
+    # telemetry is excluded from the observed denominator.
+    corridor = [result["corridor_compliant"] for row, result in zip(rows, decisions, strict=True)
+                if not result["run_completed"] or corridor_within_limits(row, spec) is not None]
+    summary.update(
+        corridor_compliance_observed_count=len(corridor),
+        corridor_compliance_count=sum(corridor) if corridor else None,
+        corridor_compliance_rate=sum(corridor) / len(corridor) if corridor else None,
+    )
+    return summary
+
+
+def _excursion_summary(rows: list[dict], threshold_m: float) -> dict | None:
+    tag = threshold_tag(threshold_m)
+    continuous = [row.get(f"cte_max_cont_exceed_s_{tag}") for row in rows]
+    continuous = [value for value in continuous if value is not None and math.isfinite(value)]
+    if not continuous:
+        return None
+    recovery = [row.get(f"cte_recovery_max_s_{tag}") for row in rows]
+    recovery = [value for value in recovery if value is not None and math.isfinite(value)]
+    return {
+        "observed_episodes": len(continuous),
+        "mean_max_continuous_exceed_s": math.fsum(continuous) / len(continuous),
+        "max_continuous_exceed_s": max(continuous),
+        "episodes_with_recovery": len(recovery),
+        "mean_recovery_max_s": math.fsum(recovery) / len(recovery) if recovery else None,
+        "max_recovery_s": max(recovery, default=None),
+        "unrecovered_episodes": sum(row.get(f"cte_unrecovered_{tag}") is True for row in rows),
+    }
+
+
+def summarize_arm(rows: list[dict], d12_energy: float, spec: MissionAcceptanceSpec = MissionAcceptanceSpec()) -> dict:
     peak_mm = 1000.0 * metric_values(rows, PEAK)
     p95, p99 = np.percentile(peak_mm, (95, 99), method="linear")
     durations = {}
@@ -143,6 +199,10 @@ def summarize_arm(rows: list[dict], d12_energy: float) -> dict:
             }
     energy = float(np.mean(metric_values(rows, ENERGY)))
     finite_count = sum(row["all_finite"] is True for row in rows)
+    excursions = {}
+    for threshold in {0.30, spec.corridor_threshold_m}:
+        if entry := _excursion_summary(rows, threshold):
+            excursions[threshold_tag(threshold)] = entry
     return {
         "cases": len(rows),
         "mean_episode_cross_track_rmse_mm": 1000.0 * float(np.mean(metric_values(rows, RMSE))),
@@ -155,13 +215,42 @@ def summarize_arm(rows: list[dict], d12_energy: float) -> dict:
         "total_solver_failures": sum(int(row["solver_failures"]) for row in rows),
         "all_finite_count": finite_count,
         "all_finite_rate": finite_count / len(rows),
+        **_acceptance_summary(rows, spec),
+        "corridor_excursions": excursions,
     }
 
 
-def paired_comparison(a: dict[CaseKey, dict], b: dict[CaseKey, dict]) -> dict:
+def _bootstrap_peak_percentiles(peaks: list[np.ndarray], draws: np.ndarray) -> np.ndarray:
+    quantiles = (95, 99)
+    if len({len(cluster) for cluster in peaks}) != 1:
+        return np.array([np.percentile(np.concatenate([peaks[i] for i in draw]), quantiles, method="linear")
+                         for draw in draws]).T
+
+    # Batch the balanced panel to bound memory when each cluster contains several policy seeds.
+    clusters = np.stack(peaks)
+    boot = np.empty((len(quantiles), len(draws)))
+    for start in range(0, len(draws), 256):
+        batch = draws[start:start + 256]
+        pooled = clusters[batch].reshape(len(batch), -1)
+        boot[:, start:start + len(batch)] = np.percentile(pooled, quantiles, axis=1, method="linear")
+    return boot
+
+
+def paired_comparison(
+    a: dict[CaseKey, dict], b: dict[CaseKey, dict], *, additional_arms: tuple[dict[CaseKey, dict], ...] = (),
+) -> dict:
+    """Bootstrap paired cluster draws, pooling the raw peaks from every policy seed."""
+    arms = (a, *additional_arms)
     clusters: dict[str, list[float]] = defaultdict(list)
+    arm_peaks: dict[str, list[dict]] = defaultdict(list)
+    reference_peaks: dict[str, list[dict]] = defaultdict(list)
     for key in sorted(a):
-        clusters[key[2]].append(1000.0 * (float(a[key][RMSE]) - float(b[key][RMSE])))
+        name = key[2]
+        arm_rows = [arm[key] for arm in arms]
+        case_rmse = math.fsum(row[RMSE] for row in arm_rows) / len(arms)
+        clusters[name].append(1000.0 * (case_rmse - float(b[key][RMSE])))
+        arm_peaks[name].extend(arm_rows)
+        reference_peaks[name].append(b[key])
     names = sorted(clusters)
     if len(names) != EXPECTED_CLUSTERS:
         raise ValueError(f"Expected {EXPECTED_CLUSTERS} episode clusters, found {len(names)}")
@@ -169,16 +258,71 @@ def paired_comparison(a: dict[CaseKey, dict], b: dict[CaseKey, dict]) -> dict:
     counts = np.array([len(clusters[name]) for name in names])
     draws = np.random.default_rng(BOOTSTRAP_SEED).integers(0, len(names), (N_BOOT, len(names)))
     boot_means = sums[draws].sum(axis=1) / counts[draws].sum(axis=1)
+    arm_values, reference_values = (
+        [1000.0 * metric_values(peaks[name], PEAK) for name in names]
+        for peaks in (arm_peaks, reference_peaks)
+    )
+    quantiles = (95, 99)
+    peak_diff = (np.percentile(np.concatenate(arm_values), quantiles, method="linear")
+                 - np.percentile(np.concatenate(reference_values), quantiles, method="linear"))
+    boot_peak_diff = (_bootstrap_peak_percentiles(arm_values, draws)
+                      - _bootstrap_peak_percentiles(reference_values, draws))
+    peak_ci = np.percentile(boot_peak_diff, (2.5, 97.5), axis=1, method="linear").T
     return {
         "mean_difference_mm": float(sums.sum() / counts.sum()),
         "ci95_mm": np.percentile(boot_means, (2.5, 97.5), method="linear").tolist(),
         "improved_clusters": int(np.count_nonzero(sums < 0)),
+        "worsened_clusters": int(np.count_nonzero(sums > 0)),
+        "tied_clusters": int(np.count_nonzero(sums == 0)),
+        "cluster_difference_mm": dict(zip(names, (sums / counts).tolist(), strict=True)),
         "clusters": len(names),
+        "peak_p95_diff_mm": float(peak_diff[0]),
+        "peak_p95_ci95_mm": peak_ci[0].tolist(),
+        "peak_p99_diff_mm": float(peak_diff[1]),
+        "peak_p99_ci95_mm": peak_ci[1].tolist(),
     }
+
+
+def format_rate(rate: float | None) -> str:
+    return "n/a" if rate is None else f"{rate:.2%}"
+
+
+def corridor_label(spec: MissionAcceptanceSpec) -> str:
+    if spec.max_corridor_exceed_s is None:
+        return f"Corridor <={spec.corridor_threshold_m:.2f}m %"
+    return f"Corridor spec ({spec.corridor_threshold_m:.2f}m) %"
+
+
+def format_delta(delta: dict, field: str, ci_field: str) -> str:
+    lo, hi = delta[ci_field]
+    return f"{delta[field]:+.3f} [{lo:+.3f}, {hi:+.3f}]"
+
+
+def render_excursion_table(arms: dict) -> list[str]:
+    rows = []
+    for arm, summary in arms.items():
+        for tag, entry in summary["corridor_excursions"].items():
+            mean = entry["mean_recovery_max_s"]
+            longest = entry["max_recovery_s"]
+            recovery = "n/a" if mean is None else f"{mean:.3f} / {longest:.3f}"
+            rows.append(
+                f"| `{arm}` | {int(tag) / 100:.2f} | {entry['observed_episodes']}/{summary['cases']} | "
+                f"{entry['mean_max_continuous_exceed_s']:.3f} / {entry['max_continuous_exceed_s']:.3f} | "
+                f"{recovery} | {entry['episodes_with_recovery']} | {entry['unrecovered_episodes']} |"
+            )
+    if not rows:
+        return []
+    return [
+        "", "Excursion and recovery durations aggregate each episode’s longest run and longest recovery.", "",
+        "| Arm | CTE threshold (m) | Episodes observed | Continuous exceedance mean / max (s) | "
+        "Recovery mean / max (s) | Episodes with a recovery | Unrecovered at end |",
+        "| --- | ---: | ---: | ---: | ---: | ---: | ---: |", *rows,
+    ]
 
 
 def render_markdown(doc: dict) -> str:
     arms = doc["arms"].copy()
+    spec = MissionAcceptanceSpec(**doc.get("acceptance_spec", {}))
     lines = [
         "# WO-0 sealed Suite A/B scorecard",
         "",
@@ -198,8 +342,9 @@ def render_markdown(doc: dict) -> str:
     lines.extend([
         "| Arm | Cases | Mean episode RMSE (mm) | Peak P95 (mm) | Peak P99 (mm) | Peak max (mm) |"
         " Mean progress (m) | Mean normalized energy/m | Energy Δ vs D12 | Mean TV/step (N) |"
-        " Solver failures | All finite |",
-        "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+        " Solver failures | All finite | Run completed % (<3m, 0 fail) | Task completed % |"
+        f" {corridor_label(spec)} | Path completion mean / min |",
+        "| --- |" + " ---: |" * 15,
     ])
     for arm, row in arms.items():
         peak = row["episode_cross_track_max_mm"]
@@ -209,23 +354,28 @@ def render_markdown(doc: dict) -> str:
             f" {row['mean_along_track_progress_m']:.3f} | {row['mean_energy_per_meter_speed_norm']:.3f} |"
             f" {row['energy_change_vs_d12_pct']:+.2f}% | {row['mean_tv_per_step_n']:.4f} |"
             f" {row['total_solver_failures']} | {row['all_finite_count']}/{row['cases']}"
-            f" ({row['all_finite_rate']:.2%}) |"
+            f" ({row['all_finite_rate']:.2%}) | {format_rate(row['run_completion_rate'])} |"
+            f" {format_rate(row.get('task_completion_rate'))} | {format_rate(row['corridor_compliance_rate'])} |"
+            f" {format_rate(row.get('mean_path_completion_fraction'))} /"
+            f" {format_rate(row.get('min_path_completion_fraction'))} |"
         )
     lines.extend([
         "",
-        "## Paired differences in mean episode RMSE",
+        "## Paired differences in mean episode RMSE and peak CTE (mm)",
         "",
         f"The 95% CIs use {N_BOOT:,} bootstrap draws of whole episode-name clusters with seed"
         f" {BOOTSTRAP_SEED}. An improved cluster has lower mean RMSE for the first arm.",
         "",
-        "| First arm − second arm | Mean Δ (mm) | 95% CI (mm) | Improved clusters |",
-        "| --- | ---: | ---: | ---: |",
+        "| First arm − second arm | Mean RMSE Δ [95% CI] | Improved clusters |"
+        " Peak P95 Δ [95% CI] | Peak P99 Δ [95% CI] |",
+        "| --- | ---: | ---: | ---: | ---: |",
     ])
     for comparison, row in doc["paired_comparisons"].items():
-        lo, hi = row["ci95_mm"]
         lines.append(
-            f"| `{comparison}` | {row['mean_difference_mm']:+.3f} |"
-            f" [{lo:+.3f}, {hi:+.3f}] | {row['improved_clusters']}/{row['clusters']} |"
+            f"| `{comparison}` | {format_delta(row, 'mean_difference_mm', 'ci95_mm')} |"
+            f" {row['improved_clusters']}/{row['clusters']} |"
+            f" {format_delta(row, 'peak_p95_diff_mm', 'peak_p95_ci95_mm')} |"
+            f" {format_delta(row, 'peak_p99_diff_mm', 'peak_p99_ci95_mm')} |"
         )
     lines.extend([
         "",
@@ -243,6 +393,7 @@ def render_markdown(doc: dict) -> str:
             for entry in row["corridor_exceedance"].values()
         ]
         lines.append(f"| `{arm}` | " + " | ".join(cells) + " |")
+    lines.extend(render_excursion_table(arms))
     return "\n".join(lines) + "\n"
 
 
@@ -260,6 +411,7 @@ def main() -> None:
         "c02_source_jsonl": str(c02_source.resolve()),
         "bootstrap": {"cluster_field": "episode_name", "n_boot": N_BOOT, "seed": BOOTSTRAP_SEED},
         "peak_percentile_method": "linear",
+        "acceptance_spec": MissionAcceptanceSpec().to_dict(),
         "arms": {
             arm: summarize_arm(list(rows.values()), d12_energy) for arm, rows in by_arm.items()
         },

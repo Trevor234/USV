@@ -182,6 +182,7 @@ def test_reports_reuse_heldout_scorecard_and_compute_stress_deltas(locked_panel,
                     "cte_exceed_s_025": 0.2, "cte_exceed_s_030": 0.2 * stress_index,
                     "cte_exceed_s_050": 0.0, score.PROGRESS: 5.0, score.ENERGY: 21.0, score.TV: 0.4,
                     "all_finite": True, "solver_failures": int(case_index == 0),
+                    "ticks": 301, "ticks_executed": 301, "path_completion_fraction": 0.97,
                     "success": case_index != 0,
                 })
 
@@ -204,6 +205,8 @@ def test_reports_reuse_heldout_scorecard_and_compute_stress_deltas(locked_panel,
     assert pooled["mean_energy_per_meter_speed_norm"] == 21
     assert pooled["total_solver_failures"] == 3
     assert pooled["success_rate"] == pytest.approx(71 / 72)
+    assert pooled["run_completion_rate"] == pooled["task_completion_rate"] == pytest.approx(71 / 72)
+    assert pooled["corridor_compliance_rate"] == 0.0
     assert set(pooled["corridor_exceedance"]) == set(score.DURATION_FIELDS)
     assert pooled["corridor_exceedance"]["cte_exceed_s_030"]["episode_fraction_gt_zero"] == 1
     delta = pooled["paired_vs_d12"]
@@ -218,10 +221,23 @@ def test_reports_reuse_heldout_scorecard_and_compute_stress_deltas(locked_panel,
 
     markdown = md_path.read_text()
     assert markdown.count("| `v9_h4800_mean3` | 216 |") == 7
-    for field in ("Δ vs D12", "Peak P95 / P99 / max", ">0.25 m", ">0.30 m", ">0.50 m",
-                  "Progress m", "commanded-thrust proxy", "Solver failures", "Success %",
+    for field in ("Δ vs D12", "Peak P95 / P99 / max", "Peak P95 Δ [95% CI]", ">0.25 m", ">0.30 m (s / %)", ">0.50 m",
+                  "Progress m", "commanded-thrust proxy", "Solver failures", "Run completed % (<3m, 0 fail)",
+                  "Task completed %", "Corridor <=0.30m %",
                   "ΔExceed030 vs ideal", "-6.000 [-6.000, -6.000]"):
         assert field in markdown
 
     with pytest.raises(ValueError, match="Incomplete paired case coverage"):
         hw.summarize(rows[1:])
+
+
+def test_local_output_and_sealed_directory_guard(tmp_path, monkeypatch):
+    assert hw.LOCAL_OUT == hw.ab.WORKTREE / "build/wo6_hw_local"
+    sealed = tmp_path / "wo_06_hardware_sensitivity"
+    sealed.mkdir()
+    alias = tmp_path / "alias"
+    alias.symlink_to(sealed, target_is_directory=True)
+    monkeypatch.setattr("sys.argv", ["hardware", "--out", str(alias / "subdir")])
+    with pytest.raises(ValueError, match="sealed archive"):
+        hw.main()
+    assert list(sealed.iterdir()) == []

@@ -8,6 +8,7 @@ from concurrent.futures import ProcessPoolExecutor
 from dataclasses import asdict, dataclass
 from functools import partial
 from itertools import product
+import json
 import multiprocessing
 from pathlib import Path
 from unittest.mock import patch
@@ -23,7 +24,7 @@ benchmark = ab._load_benchmark()
 robustness = benchmark.robustness
 legacy_episode = robustness.run_robustness_episode
 
-LOCAL_OUT = Path("/tmp/wo6_hw_local")
+LOCAL_OUT = ab.WORKTREE / "build/wo6_hw_local"
 REPORT_STEM = "hardware_sensitivity_report"
 ARMS = (*wo5.BASELINES, *wo5.PRIMARY)
 PROFILES = ("manifest", "negative_combination")
@@ -277,7 +278,7 @@ def locked_inputs():
         for name in (Path(__file__).name, "eval_v9_wo5_heldout.py", "eval_v9_post_audit_ab.py",
                      "eval_horizon_ppo_v9_benchmark.py", "eval_robustness_ablation.py",
                      "fusion_controller.py", "fusion_solver.py", "maneuver_reference.py",
-                     "closed_loop_metrics.py", "audit_v9_scorecard.py", "calibrate_phase_b.py")
+                     "closed_loop_metrics.py", "audit_v9_scorecard.py", "acceptance_metrics.py", "calibrate_phase_b.py")
     ]
     provenance["source_files"].append(wo5.artifact(Path(dynamics.__file__)))
     return {arm: snapshots[arm] for arm in provenance["snapshots"]}, provenance
@@ -286,10 +287,15 @@ def locked_inputs():
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--workers", type=int, default=wo5.MAX_WORKERS)
+    parser.add_argument("--out", type=Path, default=LOCAL_OUT)
     args = parser.parse_args()
     if args.workers < 1:
         parser.error("--workers must be positive")
 
+    out = score.prepare_output_dir(args.out, protect_frozen_work_orders=True)
+    progress = out / "hardware_sensitivity_progress.jsonl"
+    if progress.is_symlink() or (progress.exists() and progress.stat().st_nlink != 1):
+        raise ValueError(f"Expected an unlinked local progress file: {progress}")
     snapshots, provenance = locked_inputs()
     cases = select_panel(benchmark.heldout_base_episodes())
     provenance["manifest_plants"] = [
@@ -303,7 +309,6 @@ def main():
         HardwareTask(condition, wo5.make_task(benchmark, ep, profile, regime, arm, snapshots))
         for condition, (ep, profile, regime), arm in product(CONDITIONS, cases, ARMS)
     ]
-    progress = LOCAL_OUT / "hardware_sensitivity_progress.jsonl"
     signature = {**provenance, "conditions": {key: asdict(value) for key, value in CONDITIONS.items()},
                  "tasks": [task.key for task in tasks]}
     print(f"WO-6: {len(tasks)} closed-loop episodes "
@@ -315,12 +320,12 @@ def main():
     provenance["observed_worker_pids"] = sorted({row["worker_pid"] for row in rows})
     doc = summarize(rows)
     doc.update(provenance=provenance, progress=wo5.artifact(progress))
-    benchmark._write_json(LOCAL_OUT / f"{REPORT_STEM}.json", doc)
-    benchmark._write_atomic(LOCAL_OUT / f"{REPORT_STEM}.md", render(doc))
+    score.write_artifact(out / f"{REPORT_STEM}.json", json.dumps(doc, ensure_ascii=False, indent=2, allow_nan=False) + "\n")
+    score.write_artifact(out / f"{REPORT_STEM}.md", render(doc))
     print(f"WO-6 complete: {len(rows)}/{len(tasks)} episodes, "
           f"{sum(row['solver_failures'] for row in rows)} solver failures, "
-          f"{sum(row['success'] for row in rows)} successful episodes", flush=True)
-    print(f"Reports and progress staged in {LOCAL_OUT}", flush=True)
+          f"{sum(row['run_completed'] for row in rows)} completed runs", flush=True)
+    print(f"Reports and progress staged in {out}", flush=True)
     return 0
 
 

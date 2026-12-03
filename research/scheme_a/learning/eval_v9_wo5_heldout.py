@@ -9,7 +9,6 @@ from dataclasses import replace
 from functools import partial
 from itertools import product
 import json
-import math
 import multiprocessing
 import os
 from pathlib import Path
@@ -20,6 +19,7 @@ for variable in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS", "
 
 import numpy as np
 
+from acceptance_metrics import MissionAcceptanceSpec, nominal_trackability_passed
 import audit_v9_scorecard as score
 import eval_v9_post_audit_ab as ab
 from closed_loop_metrics import sha256_file
@@ -138,7 +138,7 @@ def parity_check(pool, benchmark, episodes, snapshots, hydro):
     }
 
 
-def summarize(rows, arms, expected_cases, *, families=()):
+def summarize(rows, arms, expected_cases, *, families=(), spec: MissionAcceptanceSpec = MissionAcceptanceSpec()):
     grouped = {arm: {} for arm in arms}
     for row in rows:
         key = score.case_key(row)
@@ -157,37 +157,26 @@ def summarize(rows, arms, expected_cases, *, families=()):
         for arm in (*arms, MEAN3):
             pool_arms = PRIMARY if arm == MEAN3 else (arm,)
             data = [grouped[name][key] for name in pool_arms for key in keys]
-            entry = score.summarize_arm(data, energy)
+            entry = score.summarize_arm(data, energy, spec)
             entry["success_count"] = sum(bool(row["success"]) for row in data)
             entry["success_rate"] = entry["success_count"] / len(data)
             if bootstrap:
-                paired = {
-                    key: {score.RMSE: math.fsum(grouped[name][key][score.RMSE] for name in pool_arms)
-                          / len(pool_arms)}
-                    for key in keys
-                }
-                delta = score.paired_comparison(paired, grouped[D12])
-                clusters = defaultdict(list)
-                for key in keys:
-                    clusters[key[2]].append(paired[key][score.RMSE] - grouped[D12][key][score.RMSE])
-                # The same sign convention and summation as the bootstrap helper.
-                sums = [sum(1000.0 * x for x in values) for values in clusters.values()]
-                delta["worsened_clusters"] = sum(x > 0 for x in sums)
-                delta["tied_clusters"] = sum(x == 0 for x in sums)
-                delta["cluster_difference_mm"] = {
-                    name: total / len(clusters[name]) for name, total in zip(clusters, sums, strict=True)
-                }
-                entry["paired_vs_d12"] = delta
+                primary, *additional = pool_arms
+                entry["paired_vs_d12"] = score.paired_comparison(
+                    grouped[primary], grouped[D12], additional_arms=tuple(grouped[name] for name in additional),
+                )
             result[arm] = entry
         return result
 
     keys = sorted(ref_keys)
     return {
         "paired_cases_per_arm": expected_cases,
+        "acceptance_spec": spec.to_dict(),
         "bootstrap": {"cluster_field": "episode_name", "clusters": score.EXPECTED_CLUSTERS,
                       "n_boot": score.N_BOOT, "seed": score.BOOTSTRAP_SEED},
         "energy_note": "Normalized energy per meter uses commanded thrust as a proxy. Shipboard electrical consumption requires voltage and current sensors.",
-        "pooling": "Descriptive metrics pool all three policy-seed runs per case. Paired RMSE averages the three seed results within each case, then resamples route clusters.",
+        "pooling": "Descriptive metrics and bootstrapped peak percentiles pool all three policy-seed runs per case. "
+                   "Paired RMSE averages the three seed results within each case, then resamples route clusters.",
         "arms": scope(keys, bootstrap=True),
         "route_families": {family: scope([key for key in keys if grouped[D12][key]["maneuver"] == family],
                                         bootstrap=False) for family in families},
@@ -195,9 +184,12 @@ def summarize(rows, arms, expected_cases, *, families=()):
 
 
 def render(title, doc):
+    spec = MissionAcceptanceSpec(**doc.get("acceptance_spec", {}))
     lines = [f"# {title}", "", doc["energy_note"], "", doc["pooling"], "",
              "Paired differences use arm minus D12 in mm. Negative cluster differences indicate improvement. "
-             "The 95% percentile intervals use 10,000 paired draws over 12 route clusters, with seed 42.", ""]
+             "The 95% percentile intervals use 10,000 paired draws over 12 route clusters, with seed 42.", "",
+             f"Task completion requires at least {spec.min_task_completion_fraction:.2%} path completion. "
+             "Task and corridor rates use episodes with classifiable results. n/a indicates unavailable telemetry.", ""]
     if "parity" in doc:
         p = doc["parity"]
         lines.extend([f"Baseline archive reuse: **{'yes' if p['reused'] else 'no'}**. "
@@ -205,33 +197,47 @@ def render(title, doc):
                       f"{sum(row['passed'] for row in p['spot_checks'])}/18 parity rows passed.", ""])
     if "nominal_trackability" in doc:
         runs = doc["nominal_trackability"]
-        lines.extend([f"Nominal D12 trackability: **{sum(row['success'] and row['monotonic_projection_window_passed'] for row in runs)}/{len(runs)}** completed with valid monotonic-window traces, "
-                      f"{sum(row['solver_failures'] for row in runs)} solver failures.", ""])
+        passed = sum(nominal_trackability_passed(row, spec) for row in runs)
+        lines.extend([f"Nominal D12 trackability **{passed}/{len(runs)}** met the run, monotonic-window, and "
+                      f"{spec.min_nominal_completion_fraction:.2%} path-completion requirements. "
+                      f"Solver failures totaled {sum(row['solver_failures'] for row in runs)}.", ""])
 
     def table(entries):
         lines.extend([
-            "| Arm | Episodes | RMSE mm | Δ vs D12 mm [95% CI] | Clusters − / + / 0 | Peak P95 / P99 / max mm | >0.25 m s / % | >0.30 m s / % | >0.50 m s / % | Progress m | Norm. energy/m | Solver failures | Success % |",
-            "|---|---:|---:|---|---|---|---|---|---|---:|---:|---:|---:|",
+            "| Arm | Episodes | RMSE mm | RMSE Δ vs D12 [95% CI] | Clusters − / + / 0 | Peak P95 / P99 / max mm |"
+            " Peak P95 Δ [95% CI] | Peak P99 Δ [95% CI] | >0.25 m (s / %) | >0.30 m (s / %) | >0.50 m (s / %) |"
+            " Progress m | Norm. energy/m | Solver failures | Run completed % (<3m, 0 fail) | Task completed % |"
+            f" {score.corridor_label(spec)} | Path completion mean / min |",
+            "| --- |" + " ---: |" * 17,
         ])
         for arm, row in entries.items():
             if arm == ABLATION and len(entries) > 1:
                 continue
             delta = row.get("paired_vs_d12")
-            ci = "—" if delta is None else (
-                f"{delta['mean_difference_mm']:+.3f} [{delta['ci95_mm'][0]:+.3f}, {delta['ci95_mm'][1]:+.3f}]")
+            ci, p95_ci, p99_ci = (
+                "—" if delta is None else score.format_delta(delta, field, interval)
+                for field, interval in (("mean_difference_mm", "ci95_mm"), ("peak_p95_diff_mm", "peak_p95_ci95_mm"),
+                                        ("peak_p99_diff_mm", "peak_p99_ci95_mm"))
+            )
             counts = "—" if delta is None else (
                 f"{delta['improved_clusters']} / {delta['worsened_clusters']} / {delta['tied_clusters']}")
             peak = row["episode_cross_track_max_mm"]
             durations = " | ".join(
-                f"{x['mean_s']:.3f} / {x['episode_fraction_gt_zero']:.2%}"
+                f"{x['mean_s']:.3f} / {x['episode_fraction_gt_zero']:.2%}" if isinstance(x, dict) else "n/a"
                 for x in row["corridor_exceedance"].values()
             )
             lines.append(
                 f"| `{arm}` | {row['cases']} | {row['mean_episode_cross_track_rmse_mm']:.3f} | {ci} | {counts} | "
-                f"{peak['p95']:.3f} / {peak['p99']:.3f} / {peak['max']:.3f} | {durations} | "
+                f"{peak['p95']:.3f} / {peak['p99']:.3f} / {peak['max']:.3f} | {p95_ci} | {p99_ci} | {durations} | "
                 f"{row['mean_along_track_progress_m']:.3f} | {row['mean_energy_per_meter_speed_norm']:.4f} | "
-                f"{row['total_solver_failures']} | {row['success_rate']:.2%} |"
+                f"{row['total_solver_failures']} | {score.format_rate(row['run_completion_rate'])} | "
+                f"{score.format_rate(row.get('task_completion_rate'))} | "
+                f"{score.format_rate(row['corridor_compliance_rate'])} | "
+                f"{score.format_rate(row.get('mean_path_completion_fraction'))} / "
+                f"{score.format_rate(row.get('min_path_completion_fraction'))} |"
             )
+        lines.extend(score.render_excursion_table({arm: row for arm, row in entries.items()
+                                                  if arm != ABLATION or len(entries) == 1}))
         lines.append("")
 
     table(doc["arms"])
@@ -279,7 +285,7 @@ def main():
         source_files=[artifact(ab.LEARNING / name) for name in (
             Path(__file__).name, "eval_v9_post_audit_ab.py", "eval_horizon_ppo_v9_benchmark.py",
             "eval_robustness_ablation.py", "fusion_controller.py", "fusion_solver.py",
-            "maneuver_reference.py", "closed_loop_metrics.py", "audit_v9_scorecard.py",
+            "maneuver_reference.py", "closed_loop_metrics.py", "audit_v9_scorecard.py", "acceptance_metrics.py",
         )],
         manifest_plants=[artifact(Path(path)) for path in sorted({ep["plant_model_file"] for ep in episodes})],
         worker_count={"max_workers": MAX_WORKERS, "host_cpu_count": os.cpu_count(),

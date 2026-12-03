@@ -7,9 +7,10 @@ import csv
 import json
 import math
 import queue
+import sys
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import numpy as np
 import pytest
@@ -221,7 +222,9 @@ def test_active_energy_policy_matches_runner_defaults_and_artifacts() -> None:
 
     spec = importlib.util.spec_from_file_location("run_scheme_a_closed_loop", fusion.RUNNER)
     runner = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(runner)
+    # The archived runner prepends its learning directory during import.
+    with patch.object(sys, "path", sys.path.copy()):
+        spec.loader.exec_module(runner)
     args = runner.build_parser().parse_args([
         "--scenario", "pre_switch",
         "--out", "run",

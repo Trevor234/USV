@@ -177,6 +177,7 @@ def locked_arm():
 
 @pytest.mark.parametrize("name", benchmark.CASE_PATHS)
 @pytest.mark.parametrize("mode", benchmark.CASE_MODES)
+@pytest.mark.frozen_release_audit
 def test_native_case_smoke_records_projection_on_each_tick(name, mode, locked_arm):
     summary, trace = benchmark.run_case(name, mode, locked_arm, ticks=12)
     assert len(trace) == summary["ticks_executed"] == 12

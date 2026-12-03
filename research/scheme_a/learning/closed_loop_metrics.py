@@ -12,6 +12,7 @@ from typing import Any
 
 import numpy as np
 
+from acceptance_metrics import DEFAULT_CTE_THRESHOLDS_M, threshold_tag
 from dataset_builder import DT_S, extract_run, wrap_angle
 from gp_model import MultiChannelSparseGP
 
@@ -99,16 +100,34 @@ def run_checker(
     return passed, doc
 
 
+def _cte_durations(cte: np.ndarray, threshold: float, dt_s: float) -> dict[str, Any]:
+    tag = threshold_tag(threshold)
+    exceeds = cte > threshold
+    boundaries = np.flatnonzero(np.diff(exceeds, prepend=False, append=False))
+    run_lengths = boundaries[1::2] - boundaries[::2]
+    unrecovered = bool(exceeds.size and exceeds[-1])
+    recovered = run_lengths[:-1] if unrecovered else run_lengths
+    return {
+        f"cte_exceed_s_{tag}": float(exceeds.sum() * dt_s) if cte.size else float("nan"),
+        f"cte_max_cont_exceed_s_{tag}": (
+            float(run_lengths.max(initial=0) * dt_s) if cte.size else float("nan")
+        ),
+        f"cte_excursion_count_{tag}": int(run_lengths.size),
+        f"cte_recovery_max_s_{tag}": float(recovered.max() * dt_s) if recovered.size else None,
+        f"cte_recovery_median_s_{tag}": float(np.median(recovered) * dt_s) if recovered.size else None,
+        f"cte_unrecovered_{tag}": unrecovered,
+    }
+
+
 def path_polyline_metrics(
     states: np.ndarray,
     path_xy_psi: np.ndarray,
     profile_uvr: np.ndarray | None = None,
     *,
     dt_s: float = DT_S,
-    cte_thresholds_m: tuple[float, ...] = (0.25, 0.30, 0.50),
+    cte_thresholds_m: tuple[float, ...] = DEFAULT_CTE_THRESHOLDS_M,
 ) -> dict[str, Any]:
     """Compute geometric tracking, signed surge error, progress, and CTE durations."""
-    threshold_keys = {thr: f"cte_exceed_s_{thr:.2f}".replace(".", "") for thr in cte_thresholds_m}
     if len(states) == 0 or len(path_xy_psi) < 2:
         return {
             "samples": 0,
@@ -121,7 +140,8 @@ def path_polyline_metrics(
             "along_track_progress_m": 0.0,
             "path_length_m": 0.0,
             "completion_ratio": 0.0,
-            **{key: float("nan") for key in threshold_keys.values()},
+            **{key: value for thr in cte_thresholds_m
+               for key, value in _cte_durations(np.empty(0), thr, dt_s).items()},
         }
 
     pts = path_xy_psi[:, :2]
@@ -186,7 +206,7 @@ def path_polyline_metrics(
         "along_track_progress_m": float(progress_m),
         "path_length_m": float(total_len),
         "completion_ratio": float(comp),
-        **{key: float(np.sum(cte_arr > thr) * dt_s) for thr, key in threshold_keys.items()},
+        **{key: value for thr in cte_thresholds_m for key, value in _cte_durations(cte_arr, thr, dt_s).items()},
     }
 
 

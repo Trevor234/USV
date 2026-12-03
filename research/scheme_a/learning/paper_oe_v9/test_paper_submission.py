@@ -18,6 +18,7 @@ def evidence():
     return load_frozen_sources()
 
 
+@pytest.mark.frozen_release_audit
 def test_full_submission():
     report = audit_submission()
     assert report["status"] == "PASS", [row for row in report["checks"] if row["status"] == "FAIL"]

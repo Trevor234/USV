@@ -5,7 +5,7 @@ from __future__ import annotations
 import argparse
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass, replace
-from functools import cache
+from functools import cache, partial
 from itertools import product
 import json
 import math
@@ -14,6 +14,10 @@ import os
 from pathlib import Path
 from typing import NamedTuple
 
+from acceptance_metrics import (
+    DEFAULT_CTE_THRESHOLDS_M, MissionAcceptanceSpec, classify_episode_acceptance, nominal_trackability_passed,
+    path_completion_fraction,
+)
 import eval_v9_wo5_heldout as wo
 import numpy as np
 
@@ -269,7 +273,7 @@ def record_key(row):
     return row["arm"], row["profile"], row["regime"], row["episode_name"], row["seed"]
 
 
-def run_case(task, hydro):
+def run_case(task, hydro, *, acceptance_spec: MissionAcceptanceSpec = MissionAcceptanceSpec()):
     from calibrate_phase_b import _normalized_energy
     from closed_loop_metrics import path_polyline_metrics
     from usv_rl.dynamics import HydroParams
@@ -297,12 +301,17 @@ def run_case(task, hydro):
         ticks=task.route.ticks, contract_path=wo.ab.CONTRACT, plant_profile="nominal",
         actual_plant=build_plant(HydroParams(**contract["hydro"]), task.profile),
         arm_override=benchmark.BASE_C02_ARM, reference=reference, keep_trajectory=True,
-        keep_projection=nominal, **options,
+        keep_projection=nominal, acceptance_spec=acceptance_spec, **options,
     )
     states = row.pop("states_end")
     row.pop("u_exec")
     row.pop("gp_trust_beta_trace", None)
-    geometry = path_polyline_metrics(states, reference[0], reference[1][:, :3], dt_s=DT)
+    thresholds = (*DEFAULT_CTE_THRESHOLDS_M, acceptance_spec.corridor_threshold_m)
+    geometry = path_polyline_metrics(states, reference[0], reference[1][:, :3], dt_s=DT,
+                                     cte_thresholds_m=tuple(dict.fromkeys(thresholds)))
+    row["path_completion_fraction"] = path_completion_fraction(
+        row[wo.score.PROGRESS], validate_reference(task.route)["arc_length_m"],
+    )
     if nominal:
         projections = row.pop("projections")
         enabled, back, ahead = reference_window_options(contract)
@@ -315,29 +324,33 @@ def run_case(task, hydro):
         row["monotonic_projection_window_passed"] = bool(valid)
         row["projected_index_max"] = high
         row["projected_index_final"] = indices[-1] if indices else None
-        row["nominal_path_completion_fraction"] = min(
-            1.0, row[wo.score.PROGRESS] / validate_reference(task.route)["arc_length_m"],
-        )
-    return {
+        row["nominal_path_completion_fraction"] = row["path_completion_fraction"]
+    result = {
         **{key: benchmark._finite_or_none(value) if isinstance(value, float) else value
            for key, value in row.items()},
         "profile": task.profile, "plant_profile": task.profile, "regime": task.regime,
         "split": "unseen_acceptance", "route_family": task.route.family, "worker_pid": os.getpid(),
         "success": row["success"] and row["ticks_executed"] == task.route.ticks,
         wo.score.ENERGY: _normalized_energy(row, **hydro),
-        **{field: benchmark._finite_or_none(geometry[field]) for field in wo.score.DURATION_FIELDS},
+        **{key: benchmark._finite_or_none(value) if isinstance(value, float) else value
+           for key, value in geometry.items() if key.startswith("cte_")},
     }
+    result.update(classify_episode_acceptance(result, acceptance_spec))
+    return result
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out", type=Path, default=wo.OUT)
     parser.add_argument("--workers", type=int, default=wo.MAX_WORKERS)
+    parser.add_argument("--acceptance-spec", type=Path)
     args = parser.parse_args()
     if not 1 <= args.workers <= min(wo.MAX_WORKERS, len(os.sched_getaffinity(0))):
         parser.error("worker count exceeds the 12-worker or CPU-affinity cap")
     from calibrate_phase_b import hydro_params
 
+    spec = MissionAcceptanceSpec.from_json(args.acceptance_spec) if args.acceptance_spec else MissionAcceptanceSpec()
+    worker = partial(run_case, acceptance_spec=spec)
     benchmark = wo.ab._load_benchmark()
     out = wo.score.prepare_output_dir(args.out)
     snapshots, provenance = wo.locked_inputs(out, benchmark)
@@ -345,8 +358,9 @@ def main():
     provenance["source_files"] = [wo.artifact(wo.ab.LEARNING / name) for name in (
         Path(__file__).name, "eval_v9_wo5_heldout.py", "eval_v9_post_audit_ab.py",
         "eval_horizon_ppo_v9_benchmark.py", "eval_robustness_ablation.py", "fusion_controller.py",
-        "fusion_solver.py", "closed_loop_metrics.py", "audit_v9_scorecard.py",
+        "fusion_solver.py", "closed_loop_metrics.py", "audit_v9_scorecard.py", "acceptance_metrics.py",
     )]
+    provenance["acceptance_spec"] = spec.to_dict()
     robustness = benchmark.robustness
     tasks = task_schedule(snapshots)
     manifest = robustness._read_json(robustness.SPLIT_MANIFEST)["episodes"]
@@ -358,14 +372,14 @@ def main():
     progress = out / "unseen_acceptance_progress.jsonl"
     with ProcessPoolExecutor(max_workers=args.workers, mp_context=multiprocessing.get_context("spawn"),
                              initializer=wo.ab._load_benchmark) as pool:
-        nominal = list(pool.map(run_case, nominal_tasks, [hydro] * len(nominal_tasks)))
-        if any(not row["success"] or not row["monotonic_projection_window_passed"] for row in nominal):
+        nominal = list(pool.map(worker, nominal_tasks, [hydro] * len(nominal_tasks)))
+        if any(not nominal_trackability_passed(row, spec) for row in nominal):
             wo.score.write_artifact(out / "unseen_nominal_failure.json", json.dumps(nominal, indent=2))
             raise ValueError("Nominal D12 trackability failed")
-        rows = benchmark._run_resumable(pool, progress, tasks, run_case, record_key, provenance, hydro)
+        rows = benchmark._run_resumable(pool, progress, tasks, worker, record_key, provenance, hydro)
     provenance["worker_count"] = {"max_workers": args.workers, "host_cpu_count": os.cpu_count(),
                                   "observed_worker_pids": sorted({row["worker_pid"] for row in rows})}
-    doc = wo.summarize(rows, ARMS, 108, families=FAMILIES)
+    doc = wo.summarize(rows, ARMS, 108, families=FAMILIES, spec=spec)
     doc.update(provenance=provenance, progress=wo.artifact(progress), nominal_trackability=nominal,
                reference_geometry=geometry, disturbance_noise=DISTURBANCES, plant_mismatch_scales=PLANT_SCALES,
                seed_range=[SEED_BASE, SEED_BASE + 107])

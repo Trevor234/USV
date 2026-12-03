@@ -95,9 +95,26 @@ def test_native_d12_hairpin_smoke(benchmark):
     row = unseen.run_case(nominal, hydro)
     assert row["success"] and row["solver_failures"] == 0
     assert row["monotonic_projection_window_passed"]
-    assert row["nominal_path_completion_fraction"] > 0.85
+    assert row["nominal_path_completion_fraction"] == row["path_completion_fraction"]
+    assert unseen.nominal_trackability_passed(row, unseen.MissionAcceptanceSpec())
     disturbed = unseen.Task(unseen.ROUTES[1], unseen.SEED_BASE + 15, "M3_cross_coupled",
                             "U3_gust_rtk", wo.D12, str(snapshots[wo.D12]))
     row = unseen.run_case(disturbed, hydro)
     assert row["ticks_executed"] == disturbed.route.ticks
     assert row["all_finite"] and row[wo.score.ENERGY] > 0.0
+    assert row["run_completed"]
+    assert row["path_completion_fraction"] == pytest.approx(min(
+        1.0, row[wo.score.PROGRESS] / unseen.validate_reference(disturbed.route)["arc_length_m"],
+    ))
+    assert "nominal_path_completion_fraction" not in row
+    assert "cte_unrecovered_030" in row
+
+
+@pytest.mark.parametrize("success, monotonic, completion, passed", [
+    (True, True, 0.97999, False), (True, True, 0.98, True),
+    (False, True, 1.0, False), (True, False, 1.0, False),
+])
+def test_nominal_trackability_requires_completion_and_valid_trace(success, monotonic, completion, passed):
+    row = {"success": success, "monotonic_projection_window_passed": monotonic,
+           "nominal_path_completion_fraction": completion}
+    assert unseen.nominal_trackability_passed(row, unseen.MissionAcceptanceSpec()) is passed
