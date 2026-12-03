@@ -15,10 +15,28 @@ from pathlib import Path
 
 import numpy as np
 
-DEFAULT_LIB_PATH = os.environ.get(
-    "USV_ACADOS_LIB",
-    "/home/trevor/usv_scheme_a_wt/install/scheme_a/usv_acados/lib/libusv_acados_backend.so",
-)
+def resolve_default_lib_path() -> str:
+    override = os.environ.get("USV_ACADOS_LIB")
+    if override:
+        return override
+
+    lib_name = "libusv_acados_backend.so"
+    local_path = Path(__file__).resolve().parents[3] / "install/scheme_a/usv_acados/lib" / lib_name
+    if local_path.is_file():
+        return str(local_path)
+
+    for var in ("AMENT_PREFIX_PATH", "COLCON_PREFIX_PATH", "CMAKE_PREFIX_PATH"):
+        for prefix in os.environ.get(var, "").split(os.pathsep):
+            if not prefix:
+                continue
+            for lib_dir in ("lib", "usv_acados/lib"):
+                candidate = Path(prefix) / lib_dir / lib_name
+                if candidate.is_file():
+                    return str(candidate)
+    return str(local_path)
+
+
+DEFAULT_LIB_PATH = resolve_default_lib_path()
 N = 20
 DT = 0.2
 OBS_COLS = N + 1
@@ -36,6 +54,10 @@ class FusionSolverError(RuntimeError):
     """求解器返回非零状态或 C++ 侧抛出异常。"""
 
 
+class FusionSolverAbiError(RuntimeError):
+    """The loaded library lacks a required native solver symbol."""
+
+
 class FusionSolver:
     """一个独占的 dynamic 模型求解器实例（含热启动链）。"""
 
@@ -46,6 +68,7 @@ class FusionSolver:
         upper: float = 25.0,
         max_delta: float = 16.0,
         lib_path: str | None = None,
+        require_solve_v2: bool = False,
     ) -> None:
         arr = np.ascontiguousarray(np.asarray(p_global, dtype=np.float64).reshape(-1))
         if arr.size == 30:
@@ -55,6 +78,10 @@ class FusionSolver:
         if not np.all(np.isfinite(arr)):
             raise ValueError("p_global 含非有限值")
         self._lib = _load_lib(lib_path)
+        self.lib_path = Path(self._lib._name).resolve()
+        self.supports_solve_v2 = hasattr(self._lib, "p1_fusion_solve_v2")
+        if require_solve_v2 and not self.supports_solve_v2:
+            raise FusionSolverAbiError(f"{self.lib_path} lacks p1_fusion_solve_v2")
         self._handle = ctypes.c_void_p()
         rc = self._lib.p1_fusion_create_v2(
             arr.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
@@ -70,7 +97,9 @@ class FusionSolver:
 
     # ------------------------------------------------------------------
     @classmethod
-    def from_contract(cls, contract_path: Path, lib_path: str | None = None) -> "FusionSolver":
+    def from_contract(
+        cls, contract_path: Path, lib_path: str | None = None, require_solve_v2: bool = False,
+    ) -> "FusionSolver":
         """Pack hydrodynamics, weights, and drag feedforward from contract.json."""
         doc = json.loads(Path(contract_path).read_text(encoding="utf-8"))
         hydro = doc.get("hydro")
@@ -96,7 +125,10 @@ class FusionSolver:
         t_min = float(doc.get("command_min_n", -25.0))
         dt = float(doc.get("dt", DT))
         d_t_max = float(doc.get("backend_rate_n_s", 80.0))
-        return cls(p_global, lower=t_min, upper=t_max, max_delta=d_t_max * dt, lib_path=lib_path)
+        return cls(
+            p_global, lower=t_min, upper=t_max, max_delta=d_t_max * dt, lib_path=lib_path,
+            require_solve_v2=require_solve_v2,
+        )
 
     # ------------------------------------------------------------------
     def solve(
@@ -111,6 +143,8 @@ class FusionSolver:
         """Solve one tick with an optional (N+1,) path tangent in radians."""
         if self._closed:
             raise FusionSolverError("solver 已关闭")
+        if chi_path is not None and not self.supports_solve_v2:
+            raise FusionSolverAbiError(f"{self.lib_path} lacks p1_fusion_solve_v2")
         st = np.ascontiguousarray(np.asarray(state6, dtype=np.float64).reshape(-1))
         if st.size != 6:
             raise ValueError(f"state6 必须是 6 维，实际 {st.size}")
@@ -135,9 +169,7 @@ class FusionSolver:
             if tangent.shape != (OBS_COLS,) or not np.all(np.isfinite(tangent)):
                 raise ValueError(f"chi_path must have shape ({OBS_COLS},) and be finite")
             tangent = np.ascontiguousarray(tangent)
-            solve = getattr(self._lib, "p1_fusion_solve_v2", None)
-            if solve is None:
-                raise FusionSolverError("p1_fusion_solve: loaded library lacks p1_fusion_solve_v2")
+            solve = self._lib.p1_fusion_solve_v2
             tangent_args = (tangent.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),)
         out_u0 = (ctypes.c_double * 2)()
         out_ms = ctypes.c_double(0.0)
@@ -247,7 +279,9 @@ class FusionSolver:
 
 
 def _load_lib(lib_path: str | None) -> ctypes.CDLL:
-    path = Path(lib_path or DEFAULT_LIB_PATH)
+    if lib_path is None:
+        lib_path = os.environ.get("USV_ACADOS_LIB")
+    path = Path(lib_path or DEFAULT_LIB_PATH).resolve()
     if not path.is_file():
         raise FileNotFoundError(
             f"未找到融合求解器库 {path}；先执行 colcon build 构建 usv_acados，"

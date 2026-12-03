@@ -24,6 +24,8 @@ from typing import Any
 
 import numpy as np
 
+from fusion_solver import FusionSolverAbiError
+
 N_HORIZON = 20
 DT = 0.2
 YAW_RATE_CONSISTENCY_MODES = ("legacy", "derived_from_psi", "bounded_soft")
@@ -1070,6 +1072,10 @@ class FusionController:
         decouple_path_tangent: bool = True,
         horizon_config: HorizonShapingConfig | None = None,
     ) -> None:
+        if decouple_path_tangent and getattr(solver, "supports_solve_v2", None) is False:
+            raise FusionSolverAbiError(
+                f"{getattr(solver, 'lib_path', '<unknown>')} lacks p1_fusion_solve_v2"
+            )
         self.solver = solver
         self.decouple_path_tangent = decouple_path_tangent
         self.horizon_config = horizon_config

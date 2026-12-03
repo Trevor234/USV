@@ -1,3 +1,4 @@
+import ctypes
 import json
 from pathlib import Path
 from unittest.mock import Mock
@@ -6,13 +7,90 @@ import numpy as np
 import pytest
 
 import fusion_env
+import fusion_solver
 from fusion_controller import (
     FusionController, build_gp_rollout_guess, compute_same_basis_residual_diff,
     evaluate_gp_horizon_with_ood,
 )
-from fusion_solver import DEFAULT_LIB_PATH, FusionSolver, FusionSolverError
+from fusion_solver import DEFAULT_LIB_PATH, FusionSolver, FusionSolverAbiError, FusionSolverError
 from gp_model import MultiChannelSparseGP, SparseChannelGP
 from usv_rl.dynamics import HydroParams
+
+
+def test_resolve_default_lib_path_priority(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        fusion_solver, "__file__", str(tmp_path / "research/scheme_a/learning/fusion_solver.py"),
+    )
+    monkeypatch.delenv("USV_ACADOS_LIB", raising=False)
+    lib_name = "libusv_acados_backend.so"
+    local_path = tmp_path / "install/scheme_a/usv_acados/lib" / lib_name
+    for var in ("AMENT_PREFIX_PATH", "COLCON_PREFIX_PATH", "CMAKE_PREFIX_PATH"):
+        monkeypatch.setenv(var, str(tmp_path / var))
+    assert fusion_solver.resolve_default_lib_path() == str(local_path)
+
+    candidates = [
+        tmp_path / "CMAKE_PREFIX_PATH/lib" / lib_name,
+        tmp_path / "COLCON_PREFIX_PATH/usv_acados/lib" / lib_name,
+        tmp_path / "AMENT_PREFIX_PATH/lib" / lib_name,
+        local_path,
+    ]
+    for candidate in candidates:
+        candidate.parent.mkdir(parents=True)
+        candidate.touch()
+        assert fusion_solver.resolve_default_lib_path() == str(candidate)
+
+    override = str(tmp_path / ".." / lib_name)
+    monkeypatch.setenv("USV_ACADOS_LIB", override)
+    assert fusion_solver.resolve_default_lib_path() == override
+    monkeypatch.setenv("USV_ACADOS_LIB", "")
+    assert fusion_solver.resolve_default_lib_path() == str(local_path)
+
+
+def test_mocked_legacy_solver_abi_guard(tmp_path, monkeypatch):
+    from calibrate_phase_b import E2_V2
+    from eval_robustness_ablation import GP_POOLED
+    from horizon_ppo_v9 import HorizonFusionEnv
+
+    lib_path = tmp_path / "legacy.so"
+    lib_path.touch()
+    legacy = Mock(spec=[
+        "p1_fusion_create_v2", "p1_fusion_destroy", "p1_fusion_solve",
+        "p1_fusion_get_prediction", "p1_fusion_set_anchor", "p1_fusion_accept",
+        "p1_fusion_reset_warmstart", "p1_fusion_has_warmstart", "p1_fusion_last_error",
+    ])
+    legacy._name = str(lib_path)
+    monkeypatch.setattr(ctypes, "CDLL", Mock(return_value=legacy))
+
+    def create(*args):
+        ctypes.cast(args[-1], ctypes.POINTER(ctypes.c_void_p))[0] = 1
+        return 0
+
+    legacy.p1_fusion_create_v2.side_effect = create
+    monkeypatch.setenv("USV_ACADOS_LIB", str(lib_path))
+    with pytest.raises(FusionSolverAbiError, match="p1_fusion_solve_v2") as error:
+        FusionSolver(np.zeros(31), require_solve_v2=True)
+    assert str(lib_path) in str(error.value)
+    assert not isinstance(error.value, FusionSolverError)
+
+    with pytest.raises(FusionSolverAbiError, match="p1_fusion_solve_v2"):
+        HorizonFusionEnv(
+            contract_path=E2_V2, gp_snapshot=GP_POOLED, solver_lib=str(lib_path),
+            decouple_path_tangent=True,
+        )
+    legacy.p1_fusion_create_v2.assert_not_called()
+
+    with FusionSolver(np.zeros(31), lib_path=str(lib_path)) as solver:
+        assert solver.supports_solve_v2 is False
+        with pytest.raises(FusionSolverAbiError, match="p1_fusion_solve_v2") as error:
+            FusionController(solver, decouple_path_tangent=True)
+        assert str(lib_path) in str(error.value)
+        FusionController(solver, decouple_path_tangent=False)
+        with pytest.raises(FusionSolverAbiError, match="p1_fusion_solve_v2"):
+            solver.solve(
+                np.zeros(6), np.zeros((6, 21)), np.zeros((3, 21)), (0.0, 0.0), 0.0,
+                chi_path=np.zeros(21),
+            )
+    legacy.p1_fusion_solve.assert_not_called()
 
 
 @pytest.fixture

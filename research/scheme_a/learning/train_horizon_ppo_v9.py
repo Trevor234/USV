@@ -15,6 +15,7 @@ for _var in (
     os.environ[_var] = "1"
 
 import argparse
+from contextlib import ExitStack
 from dataclasses import replace
 import hashlib
 import json
@@ -30,6 +31,7 @@ from stable_baselines3.common.monitor import Monitor
 from stable_baselines3.common.vec_env import DummyVecEnv, SubprocVecEnv, VecNormalize
 
 from calibrate_phase_b import E2_V2
+from closed_loop_metrics import sha256_file
 from eval_robustness_ablation import GP_POOLED
 import fusion_controller
 import horizon_ppo_v9
@@ -123,7 +125,7 @@ def _evaluate_horizon_schedule(
     n_episodes: int,
     model=None,
 ) -> dict:
-    """Evaluate reward, CTE RMSE and peaks, corridor exceedance, and progress on one schedule."""
+    """Evaluate tracking, reward, and solver failures on one schedule."""
     eval_env.training = False
     eval_env.norm_reward = False
     eval_env.env_method("reset_eval_cycle")
@@ -141,6 +143,7 @@ def _evaluate_horizon_schedule(
     cur_peak_m = 0.0
     cur_exceed_count = 0
     cur_len = 0
+    solver_failures = 0
     while len(ep_rews) < n_episodes:
         if model is None:
             actions = np.zeros((eval_env.num_envs, ACTION_V9_DIM), dtype=np.float32)
@@ -155,6 +158,7 @@ def _evaluate_horizon_schedule(
         cur_exceed_count += int(abs_ct_m > 0.30)
         cur_len += 1
         if bool(dones[0]):
+            solver_failures += int(info["solver_failures"])
             ep_rews.append(cur_rew)
             ep_ctes_mm.append(math.sqrt(sum(cur_ct2) / max(1, len(cur_ct2))) * 1000.0)
             ep_peaks_mm.append(cur_peak_m * 1000.0)
@@ -177,6 +181,7 @@ def _evaluate_horizon_schedule(
         "mean_prog_m": float(np.mean(ep_progs_m)),
         "mean_ep_length": float(np.mean(ep_lens)),
         "success_rate": float(np.mean(ep_succs)),
+        "solver_failures": solver_failures,
     }
 
 
@@ -349,6 +354,7 @@ def train_seed(
     corridor_hinge_thresh_m: float = 0.20,
     unused_yaw_rate_action_weight: float = 0.0,
     decouple_path_tangent: bool = True,
+    solver_lib: str | None = None,
 ) -> dict:
     t0 = time.monotonic()
     contract_path = Path(contract_path)
@@ -365,6 +371,7 @@ def train_seed(
         corridor_hinge_thresh_m=corridor_hinge_thresh_m,
         unused_yaw_rate_action_weight=unused_yaw_rate_action_weight,
         decouple_path_tangent=decouple_path_tangent,
+        solver_lib=solver_lib,
     )
     root = ((out_root or DEFAULT_OUT_ROOT) / f"{run_prefix}_s{seed}").resolve()
     if root.is_relative_to(WORKDIR_D.resolve()) or root.is_relative_to(Path("/home/trevor/usv_scheme_a_wt").resolve()):
@@ -389,71 +396,80 @@ def train_seed(
         flush=True,
     )
 
-    train_fns = [
-        make_horizon_env(seed, rank=i, contract_path=contract_path, **env_options)
-        for i in range(n_envs)
-    ]
-    raw_train = SubprocVecEnv(train_fns, start_method="spawn") if n_envs > 1 else DummyVecEnv(train_fns)
-    train_env = SymmetricVecNormalizeV3(raw_train, norm_obs=True, norm_reward=True, clip_obs=10.0)
+    with ExitStack() as envs:
+        eval_seed = 900_000 + seed * 100
+        eval_schedule = build_deterministic_eval_schedule(eval_seed, n_episodes=n_eval_episodes)
+        raw_eval = DummyVecEnv([
+            make_horizon_env(
+                eval_seed, rank=0, eval_schedule=eval_schedule, contract_path=contract_path, **env_options,
+            ),
+        ])
+        envs.callback(raw_eval.close)
+        eval_env = SymmetricVecNormalizeV3(raw_eval, norm_obs=True, norm_reward=False, clip_obs=10.0)
+        eval_env.training = False
+        native_solver_path = eval_env.get_attr("solver", indices=0)[0].lib_path
+        native_solver = {"path": str(native_solver_path), "sha256": sha256_file(native_solver_path)}
 
-    eval_seed = 900_000 + seed * 100
-    eval_schedule = build_deterministic_eval_schedule(eval_seed, n_episodes=n_eval_episodes)
-    raw_eval = DummyVecEnv([
-        make_horizon_env(
-            eval_seed, rank=0, eval_schedule=eval_schedule, contract_path=contract_path, **env_options,
-        ),
-    ])
-    eval_env = SymmetricVecNormalizeV3(raw_eval, norm_obs=True, norm_reward=False, clip_obs=10.0)
-    eval_env.training = False
+        d12_eval = _evaluate_horizon_schedule(eval_env, n_eval_episodes, model=None)
+        if d12_eval["solver_failures"] > 0:
+            raise RuntimeError(
+                f"D12 baseline evaluation recorded {d12_eval['solver_failures']} solver failures "
+                f"with {native_solver_path}"
+            )
+        min_eval_prog_m = float(d12_eval["mean_prog_m"] - 0.35)
+        print(
+            f"D12 4-D eval baseline ({n_eval_episodes} eps): cte={d12_eval['mean_cte_mm']:.3f}mm "
+            f"prog={d12_eval['mean_prog_m']:.2f}m (min_eval_prog_m={min_eval_prog_m:.2f}m) "
+            f"rew={d12_eval['mean_reward']:.2f} peak_cte_p95_mm={d12_eval['peak_cte_p95_mm']:.3f}",
+            flush=True,
+        )
 
-    d12_eval = _evaluate_horizon_schedule(eval_env, n_eval_episodes, model=None)
-    min_eval_prog_m = float(d12_eval["mean_prog_m"] - 0.35)
-    print(
-        f"D12 4-D eval baseline ({n_eval_episodes} eps): cte={d12_eval['mean_cte_mm']:.3f}mm "
-        f"prog={d12_eval['mean_prog_m']:.2f}m (min_eval_prog_m={min_eval_prog_m:.2f}m) "
-        f"rew={d12_eval['mean_reward']:.2f} peak_cte_p95_mm={d12_eval['peak_cte_p95_mm']:.3f}",
-        flush=True,
-    )
+        train_fns = [
+            make_horizon_env(seed, rank=i, contract_path=contract_path, **env_options)
+            for i in range(n_envs)
+        ]
+        raw_train = SubprocVecEnv(train_fns, start_method="spawn") if n_envs > 1 else DummyVecEnv(train_fns)
+        envs.callback(raw_train.close)
+        train_env = SymmetricVecNormalizeV3(raw_train, norm_obs=True, norm_reward=True, clip_obs=10.0)
 
-    callback = SyncVecNormalizeHorizonEvalCallback(
-        eval_env,
-        train_env=train_env,
-        best_dir=best_dir,
-        best_cte_dir=best_cte_dir,
-        best_balanced_dir=best_balanced_dir,
-        log_path=root / "eval_logs",
-        eval_freq=max(1, eval_freq_steps // n_envs),
-        n_eval_episodes=n_eval_episodes,
-        d12_eval_cte_mm=d12_eval["mean_cte_mm"],
-        d12_eval_peak_p95_mm=d12_eval["peak_cte_p95_mm"],
-        min_eval_prog_m=min_eval_prog_m,
-        verbose=1,
-    )
+        callback = SyncVecNormalizeHorizonEvalCallback(
+            eval_env,
+            train_env=train_env,
+            best_dir=best_dir,
+            best_cte_dir=best_cte_dir,
+            best_balanced_dir=best_balanced_dir,
+            log_path=root / "eval_logs",
+            eval_freq=max(1, eval_freq_steps // n_envs),
+            n_eval_episodes=n_eval_episodes,
+            d12_eval_cte_mm=d12_eval["mean_cte_mm"],
+            d12_eval_peak_p95_mm=d12_eval["peak_cte_p95_mm"],
+            min_eval_prog_m=min_eval_prog_m,
+            verbose=1,
+        )
 
-    model = PPO(
-        EquivariantHorizonPolicy,
-        train_env,
-        learning_rate=linear_floor_schedule(learning_rate, floor_frac=lr_floor_frac),
-        n_steps=n_steps,
-        batch_size=batch_size,
-        n_epochs=n_epochs,
-        gamma=0.99,
-        gae_lambda=0.95,
-        clip_range=clip_range,
-        ent_coef=ent_coef,
-        vf_coef=0.5,
-        max_grad_norm=0.5,
-        seed=seed,
-        device=resolved_device,
-        policy_kwargs={
-            "net_arch": {"pi": [128, 128], "vf": [128, 128]},
-            "activation_fn": torch.nn.Tanh,
-            "log_std_init": log_std_init,
-        },
-        verbose=1,
-    )
+        model = PPO(
+            EquivariantHorizonPolicy,
+            train_env,
+            learning_rate=linear_floor_schedule(learning_rate, floor_frac=lr_floor_frac),
+            n_steps=n_steps,
+            batch_size=batch_size,
+            n_epochs=n_epochs,
+            gamma=0.99,
+            gae_lambda=0.95,
+            clip_range=clip_range,
+            ent_coef=ent_coef,
+            vf_coef=0.5,
+            max_grad_norm=0.5,
+            seed=seed,
+            device=resolved_device,
+            policy_kwargs={
+                "net_arch": {"pi": [128, 128], "vf": [128, 128]},
+                "activation_fn": torch.nn.Tanh,
+                "log_std_init": log_std_init,
+            },
+            verbose=1,
+        )
 
-    try:
         model.learn(total_timesteps=total_steps, callback=callback, progress_bar=False)
         model.save(final_dir / "model.zip")
         train_env.save(final_dir / "vecnormalize.pkl")
@@ -479,22 +495,20 @@ def train_seed(
                 {"seed": seed, "best_eval_cte_mm": callback.best_balanced_cte_mm, "total_steps": total_steps},
                 horizon_config=horizon_config,
             )
-    finally:
-        train_env.close()
-        eval_env.close()
-
     summary = {
         "seed": seed,
         "run_prefix": run_prefix,
         "contract_path": str(contract_path),
         "contract_sha256": contract_sha256,
         "contract_lead_s": contract_lead_s,
+        "native_solver": native_solver,
         "total_steps": total_steps,
         "wall_time_s": round(time.monotonic() - t0, 2),
         "d12_eval_cte_mm": d12_eval["mean_cte_mm"],
         "d12_eval_peak_p95_mm": d12_eval["peak_cte_p95_mm"],
         "d12_eval_prog_m": d12_eval["mean_prog_m"],
         "d12_eval_reward": d12_eval["mean_reward"],
+        "d12_eval_solver_failures": d12_eval["solver_failures"],
         "min_eval_prog_m": min_eval_prog_m,
         "yaw_rate_consistency_mode": horizon_config.yaw_rate_consistency_mode,
         "max_yaw_rate_inconsistency_radps": horizon_config.max_yaw_rate_inconsistency_radps,
@@ -520,6 +534,7 @@ def main() -> int:
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--run-prefix", default="v9r5_horizon")
     parser.add_argument("--contract", type=Path, default=DEFAULT_CONTRACT)
+    parser.add_argument("--solver-lib", help="Path to libusv_acados_backend.so")
     parser.add_argument("--total-steps", type=int, default=393_216)
     parser.add_argument("--n-envs", type=int, default=16)
     parser.add_argument("--learning-rate", type=float, default=3.0e-4)
@@ -540,6 +555,7 @@ def main() -> int:
         seed=args.seed,
         run_prefix=args.run_prefix,
         contract_path=args.contract,
+        solver_lib=args.solver_lib,
         total_steps=args.total_steps,
         n_envs=args.n_envs,
         learning_rate=args.learning_rate,

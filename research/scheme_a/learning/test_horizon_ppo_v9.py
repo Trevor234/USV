@@ -5,6 +5,11 @@ from dataclasses import replace
 import hashlib
 import json
 import os
+from pathlib import Path
+import subprocess
+import sys
+from textwrap import dedent
+from unittest.mock import DEFAULT, Mock
 
 import numpy as np
 import pytest
@@ -19,6 +24,7 @@ from fusion_controller import (
     HorizonShapingConfig, WorldFrameDOB, WorldFrameDOBConfig, mirror_horizon_action_z2,
     build_frozen_reference, wrap_angle,
 )
+from fusion_solver import DEFAULT_LIB_PATH, FusionSolverAbiError, FusionSolverError
 
 CONTRACT = E2_V2
 from horizon_ppo_v9 import (
@@ -48,6 +54,115 @@ from horizon_ppo_v9 import (
 )
 from ppo_proposal_node import reference_arcs_and_curvature
 from usv_rl.dynamics import HydroParams
+
+
+def test_horizon_fusion_env_2a_default_native_solver_in_subprocess():
+    learning_dir = Path(__file__).resolve().parent
+    worktree = learning_dir.parents[2]
+    child_env = os.environ.copy()
+    child_env.pop("USV_ACADOS_LIB", None)
+    child_env["PYTHONPATH"] = os.pathsep.join(
+        filter(None, (str(learning_dir), child_env.get("PYTHONPATH")))
+    )
+    script = dedent("""\
+        from dataclasses import replace
+        from pathlib import Path
+
+        import numpy as np
+
+        from calibrate_phase_b import E2_V2
+        from eval_robustness_ablation import GP_POOLED
+        from horizon_ppo_v9 import ACTION_V9_DIM, DEFAULT_HORIZON_V9_CONFIG, HorizonFusionEnv
+
+        env = HorizonFusionEnv(
+            contract_path=E2_V2,
+            gp_snapshot=GP_POOLED,
+            horizon_config=replace(
+                DEFAULT_HORIZON_V9_CONFIG, yaw_rate_consistency_mode="derived_from_psi",
+            ),
+            decouple_path_tangent=True,
+        )
+        try:
+            expected_dir = Path.cwd() / "install/scheme_a/usv_acados/lib"
+            loaded_path = env.solver.lib_path.resolve()
+            assert str(loaded_path).startswith(f"{expected_dir}/"), loaded_path
+            env.reset(seed=42)
+            for tick in range(3):
+                _, _, _, _, info = env.step(np.zeros(ACTION_V9_DIM, dtype=np.float32))
+                assert info["solver_ok"] is True, (tick, info)
+                assert info["solver_failures"] == 0, (tick, info)
+        finally:
+            env.close()
+    """)
+    proc = subprocess.run(
+        [sys.executable, "-c", script], cwd=worktree, env=child_env,
+        capture_output=True, text=True, timeout=60,
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+
+
+def test_horizon_fusion_env_rejects_real_legacy_solver_on_init():
+    legacy_lib = Path(
+        "/home/trevor/usv_scheme_a_wt/install/scheme_a/usv_acados/lib/libusv_acados_backend.so"
+    )
+    if not legacy_lib.is_file():
+        pytest.skip(f"Legacy solver unavailable at {legacy_lib}")
+    with pytest.raises(FusionSolverAbiError, match="p1_fusion_solve_v2") as error:
+        HorizonFusionEnv(
+            contract_path=E2_V2, gp_snapshot=GP_POOLED, solver_lib=str(legacy_lib),
+            decouple_path_tangent=True,
+        )
+    assert str(legacy_lib.resolve()) in str(error.value)
+
+
+@pytest.mark.parametrize("limit", [0, -1, 1.5, True])
+def test_horizon_fusion_env_validates_solver_failure_limit(limit):
+    with pytest.raises(ValueError, match="max_consecutive_solver_failures"):
+        HorizonFusionEnv(
+            contract_path=E2_V2, gp_snapshot=GP_POOLED, max_consecutive_solver_failures=limit,
+        )
+
+
+def test_horizon_fusion_env_consecutive_solver_failure_guard(monkeypatch):
+    env = HorizonFusionEnv(
+        contract_path=E2_V2, gp_snapshot=GP_POOLED, max_consecutive_solver_failures=2,
+    )
+    numerical_error = FusionSolverError("injected numerical failure")
+    solve = Mock(
+        wraps=env.solver.solve,
+        side_effect=[numerical_error, DEFAULT, numerical_error, numerical_error],
+    )
+    monkeypatch.setattr(env.solver, "solve", solve)
+    action = np.zeros(ACTION_V9_DIM, dtype=np.float32)
+    try:
+        env.reset(seed=42)
+        info = env.step(action)[-1]
+        assert info["solver_ok"] is False and info["solver_failures"] == 1
+        assert env._consecutive_solver_failures == 1
+
+        info = env.step(action)[-1]
+        assert info["solver_ok"] is True and info["solver_failures"] == 1
+        assert env._consecutive_solver_failures == 0
+
+        info = env.step(action)[-1]
+        assert info["solver_ok"] is False and info["solver_failures"] == 2
+        assert env._consecutive_solver_failures == 1
+        tick = env.step_count
+        with pytest.raises(RuntimeError, match="2 consecutive ticks") as error:
+            env.step(action)
+        assert error.value.__cause__ is numerical_error
+        assert env.step_count == tick
+        env.reset(seed=42)
+        assert env._consecutive_solver_failures == 0
+
+        abi_error = FusionSolverAbiError("injected ABI failure")
+        solve.side_effect = abi_error
+        with pytest.raises(FusionSolverAbiError) as error:
+            env.step(action)
+        assert error.value is abi_error
+        assert env._consecutive_solver_failures == 0
+    finally:
+        env.close()
 
 
 def _sample_path():
@@ -555,8 +670,16 @@ def test_train_seed_dual_checkpoint_export_smoke(tmp_path):
         n_eval_episodes=2,
         device="cpu",
         out_root=tmp_path,
+        solver_lib=DEFAULT_LIB_PATH,
     )
     assert summary["contract_sha256"] == EXPECTED_E2_V2_SHA256
+    lib_path = Path(DEFAULT_LIB_PATH).resolve()
+    assert summary["native_solver"] == {
+        "path": str(lib_path),
+        "sha256": hashlib.sha256(lib_path.read_bytes()).hexdigest(),
+    }
+    assert summary["d12_eval_solver_failures"] == 0
+    assert json.loads((tmp_path / "smoke_r3_s7/train_summary.json").read_text()) == summary
     assert summary["d12_eval_cte_mm"] > 0.0
     assert summary["final_snapshot"] is not None
     assert summary["best_snapshot"] is not None
@@ -565,6 +688,33 @@ def test_train_seed_dual_checkpoint_export_smoke(tmp_path):
         snap_meta = summary[key]
         assert snap_meta["max_torch_diff"] < 1e-5
         assert snap_meta["max_composed_z2_diff"] < 1e-12
+
+
+def test_train_seed_aborts_on_d12_solver_failures(tmp_path, monkeypatch):
+    import train_horizon_ppo_v9 as trainer
+
+    make_env = trainer.make_horizon_env
+    step = HorizonFusionEnv.step
+
+    def make_short_env(*args, **kwargs):
+        return make_env(*args, max_steps=3, **kwargs)
+
+    def fail_first_tick(env, action):
+        if env.step_count == 0:
+            with monkeypatch.context() as tick_patch:
+                solve = Mock(side_effect=FusionSolverError("injected D12 numerical failure"))
+                tick_patch.setattr(env.solver, "solve", solve)
+                return step(env, action)
+        return step(env, action)
+
+    ppo = Mock()
+    monkeypatch.setattr(trainer, "PPO", ppo)
+    monkeypatch.setattr(trainer, "make_horizon_env", make_short_env)
+    monkeypatch.setattr(HorizonFusionEnv, "step", fail_first_tick)
+
+    with pytest.raises(RuntimeError, match="D12 baseline evaluation recorded 2 solver failures"):
+        trainer.train_seed(out_root=tmp_path, n_eval_episodes=2, n_envs=1, device="cpu")
+    ppo.assert_not_called()
 
 
 def test_summarize_multiseed_aggregation_and_median_selection():
@@ -656,8 +806,6 @@ def test_summarize_multiseed_aggregation_and_median_selection():
 
 @pytest.mark.parametrize("yaw_rate_mode,dt", [("legacy", 0.2), ("derived_from_psi", 0.25)])
 def test_cpp_horizon_policy_parity_and_z2_symmetry(tmp_path, yaw_rate_mode, dt):
-    import subprocess
-    from pathlib import Path
     from usv_rl.dynamics import HydroParams
     from fusion_controller import (
         DualHypothesisGpTrustGate,

@@ -883,11 +883,20 @@ class HorizonFusionEnv(gym.Env):
         corridor_hinge_weight: float = 0.0,
         corridor_hinge_thresh_m: float = 0.20,
         unused_yaw_rate_action_weight: float = 0.0,
+        max_consecutive_solver_failures: int | None = 5,
         **env_kwargs: Any,
     ) -> None:
         super().__init__()
         from eval_robustness_ablation import NOISE_PRESETS, REGIMES, WRENCH_PRESETS
         from usv_rl.envs.usv_tracking_env import UsvTrackingEnv
+
+        if max_consecutive_solver_failures is not None and (
+            isinstance(max_consecutive_solver_failures, bool)
+            or not isinstance(max_consecutive_solver_failures, int)
+            or max_consecutive_solver_failures <= 0
+        ):
+            raise ValueError("max_consecutive_solver_failures must be None or a positive int")
+        self.max_consecutive_solver_failures = max_consecutive_solver_failures
 
         self.horizon_config = horizon_config or DEFAULT_HORIZON_V9_CONFIG
         self.corridor_hinge_weight = float(corridor_hinge_weight)
@@ -993,7 +1002,9 @@ class HorizonFusionEnv(gym.Env):
 
         self.gp = MultiChannelSparseGP.load(self.gp_snapshot)
         self.gp_trust = DualHypothesisGpTrustGate(self.base_hydro, LOCKED_WF_ESO_CONFIG, C02_TRUST_CONFIG)
-        self.solver = FusionSolver.from_contract(self.contract_path, lib_path=solver_lib)
+        self.solver = FusionSolver.from_contract(
+            self.contract_path, lib_path=solver_lib, require_solve_v2=decouple_path_tangent,
+        )
         self.controller = FusionController(
             self.solver,
             gp=self.gp,
@@ -1035,6 +1046,7 @@ class HorizonFusionEnv(gym.Env):
         self._noise_level = "N0"
         self._mismatch_bucket = "nominal"
         self._episode_solver_failures = 0
+        self._consecutive_solver_failures = 0
         self._eval_schedule = list(eval_schedule) if eval_schedule is not None else None
         self._eval_cursor = 0
 
@@ -1092,6 +1104,7 @@ class HorizonFusionEnv(gym.Env):
         self._u_held = np.zeros(2, dtype=np.float64)
         self._prev_action = np.zeros(ACTION_V9_DIM, dtype=np.float64)
         self._episode_solver_failures = 0
+        self._consecutive_solver_failures = 0
 
         self._wrench = ExternalWrenchProfile.from_preset(self._wrench_level, ep_seed)
         self._noise = NavigationNoiseModel.from_preset(self._noise_level, ep_seed, base.max_steps + 2)
@@ -1165,12 +1178,23 @@ class HorizonFusionEnv(gym.Env):
             self._prev_x = np.array(diag.get("pred_x", diag.get("rollout_x")), dtype=np.float64)
             self._prev_u = np.array(diag.get("pred_u", diag.get("rollout_u")), dtype=np.float64)
             self._prev_cmd_tick = tick
-        except FusionSolverError:
+        except FusionSolverError as exc:
             solver_ok = False
             self._episode_solver_failures += 1
+            self._consecutive_solver_failures += 1
+            if (
+                self.max_consecutive_solver_failures is not None
+                and self._consecutive_solver_failures >= self.max_consecutive_solver_failures
+            ):
+                raise RuntimeError(
+                    f"NMPC failed {self._consecutive_solver_failures} consecutive ticks "
+                    f"(latest tick {tick}): {exc}"
+                ) from exc
             self.controller.reset_warmstart()
             self._prev_x = self._prev_u = self._prev_cmd_tick = None
             u_next = u_held.copy()
+        else:
+            self._consecutive_solver_failures = 0
 
         # Execute the 1-tick held thrust on the plant to match closed-loop NMPC timing.
         base.state = forward_with_wrench(base.model, base.state, u_held, self._wrench, t0_s=tick * self.dt)
@@ -1245,3 +1269,9 @@ class HorizonFusionEnv(gym.Env):
         if solver_ok and self.kinematic_consistency_weight > 0.0:
             info["yaw_rate_inconsistency_rms"] = math.sqrt(mean_sq_dr)
         return obs, float(reward), terminated, truncated, info
+
+    def close(self) -> None:
+        try:
+            self.solver.close()
+        finally:
+            self._base.close()
