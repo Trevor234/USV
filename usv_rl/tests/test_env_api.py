@@ -52,10 +52,10 @@ def test_step_contract(env):
         assert np.isfinite(obs).all()
         assert np.isfinite(reward)
         assert set(info) >= {"e_pos", "e_psi", "e_ct", "progress_s", "is_success"}
+        # 速率与幅值限制生效
+        assert abs(info["applied_thrust"][0]) <= 25.0 + 1e-9
         if terminated or truncated:
             obs, info = env.reset()
-    # 速率限制生效：上一拍推力差不超过 dT_max*dt + 数值容差
-    assert abs(info["applied_thrust"][0]) <= 25.0 + 1e-9
 
 
 def test_thrust_rate_limit(env):

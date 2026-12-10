@@ -36,12 +36,12 @@ from sensor_msgs.msg import Imu
 from std_msgs.msg import Float64, String
 from std_msgs.msg import Float64MultiArray
 
-from usv_rl.observation import advance_progress, apply_thrust_limits, compose_observation
-
-try:  # 观测单一真源里的默认前瞻配置
-    from usv_rl.envs.usv_tracking_env import DEFAULT_LOOKAHEAD
-except ImportError:  # usv_rl 未装完整依赖时兜底
-    DEFAULT_LOOKAHEAD = (0.4, 0.8, 1.2, 1.6, 2.0, 2.5, 3.0, 4.0)
+from usv_rl.observation import (
+    LOOKAHEAD_M as DEFAULT_LOOKAHEAD,
+    advance_progress,
+    apply_thrust_limits,
+    compose_observation,
+)
 
 
 def yaw_from_quaternion(q: Quaternion) -> float:
@@ -371,7 +371,6 @@ class RlPolicyNode(Node):
         obs = compose_observation(
             self.state, self.ref_xs, self.ref_ys, self.ref_psis,
             self.prof_kappa, self.prof_v, self.prof_r, self.ref_s,
-            self.prof_t, t_now=max(path_time, 0.0),
             prog_idx=self.prog_idx, prev_thrust=self.prev_thrust,
             lookahead=self.lookahead,
         )

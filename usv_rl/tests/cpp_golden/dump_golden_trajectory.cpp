@@ -12,7 +12,7 @@
 
 #include <Eigen/Dense>
 
-#include "usv_mpc_cpp/usv_model_dynamic.hpp"
+#include "usv_nmpc/usv_model_dynamic.hpp"
 
 int main(int argc, char ** argv)
 {

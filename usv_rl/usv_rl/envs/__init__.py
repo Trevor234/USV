@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 
 from usv_rl.envs.usv_tracking_env import UsvTrackingEnv
+from usv_rl.paths import SCHEME_A_LEARNING_DIR
 
 _ENV_ID = "usv/USVTracking-v0"
 
@@ -15,14 +16,8 @@ if _ENV_ID not in gym.registry:
     )
 
 FUSION_ENV = os.environ.get("FUSION_ENV", "") not in ("", "0", "false", "False")
-SCHEME_A_LEARNING_DIR = Path(
-    os.environ.get(
-        "USV_SCHEME_A_LEARNING_DIR",
-        "/home/trevor/usv_scheme_a_wt/research/scheme_a/learning",
-    )
-)
 # P5：融合闭环训练。FUSION_ENV=1 时把合约/GP/λπ 通过环境变量传进来，
-# 由 scheme A 目录里的 fusion_env 构造环境（usv_rl 不反向依赖 scheme A 源码树）。
+# 由仓内 research/scheme_a/learning/fusion_env.py 构造环境。
 FUSION_CONTRACT = os.environ.get("USV_FUSION_CONTRACT", "")
 FUSION_GP = os.environ.get("USV_FUSION_GP", "")
 FUSION_LAMBDA_PI = float(os.environ.get("USV_FUSION_LAMBDA_PI", "0.0005"))

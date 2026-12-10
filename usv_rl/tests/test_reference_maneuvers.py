@@ -1,28 +1,15 @@
 """方案 A 机动生成器接入 usv_rl 的参考轨迹契约。
 
-生成器本体在 `research/scheme_a/learning/maneuver_reference.py`（受控仿真场景
-权威副本）。这里只验证解析与契约，不重复实现生成逻辑。
+生成器本体已收编至 `usv_rl.maneuver_reference`（与受控仿真场景共用唯一真源）。
 """
 from __future__ import annotations
-
-import os
-from pathlib import Path
 
 import numpy as np
 import pytest
 
 from usv_rl.reference import (
-    DEFAULT_SCHEME_A_LEARNING_DIR,
     MANEUVER_TYPES,
-    SCHEME_A_LEARNING_DIR_ENV,
     make_maneuver_reference,
-)
-
-_LEARNING_DIR = Path(os.environ.get(SCHEME_A_LEARNING_DIR_ENV, DEFAULT_SCHEME_A_LEARNING_DIR))
-
-pytestmark = pytest.mark.skipif(
-    not (_LEARNING_DIR / "maneuver_reference.py").is_file(),
-    reason=f"缺少方案 A 学习脚本目录: {_LEARNING_DIR}",
 )
 
 

@@ -19,13 +19,7 @@ from usv_rl.observation import (
     advance_progress,
     compose_observation,
 )
-
-SCHEME_A_LEARNING_DIR = Path(
-    os.environ.get(
-        "USV_SCHEME_A_LEARNING_DIR",
-        "/home/trevor/usv_scheme_a_wt/research/scheme_a/learning",
-    )
-)
+from usv_rl.paths import SCHEME_A_LEARNING_DIR
 
 pytestmark = pytest.mark.skipif(
     not (SCHEME_A_LEARNING_DIR / "ppo_proposal_node.py").is_file(),

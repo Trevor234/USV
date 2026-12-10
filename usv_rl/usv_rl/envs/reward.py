@@ -10,7 +10,10 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from usv_rl.dynamics import HydroParams
 from usv_rl.envs.geometry import cte_penalty
+
+_NOMINAL_HYDRO = HydroParams()
 
 
 @dataclass(frozen=True)
@@ -29,8 +32,8 @@ class TrackingCostParams:
     r_cm: float = 0.05
     r_dm: float = 0.05
     drag_ff_gain: float = 0.0
-    ff_xu: float = -2.272063
-    ff_xuu: float = -11.571784
+    ff_xu: float = _NOMINAL_HYDRO.Xu
+    ff_xuu: float = _NOMINAL_HYDRO.Xuu
 
 
 def tracking_cost(

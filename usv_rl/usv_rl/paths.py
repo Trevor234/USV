@@ -10,9 +10,15 @@ USV_ARTIFACTS_DIR。
 import os
 from pathlib import Path
 
-__all__ = ["PROJECT_ROOT", "ARTIFACTS_ROOT", "RL_MODELS", "RL_RUNS"]
+__all__ = [
+    "PROJECT_ROOT",
+    "ARTIFACTS_ROOT",
+    "RL_MODELS",
+    "RL_RUNS",
+    "SCHEME_A_LEARNING_DIR",
+]
 
-# /home/trevor/USV （本文件是 <repo>/usv_rl/usv_rl/paths.py）
+# <repo>/usv_rl/usv_rl/paths.py -> <repo>
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 _USV_RL_ROOT = Path(__file__).resolve().parents[1]
 
@@ -25,3 +31,10 @@ ARTIFACTS_ROOT = (
 
 RL_MODELS = ARTIFACTS_ROOT / "rl_models"
 RL_RUNS = ARTIFACTS_ROOT / "rl_runs"
+
+_scheme_a_override = os.environ.get("USV_SCHEME_A_LEARNING_DIR", "").strip()
+SCHEME_A_LEARNING_DIR = (
+    Path(_scheme_a_override).expanduser()
+    if _scheme_a_override
+    else PROJECT_ROOT / "research" / "scheme_a" / "learning"
+).resolve()
