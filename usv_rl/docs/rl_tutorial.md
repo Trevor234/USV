@@ -893,8 +893,8 @@ python -m usv_rl.evaluate --baseline los --episodes 50
 # v5 策略同题对比（DR 关闭、确定性推理）
 # 注意: 用 s4_dr/model.zip（与下表及 README 成果表同源）；best/best_model.zip 是
 # EvalCallback 按评估奖励存的最优 checkpoint，数字会略有不同（能耗 ~7458）
-python -m usv_rl.evaluate --model ../artifacts/rl_models/v5/s4_dr/model.zip \
-    --vecnorm ../artifacts/rl_models/v5/s4_dr/vecnormalize.pkl --episodes 50
+python -m usv_rl.evaluate --model artifacts/rl_models/v5/s4_dr/model.zip \
+    --vecnorm artifacts/rl_models/v5/s4_dr/vecnormalize.pkl --episodes 50
 ```
 
 参考结果（2026-09-30 初测；2026-10-06 同命令复现，各指标逐项一致）：
@@ -929,7 +929,7 @@ configs/env.yaml ──▶ 环境参数        │
                              ▼
         EvalCallback(定期评估/存 best) + CheckpointCallback(每 50 万步存档)
                              ▼
-        每阶段结束: ../artifacts/rl_models/v5/<阶段名>/model.zip + vecnormalize.pkl
+        每阶段结束: artifacts/rl_models/v5/<阶段名>/model.zip + vecnormalize.pkl
 ```
 
 ## 7.2 VecNormalize：被低估的关键组件
@@ -965,12 +965,12 @@ configs/env.yaml ──▶ 环境参数        │
 2. **deterministic=True**：取高斯均值不采样——训练时的随机性是探索用的，评估要的是稳定发挥
 3. **路径随机化**：评估路径逐条随机，防止对固定路径过拟合出虚高分
 
-它每次刷新最优成绩就存 `../artifacts/rl_models/v5/best/best_model.zip`——**部署一般用 best 而非最后一刻的权重**（训练末期可能过拟合 DR）。
+它每次刷新最优成绩就存 `artifacts/rl_models/v5/best/best_model.zip`——**部署一般用 best 而非最后一刻的权重**（训练末期可能过拟合 DR）。
 
 ## 7.5 TensorBoard 曲线判读
 
 ```bash
-tensorboard --logdir ~/USV/artifacts/rl_runs/
+tensorboard --logdir ~/USV/usv_rl/artifacts/rl_runs/
 ```
 
 四条最关键的曲线及健康/病态形态：
@@ -988,7 +988,7 @@ tensorboard --logdir ~/USV/artifacts/rl_runs/
 
 ```bash
 cd ~/USV/usv_rl && source .venv/bin/activate
-tensorboard --logdir ../artifacts/rl_runs/ --host 127.0.0.1 --port 6006
+tensorboard --logdir artifacts/rl_runs/ --host 127.0.0.1 --port 6006
 # 浏览器开 http://127.0.0.1:6006，选 v5_1
 ```
 
@@ -1064,14 +1064,14 @@ $$\text{obs} \longrightarrow \frac{\text{obs} - \mu}{\sqrt{\sigma^2+\epsilon}} \
 ```bash
 cd ~/USV/usv_rl && source .venv/bin/activate
 # 1. 导出（--thrust-scale-n 必填且只接受 25.0；对拍打印 <1e-3 N 即通过）
-python -m usv_rl.export_policy --model ../artifacts/rl_models/v5/s4_dr/model.zip --thrust-scale-n 25.0
+python -m usv_rl.export_policy --model artifacts/rl_models/v5/s4_dr/model.zip --thrust-scale-n 25.0
 #    产物: policy_physical_n.onnx + policy_physical_n.manifest.json（旧 policy.onnx
 #    是缩放 bug 时代的产物，输出 [-1,1]，仅留作诊断对照，勿再部署）
 # 2. 端到端冒烟：ONNX 直接在训练环境里跑 20 条轨迹
 python -c "
 import numpy as np, onnxruntime as ort
 from usv_rl.envs import UsvTrackingEnv
-sess = ort.InferenceSession('../artifacts/rl_models/v5/s4_dr/policy_physical_n.onnx')
+sess = ort.InferenceSession('artifacts/rl_models/v5/s4_dr/policy_physical_n.onnx')
 env = UsvTrackingEnv(path_type='random')
 ok = 0
 for ep in range(20):
@@ -1290,14 +1290,14 @@ python -m usv_rl.train --run-name v6 --n-envs 16            # 全课程训练（
 python -m usv_rl.train --run-name t --stage s1_straight --total-steps 1500000   # 单阶段试跑
 python -m usv_rl.train --run-name v6g --n-envs 16 --device cuda  # 用 GPU 训练（实测约 1.28x）
 python -m usv_rl.evaluate --baseline los --episodes 50      # LOS 基线
-python -m usv_rl.evaluate --model ../artifacts/rl_models/v5/s4_dr/model.zip \
-    --vecnorm ../artifacts/rl_models/v5/s4_dr/vecnormalize.pkl --episodes 50 # 策略评估（成果表同源配置）
-python -m usv_rl.export_policy --model ../artifacts/rl_models/v5/s4_dr/model.zip \
+python -m usv_rl.evaluate --model artifacts/rl_models/v5/s4_dr/model.zip \
+    --vecnorm artifacts/rl_models/v5/s4_dr/vecnormalize.pkl --episodes 50 # 策略评估（成果表同源配置）
+python -m usv_rl.export_policy --model artifacts/rl_models/v5/s4_dr/model.zip \
     --thrust-scale-n 25.0                                    # 导出 ONNX（契约式，见 8.1）
-tensorboard --logdir ../artifacts/rl_runs/ --port 6006       # 看曲线
+tensorboard --logdir artifacts/rl_runs/ --port 6006          # 看曲线
 # VRX 实测（三层 source 后）：
 ros2 launch usv_bringup vrx.launch.py scheme:=C record_bag:=true \
-    rl_model:=$HOME/USV/artifacts/rl_models/v5/s4_dr/policy_physical_n.onnx \
+    rl_model:=$HOME/USV/usv_rl/artifacts/rl_models/v5/s4_dr/policy_physical_n.onnx \
     waypoints_file:=$HOME/USV/usv_mpc_ws/src/usv_bringup/config/waypoints_vrx_regatta.yaml
 ```
 

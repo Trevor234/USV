@@ -1,4 +1,4 @@
-# 训练产物不入库（产物已集中到仓库顶层 artifacts/，见根 .gitignore）
+# 训练产物不入库（产物已集中到 usv_rl/artifacts/，见根 .gitignore）
 .venv/
 *.pkl
 *.zip

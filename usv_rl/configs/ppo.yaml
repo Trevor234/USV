@@ -44,7 +44,7 @@ eval:
   deterministic: true
 
 # 课程阶段：顺序训练，模型权重与 VecNormalize 统计全程延续。
-# 每阶段结束保存 ../artifacts/rl_models/<run>/<stage>/ 下快照（见 usv_rl/paths.py）。
+# 每阶段结束保存 artifacts/rl_models/<run>/<stage>/ 下快照（见 usv_rl/paths.py）。
 curriculum:
   - name: s1_straight
     total_steps: 500000

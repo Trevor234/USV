@@ -11,7 +11,7 @@
 - 评估: EvalCallback 定期在无 DR 环境上确定性评估，保存 best_model
 - 产物: <artifacts>/rl_models/<run>/<stage>/model.zip + vecnormalize.pkl
         <artifacts>/rl_runs/<run>/ TensorBoard
-        （<artifacts> 默认是仓库顶层 artifacts/，见 usv_rl.paths）
+        （<artifacts> 默认是 usv_rl/artifacts/，见 usv_rl.paths）
 """
 from __future__ import annotations
 
@@ -299,6 +299,7 @@ def main() -> None:
         )
         model = PPO.load(args.resume, env=train_env, device=device,
                          tensorboard_log=str(tb_dir), **load_kwargs)
+        model.set_random_seed(seed)
         vn_path = Path(args.resume).parent / "vecnormalize.pkl"
         if vn_path.exists():
             train_env = VecNormalize.load(str(vn_path), train_env.venv)

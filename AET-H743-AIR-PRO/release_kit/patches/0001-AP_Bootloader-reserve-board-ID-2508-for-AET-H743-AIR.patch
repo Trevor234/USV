@@ -1,0 +1,27 @@
+From 7e5065457adb997e8fa34004410dde8d9a311bcf Mon Sep 17 00:00:00 2001
+From: MOS550 <2563685392@qq.com>
+Date: Wed, 9 Dec 2026 21:04:56 +0800
+Subject: [PATCH 1/3] AP_Bootloader: reserve board ID 2508 for AET-H743-AIR-PRO
+
+Backport board ID 2508 reservation for AET-H743-AIR-PRO onto Rover-4.7.3
+from ArduPilot PR #35032 and PR #35137 (commit 8d93a58fdb).
+---
+ Tools/AP_Bootloader/board_types.txt | 2 ++
+ 1 file changed, 2 insertions(+)
+
+diff --git a/Tools/AP_Bootloader/board_types.txt b/Tools/AP_Bootloader/board_types.txt
+index a5dd913991..5f14c2b2a6 100644
+--- a/Tools/AP_Bootloader/board_types.txt
++++ b/Tools/AP_Bootloader/board_types.txt
+@@ -434,6 +434,8 @@ AP_HW_AET-H743-Basic                 2024
+ 
+ AP_HW_BOTWINGF405                    2501
+ 
++AP_HW_AET-H743-AIR-PRO               2508
++
+ AP_HW_SakuraRC-H743                  2714
+ 
+ AP_HW_SkyRukh_Surge_H7               2815
+-- 
+2.43.0
+

@@ -2,7 +2,7 @@
 """组会汇报图表：从 TensorBoard 事件文件生成训练曲线图。
 
 数据来源: <artifacts>/rl_runs/{v1..v5}/<run>_1/events.out.tfevents.* (每阶段一个文件, 按步数合并)。
-         <artifacts> 默认是仓库顶层 artifacts/，见 usv_rl.paths。
+         <artifacts> 默认是 usv_rl/artifacts/，见 usv_rl.paths。
 用途: usv_rl/docs/ 组会汇报 PPT。运行: usv_rl/.venv/bin/python fig_curves.py
 """
 import glob

@@ -54,10 +54,10 @@ usv_mpc_ws/CMakeFiles/
 usv_mpc_ws/artifacts/
 
 # Runtime artifacts: RL training outputs (rl_models/, rl_runs/).
-# Only artifacts/README.md is tracked; the rest is reproducible or machine-local.
-# 用 artifacts/* 而非 artifacts/，否则目录级忽略会让下面的 negation 失效。
-artifacts/*
-!artifacts/README.md
+# Only usv_rl/artifacts/README.md is tracked; the rest is reproducible or machine-local.
+# 用 usv_rl/artifacts/* 而非 usv_rl/artifacts/，否则目录级忽略会让下面的 negation 失效。
+usv_rl/artifacts/*
+!usv_rl/artifacts/README.md
 
 # Editors and local tooling
 .vscode/

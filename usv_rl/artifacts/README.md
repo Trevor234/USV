@@ -1,11 +1,11 @@
-# artifacts/
+# usv_rl/artifacts/
 
-运行产物集中处。除本文件外整个目录被 `.gitignore` 忽略——里面的东西都可由代码重新生成，或只对本机有意义。
+RL 运行产物集中处（与 `usv_mpc_ws/artifacts/` 对称）。除本文件外整个目录被 `.gitignore` 忽略——里面的东西都可由代码重新生成，或只对本机有意义。
 
 | 目录 | 来源 | 再生命令 |
 |---|---|---|
-| `rl_models/` | `usv_rl.train` 的检查点、`export_policy` 导出的 ONNX + manifest | 在 `usv_rl/` 下：`python -m usv_rl.train --run-name <name>`；`python -m usv_rl.export_policy --model ../artifacts/rl_models/<run>/<stage>/model.zip --thrust-scale-n 25.0` |
-| `rl_runs/` | TensorBoard 事件文件（PPO `tensorboard_log`） | 同一次训练自动写出；`tensorboard --logdir ../artifacts/rl_runs`（从 `usv_rl/` 起） |
+| `rl_models/` | `usv_rl.train` 的检查点、`export_policy` 导出的 ONNX + manifest | 在 `usv_rl/` 下：`python -m usv_rl.train --run-name <name>`；`python -m usv_rl.export_policy --model artifacts/rl_models/<run>/<stage>/model.zip --thrust-scale-n 25.0` |
+| `rl_runs/` | TensorBoard 事件文件（PPO `tensorboard_log`） | 同一次训练自动写出；`tensorboard --logdir artifacts/rl_runs`（从 `usv_rl/` 起） |
 
 路径由 `usv_rl/usv_rl/paths.py` 统一解析，可用 `USV_ARTIFACTS_DIR` 覆盖。
 

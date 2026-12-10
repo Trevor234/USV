@@ -45,13 +45,18 @@ def make_env_factory(env_cfg: dict, seed: int, fusion_cfg: dict | None = None):
 
     fusion_cfg = fusion_cfg or {}
     lambda_pi = float(fusion_cfg.get("lambda_pi", FUSION_LAMBDA_PI))
-    penalty_kwargs = {}
+    fusion_keys = (
+        "one_tick_delay", "symmetrize_z2", "smooth_ood", "dob_enabled", "dob_pole_force",
+        "dob_pole_moment", "dob_filter_velocity", "wrench_levels", "noise_levels",
+        "smooth_gate_enabled", "smooth_gate_config",
+    )
+    optional_kwargs = {key: fusion_cfg[key] for key in fusion_keys if key in fusion_cfg}
     if "r_qpi_u0" in fusion_cfg:
-        penalty_kwargs["r_qpi_u0"] = float(fusion_cfg["r_qpi_u0"])
+        optional_kwargs["r_qpi_u0"] = float(fusion_cfg["r_qpi_u0"])
     return make_fusion_env(
         env_cfg, seed,
         contract_path=Path(FUSION_CONTRACT), gp_snapshot=Path(FUSION_GP),
-        lambda_pi=lambda_pi, solver_lib=FUSION_SOLVER_LIB, **penalty_kwargs,
+        lambda_pi=lambda_pi, solver_lib=FUSION_SOLVER_LIB, **optional_kwargs,
     )
 
 
