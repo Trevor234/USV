@@ -27,11 +27,14 @@ import numpy as np
 import torch
 import torch.nn as nn
 
-from usv_rl.observation import LOOKAHEAD_M, OBS_CONTRACT_VERSION, PROGRESS_GATE_M, PROGRESS_WINDOW
+from usv_rl.contracts import (
+    ACTION_DIM,
+    OBS_DIM,
+    load_observation_contract as _load_observation_contract,
+    sha256_file as _sha256,
+)
 
 
-OBS_DIM = 43
-ACTION_DIM = 2
 VERIFY_TOLERANCE_N = 1e-3
 
 
@@ -114,56 +117,7 @@ class DeterministicActor(nn.Module):
         return torch.clamp(mean, -1.0, 1.0) * self.thrust_scale_n
 
 
-def _load_observation_contract(train_meta_path: str | Path | None) -> dict:
-    """从 train_meta.json 读出本次训练的观测契约；缺参数一律报错。
-
-    没有契约的清单等于没有 provenance：部署侧的 43 维通道含义只能靠猜，
-    而 lookahead / prev_thrust 时序每变一次，同一份权重就是另一套语义。
-    """
-    if not train_meta_path:
-        raise ValueError(
-            "train_meta.json is required: 用 --train-meta <run>/train_meta.json 绑定观测契约"
-        )
-    path = Path(train_meta_path)
-    if not path.is_file():
-        raise FileNotFoundError(f"train_meta.json 不存在: {path}")
-    doc = json.loads(path.read_text(encoding="utf-8"))
-    env = doc.get("env")
-    if not isinstance(env, dict):
-        raise ValueError(f"{path} 缺少 env 段，无法确定观测契约")
-    lookahead = env.get("lookahead")
-    if not isinstance(lookahead, (list, tuple)) or len(lookahead) != len(LOOKAHEAD_M):
-        raise ValueError(
-            f"{path} 的 env.lookahead 必须是 {len(LOOKAHEAD_M)} 项，实际 {lookahead!r}"
-        )
-    try:
-        lookahead_f = [float(v) for v in lookahead]
-    except (TypeError, ValueError) as exc:
-        raise ValueError(f"{path} 的 env.lookahead 含非数值项: {lookahead!r}") from exc
-    if not all(np.isfinite(v) for v in lookahead_f):
-        raise ValueError(f"{path} 的 env.lookahead 含非有限值: {lookahead_f!r}")
-    timing = env.get("obs_prev_thrust_timing")
-    if timing not in ("pre_update", "post_update"):
-        raise ValueError(
-            f"{path} 的 env.obs_prev_thrust_timing 必须是 pre_update/post_update，实际 {timing!r}"
-        )
-    return {
-        "version": OBS_CONTRACT_VERSION,
-        "lookahead_m": lookahead_f,
-        "prev_thrust_timing": timing,
-        "reference_index": f"monotone_progress_window{PROGRESS_WINDOW}_gate{PROGRESS_GATE_M}",
-        "input_dim": OBS_DIM,
-        "_train_meta_path": str(path),
-        "_train_meta_sha256": _sha256(path),
-    }
-
-
-def _sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as stream:
-        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
+# _load_observation_contract 与 _sha256 现由 usv_rl.contracts 提供（单一真源）。
 
 
 def _verification_observations(path: Path | None) -> np.ndarray:

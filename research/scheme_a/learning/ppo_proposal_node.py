@@ -16,25 +16,43 @@ import hashlib
 import json
 import math
 from pathlib import Path
+import sys
 import time
 from typing import Any
 
 import numpy as np
 
-DEFAULT_MODEL_PATH = Path("/home/trevor/USV/usv_rl/artifacts/rl_models/v7_fusion_v6/s4_dr/policy_physical_n.onnx")
-DEFAULT_MANIFEST_PATH = Path("/home/trevor/USV/usv_rl/artifacts/rl_models/v7_fusion_v6/s4_dr/policy_physical_n.manifest.json")
-OBS_CONTRACT_VERSION = "ppo-obs-v2"
+_REPO_ROOT = Path(__file__).resolve().parents[3]
+try:
+    from usv_rl.observation import (
+        LOOKAHEAD_M as SCHEME_A_LOOKAHEAD,
+        OBS_CONTRACT_VERSION,
+        PROGRESS_GATE_M,
+        PROGRESS_WINDOW,
+        advance_progress,
+        compose_observation as _compose_observation_ssot,
+    )
+except ImportError:
+    _USV_RL_ROOT = _REPO_ROOT / "usv_rl"
+    if _USV_RL_ROOT.is_dir() and str(_USV_RL_ROOT) not in sys.path:
+        sys.path.insert(0, str(_USV_RL_ROOT))
+    from usv_rl.observation import (
+        LOOKAHEAD_M as SCHEME_A_LOOKAHEAD,
+        OBS_CONTRACT_VERSION,
+        PROGRESS_GATE_M,
+        PROGRESS_WINDOW,
+        advance_progress,
+        compose_observation as _compose_observation_ssot,
+    )
+
+DEFAULT_MODEL_PATH = _REPO_ROOT / "usv_rl/artifacts/rl_models/v7_fusion_v6/s4_dr/policy_physical_n.onnx"
+DEFAULT_MANIFEST_PATH = _REPO_ROOT / "usv_rl/artifacts/rl_models/v7_fusion_v6/s4_dr/policy_physical_n.manifest.json"
 PROPOSAL_SCHEMA = "p1-control-proposal-v1"
-# 方案 A 闭环运行器生成的前瞻弧长偏移（部署侧历史契约）
-SCHEME_A_LOOKAHEAD = (0.4, 0.8, 1.4, 2.2, 3.2, 4.4, 5.8, 7.5)
-# usv_rl 训练环境使用的领先元组（v5 训练口径）
+# usv_rl 历史 v5 训练口径（仅保留常量供消融对照脚本引用）
 TRAINING_LOOKAHEAD = (0.4, 0.8, 1.2, 1.6, 2.0, 2.5, 3.0, 4.0)
 DEFAULT_LOOKAHEAD = SCHEME_A_LOOKAHEAD
-LOOKAHEAD_DIM = 8
+LOOKAHEAD_DIM = len(SCHEME_A_LOOKAHEAD)
 LOOKAHEAD_MAX_M = 20.0
-# 进度搜索窗口/距离门（与 usv_rl.observation.PROGRESS_WINDOW/PROGRESS_GATE_M 同值）
-PROGRESS_WINDOW = 8
-PROGRESS_GATE_M = 1.0
 TICK_NS = 200_000_000
 GATE_MODES = ("none", "curv_err", "curv_err_cmcap", "smooth_c1")
 GATE_DEFAULTS = {
@@ -206,27 +224,7 @@ def parse_lookahead(text: str) -> tuple[float, ...]:
     return vals
 
 
-def advance_progress(
-    ref_xs: np.ndarray,
-    ref_ys: np.ndarray,
-    x: float,
-    y: float,
-    prev_idx: int,
-    window: int = PROGRESS_WINDOW,
-    gate_m: float = PROGRESS_GATE_M,
-) -> int:
-    """最近点单调推进（窗口 + 距离门），与 usv_rl.observation.advance_progress 同语义。"""
-    n = len(ref_xs)
-    if n == 0:
-        return 0
-    prev_idx = int(min(max(int(prev_idx), 0), n - 1))
-    hi = min(prev_idx + window, n - 1)
-    idxs = np.arange(prev_idx, hi + 1)
-    d2 = (ref_xs[idxs] - x) ** 2 + (ref_ys[idxs] - y) ** 2
-    k = int(np.argmin(d2))
-    if gate_m > 0.0 and float(d2[k]) > gate_m * gate_m:
-        return prev_idx
-    return int(idxs[k])
+# advance_progress 直接复用自 usv_rl.observation（单一真源）。
 
 
 def reference_arcs_and_curvature(xs, ys, vs, rs) -> tuple[np.ndarray, np.ndarray]:
@@ -248,37 +246,20 @@ def compose_observation_scheme_a(
     prev_thrust: np.ndarray,
     lookahead: tuple[float, ...] = DEFAULT_LOOKAHEAD,
 ) -> np.ndarray:
-    """Assemble 43-D raw observation matching `usv_rl.observation.compose_observation`.
-
-    契约 `ppo-obs-v2`：e_psi / v_ref / r_ref 三个通道一律取 `prog_idx`（单调推进的
-    最近路径点），不再取时间轴索引 —— 时间索引在落后/超前时会给出与船实际状态
-    错位的参考，且 rebase 平移量本身是未进入观测的隐藏状态。
-    """
-    x_s, y_s, psi, u, v, r = (float(v_) for v_ in state6)
-    i_p = int(np.clip(prog_idx, 0, len(ref_psis) - 1))
-    e_psi = wrap_angle(psi - float(ref_psis[i_p]))
-    cos_p, sin_p = math.cos(psi), math.sin(psi)
-
-    obs: list[float] = [
-        u, v, r, sin_p, cos_p,
-        math.sin(e_psi), math.cos(e_psi), float(ref_v[i_p]), float(ref_r[i_p]),
-    ]
-
-    s0 = float(ref_s[i_p])
-    for off in lookahead:
-        arc = s0 + float(off)
-        i_k = int(np.clip(np.searchsorted(ref_s, arc, side="right") - 1, 0, len(ref_s) - 1))
-        dx_w = float(ref_xs[i_k]) - x_s
-        dy_w = float(ref_ys[i_k]) - y_s
-        obs.extend([
-            cos_p * dx_w + sin_p * dy_w,
-            -sin_p * dx_w + cos_p * dy_w,
-            float(ref_kappas[i_k]),
-            float(ref_v[i_k]),
-        ])
-
-    obs.extend([float(prev_thrust[0]), float(prev_thrust[1])])
-    return np.asarray(obs, dtype=np.float32)
+    """Assemble 43-D raw observation via `usv_rl.observation.compose_observation` (SSOT)."""
+    return _compose_observation_ssot(
+        state6=state6,
+        ref_xs=ref_xs,
+        ref_ys=ref_ys,
+        ref_psis=ref_psis,
+        ref_kappas=ref_kappas,
+        ref_v=ref_v,
+        ref_r=ref_r,
+        ref_s=ref_s,
+        prog_idx=prog_idx,
+        prev_thrust=prev_thrust,
+        lookahead=lookahead,
+    )
 
 
 @dataclass(frozen=True)

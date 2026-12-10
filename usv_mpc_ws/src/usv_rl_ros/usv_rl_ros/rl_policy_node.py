@@ -36,6 +36,7 @@ from sensor_msgs.msg import Imu
 from std_msgs.msg import Float64, String
 from std_msgs.msg import Float64MultiArray
 
+from usv_rl.contracts import load_policy_contract, validate_policy_session
 from usv_rl.observation import (
     LOOKAHEAD_M as DEFAULT_LOOKAHEAD,
     advance_progress,
@@ -51,83 +52,7 @@ def yaw_from_quaternion(q: Quaternion) -> float:
     )
 
 
-def load_policy_contract(model_path: str | Path, t_max: float) -> dict:
-    """Validate the hash-bound physical-N deployment contract before inference."""
-    model_path = Path(model_path)
-    manifest_path = model_path.with_suffix(".manifest.json")
-    try:
-        contract = json.loads(manifest_path.read_text(encoding="utf-8"))
-    except (OSError, ValueError) as exc:
-        raise ValueError(f"cannot read policy manifest: {manifest_path}") from exc
-    if not isinstance(contract, dict):
-        raise ValueError("policy manifest must be a JSON object")
-    expected = {
-        "contract_version": 1, "output_unit": "N",
-        "action_order": ["T_L", "T_R"],
-        "input_name": "obs", "input_dim": 43,
-        "output_name": "thrust", "output_dim": 2,
-        "normalization_embedded": True,
-    }
-    for name, value in expected.items():
-        actual = contract.get(name)
-        # bool is an int in Python; reject it for dimensions/version.
-        if type(actual) is not type(value) or actual != value:
-            raise ValueError(f"invalid policy contract {name}: {actual!r}")
-    if not math.isfinite(t_max) or not math.isclose(t_max, 25.0, abs_tol=1e-6):
-        raise ValueError("this physical-N contract requires current t_max=25 N")
-    scale = contract.get("thrust_scale_n")
-    if (isinstance(scale, bool) or not isinstance(scale, (int, float))
-            or not math.isfinite(scale)
-            or not math.isclose(scale, 25.0, abs_tol=1e-6)):
-        raise ValueError("policy thrust_scale_n must be 25 N")
-    for name, value in (("physical_low_n", [-25.0, -25.0]),
-                        ("physical_high_n", [25.0, 25.0])):
-        actual = contract.get(name)
-        if (not isinstance(actual, list) or len(actual) != 2
-                or any(isinstance(v, bool) or not isinstance(v, (int, float))
-                       or not math.isfinite(v)
-                       or not math.isclose(v, ref, abs_tol=1e-6)
-                       for v, ref in zip(actual, value))):
-            raise ValueError(f"invalid policy contract {name}: {actual!r}")
-    actual_hash = hashlib.sha256(model_path.read_bytes()).hexdigest()
-    if contract.get("onnx_sha256") != actual_hash:
-        raise ValueError("policy ONNX SHA256 does not match manifest")
-    return contract
-
-
-def validate_policy_session(session, contract: dict) -> None:
-    """Check the real ORT interface and any declared graph unit metadata."""
-    for args, name, dim in ((session.get_inputs(), "obs", 43),
-                            (session.get_outputs(), "thrust", 2)):
-        if len(args) != 1:
-            raise ValueError(f"policy must have exactly one {name} tensor")
-        arg = args[0]
-        shape = arg.shape
-        if (arg.name != name or arg.type != "tensor(float)"
-                or not isinstance(shape, (tuple, list)) or len(shape) != 2
-                or shape[1] != dim
-                or not (shape[0] is None or isinstance(shape[0], str)
-                        or (type(shape[0]) is int and shape[0] == 1))):
-            raise ValueError(f"invalid policy tensor {name}: {arg.name}, {arg.type}, {shape}")
-    metadata = session.get_modelmeta().custom_metadata_map or {}
-    expected = {
-        "usv.contract_version": str(contract["contract_version"]),
-        "usv.output_unit": contract["output_unit"],
-        "usv.action_order": ",".join(contract["action_order"]),
-        "usv.input_dim": str(contract["input_dim"]),
-        "usv.output_dim": str(contract["output_dim"]),
-    }
-    for name, value in expected.items():
-        if name in metadata and metadata[name] != value:
-            raise ValueError(f"ONNX metadata disagrees with manifest: {name}")
-    if "usv.thrust_scale_n" in metadata:
-        try:
-            scale = float(metadata["usv.thrust_scale_n"])
-        except (TypeError, ValueError) as exc:
-            raise ValueError("invalid ONNX thrust scale metadata") from exc
-        if not math.isfinite(scale) or not math.isclose(
-                scale, contract["thrust_scale_n"], abs_tol=1e-6):
-            raise ValueError("ONNX thrust scale metadata disagrees with manifest")
+# load_policy_contract / validate_policy_session 现由 usv_rl.contracts 提供（单一真源）。
 
 
 class RlPolicyNode(Node):

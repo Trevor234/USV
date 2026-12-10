@@ -18,24 +18,12 @@ import argparse
 from pathlib import Path
 
 import numpy as np
-from stable_baselines3.common.vec_env import DummyVecEnv, VecNormalize
+from stable_baselines3.common.vec_env import VecNormalize
 
 from usv_rl.baselines import LosController
-from usv_rl.train import load_configs, make_env_fn, resolve_device
-
-
-def build_eval_env(
-    env_cfg: dict, seed: int, vecnorm_path: str | None, *, vecnormalize_cfg: dict | None = None,
-) -> VecNormalize:
-    venv = DummyVecEnv([make_env_fn(dict(env_cfg), seed)])
-    if vecnorm_path and Path(vecnorm_path).exists():
-        venv = VecNormalize.load(vecnorm_path, venv)
-    else:
-        options = {k: v for k, v in (vecnormalize_cfg or {}).items() if k != "norm_reward"}
-        venv = VecNormalize(venv, training=False, norm_reward=False, **options)
-    venv.training = False
-    venv.norm_reward = False
-    return venv
+from usv_rl.config import load_configs
+from usv_rl.envs.factory import build_eval_env
+from usv_rl.training.device import resolve_device
 
 
 def run_episodes(venv: VecNormalize, action_fn, episodes: int) -> dict:

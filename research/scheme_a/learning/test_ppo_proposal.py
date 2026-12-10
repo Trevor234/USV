@@ -21,10 +21,13 @@ from ppo_proposal_node import (
 )
 
 
+_REPO_ROOT = Path(__file__).resolve().parents[3]
+
+
 def test_default_policy_is_selected_v7_fusion_v6_s4_dr() -> None:
-    selected = Path("/home/trevor/USV/usv_rl/artifacts/rl_models/v7_fusion_v6/s4_dr")
-    assert DEFAULT_MODEL_PATH == selected / "policy_physical_n.onnx"
-    assert DEFAULT_MANIFEST_PATH == selected / "policy_physical_n.manifest.json"
+    selected = _REPO_ROOT / "usv_rl/artifacts/rl_models/v7_fusion_v6/s4_dr"
+    assert DEFAULT_MODEL_PATH.resolve() == (selected / "policy_physical_n.onnx").resolve()
+    assert DEFAULT_MANIFEST_PATH.resolve() == (selected / "policy_physical_n.manifest.json").resolve()
 
     with DEFAULT_MODEL_PATH.open("rb") as model:
         model_sha = hashlib.file_digest(model, "sha256").hexdigest()
@@ -69,8 +72,8 @@ def test_compose_observation_scheme_a_matches_usv_rl_source_exact() -> None:
         "print(json.dumps(out.tolist()))"
     )
     proc = subprocess.run(
-        ["/home/trevor/USV/usv_rl/.venv/bin/python", "-c", script],
-        env={"PYTHONPATH": "/home/trevor/USV/usv_rl"},
+        [str(_REPO_ROOT / "usv_rl/.venv/bin/python"), "-c", script],
+        env={"PYTHONPATH": str(_REPO_ROOT / "usv_rl")},
         input=json.dumps(payload),
         capture_output=True,
         text=True,
