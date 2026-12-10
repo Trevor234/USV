@@ -58,6 +58,7 @@ usv_mpc_ws/artifacts/
 # 用 usv_rl/artifacts/* 而非 usv_rl/artifacts/，否则目录级忽略会让下面的 negation 失效。
 usv_rl/artifacts/*
 !usv_rl/artifacts/README.md
+!usv_rl/artifacts/REGISTRY.yaml
 
 # Editors and local tooling
 .vscode/

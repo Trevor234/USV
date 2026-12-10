@@ -8,7 +8,7 @@ from usv_rl.dynamics import HydroParams
 from usv_rl.envs.reward import TrackingCostParams, tracking_cost
 from usv_rl.envs.usv_tracking_env import UsvTrackingEnv
 from usv_rl.evaluate import run_episodes
-from usv_rl.train import ROOT, load_configs
+from usv_rl.config import USV_RL_ROOT as ROOT, load_configs
 
 
 def _reward_at_reference(thrust, speed, params):

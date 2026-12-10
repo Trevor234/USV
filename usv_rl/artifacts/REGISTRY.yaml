@@ -1,0 +1,44 @@
+# 定版 RL 模型注册表（单一真相索引）
+# 注：权重文件本体在 gitignore 的 rl_models/ 目录下，本注册表入库追踪定版路径、配置、契约与对应冻结 Tag。
+schema_version: 1
+
+models:
+  scheme_c_v5:
+    description: "方案 C（纯 PPO 端到端跟踪）定版基线，含 ±20% 水动力 DR、推力延迟与观测噪声"
+    status: frozen_baseline
+    policy_type: MlpPolicy
+    net_arch: [256, 256]
+    equivariant_z2_se2: false
+    obs_contract: ppo-obs-v2
+    config: configs/base/ppo.yaml
+    git_tag: exp/scheme-c-rl-frozen
+    checkpoint: rl_models/v5/s4_dr/model.zip
+    vecnormalize: rl_models/v5/s4_dr/vecnormalize.pkl
+    onnx: rl_models/v5/s4_dr/policy_physical_n.onnx
+    manifest: rl_models/v5/s4_dr/policy_physical_n.manifest.json
+    train_meta: rl_models/v5/train_meta.json
+
+  scheme_a_v7_fusion_v6:
+    description: "方案 A Energy v2 融合闭环定版 SE(2)+Z2 等变 PPO 策略（M6 共模/差模能耗奖励）"
+    status: active_release
+    policy_type: EquivariantActorCriticPolicy
+    net_arch: [128, 128]
+    equivariant_z2_se2: true
+    obs_contract: ppo-obs-v2
+    config: configs/release/v7_fusion_v6.yaml
+    git_tag: exp/paper-oe-v9-frozen
+    checkpoint: rl_models/v7_fusion_v6/s4_dr/model.zip
+    vecnormalize: rl_models/v7_fusion_v6/s4_dr/vecnormalize.pkl
+    onnx: rl_models/v7_fusion_v6/s4_dr/policy_physical_n.onnx
+    manifest: rl_models/v7_fusion_v6/s4_dr/policy_physical_n.manifest.json
+    train_meta: rl_models/v7_fusion_v6/train_meta.json
+
+  scheme_a_v8_dob_template:
+    description: "Phase C WP-C2 同构 1-tick 延迟 WF-ESO + Z2-GP + 平滑门控融合训练配置"
+    status: release_config
+    policy_type: EquivariantActorCriticPolicy
+    net_arch: [128, 128]
+    equivariant_z2_se2: true
+    obs_contract: ppo-obs-v2
+    config: configs/release/v8_fusion_dob.yaml
+    git_tag: exp/v9-post-audit-frozen

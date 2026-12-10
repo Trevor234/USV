@@ -27,7 +27,7 @@ from usv_rl.equivariant_policy import (
 )
 from usv_rl.observation import LOOKAHEAD_M, compose_observation
 from usv_rl.reference import path_from_curvature_profile
-from usv_rl.train import ROOT, load_configs
+from usv_rl.config import USV_RL_ROOT as ROOT, load_configs
 
 
 def test_physical_reflection_of_curved_reference():
