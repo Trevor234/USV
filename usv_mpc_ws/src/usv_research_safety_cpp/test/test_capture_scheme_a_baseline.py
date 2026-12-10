@@ -13,7 +13,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-SCRIPT = Path(__file__).resolve().parents[3] / "usv_mpc_ws" / "scripts" / "capture_scheme_a_baseline.py"
+SCRIPT = Path(__file__).resolve().parents[4] / "usv_mpc_ws" / "scripts" / "capture_scheme_a_baseline.py"
 
 
 def run(args):
@@ -24,7 +24,7 @@ def run(args):
 def test_source_only_declares_no_install_consistency():
     with tempfile.TemporaryDirectory() as tmp:
         out = Path(tmp) / "snap"
-        r = run(["--workspace", str(Path(__file__).resolve().parents[3]),
+        r = run(["--workspace", str(Path(__file__).resolve().parents[4]),
                  "--out", str(out), "--source-only", "--archive-root", "/nonexistent"])
         # the archive is unreachable here, so the capture must fail loudly rather than
         # silently drop the identity cross-check
@@ -40,7 +40,7 @@ def test_refuses_to_overwrite_an_existing_snapshot():
         out = Path(tmp) / "snap"
         out.mkdir()
         (out / "sentinel.txt").write_text("keep")
-        r = run(["--workspace", str(Path(__file__).resolve().parents[3]),
+        r = run(["--workspace", str(Path(__file__).resolve().parents[4]),
                  "--out", str(out), "--source-only", "--archive-root", "/nonexistent"])
         assert r.returncode != 0
         assert (out / "sentinel.txt").read_text() == "keep"

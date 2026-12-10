@@ -14,7 +14,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-CHECKER = Path(__file__).with_name("scripts") / "check_scheme_a_closed_loop.py"
+CHECKER = Path(__file__).resolve().parents[1] / "scripts" / "check_scheme_a_closed_loop.py"
 PRESERVED = Path("/home/trevor/USV/.sgh-research/experiments/"
                  "scheme_A_execution_remediation_20261115/inputs/failed_runs")
 

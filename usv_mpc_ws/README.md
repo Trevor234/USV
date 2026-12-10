@@ -7,7 +7,7 @@
 CasADi fallback)。本工作区在 B 的基础上额外保留并维护**开发专用能力**:VRX Gazebo 仿真、
 ArduPilot SITL 联调、参数辨识工具链。
 
-VRX 船模与水动力配置见 [VRX 船模与水动力配置说明](docs/vrx_model_hydrodynamics.md)：
+VRX 船模与水动力配置见 [VRX 船模与水动力配置说明](../docs/architecture/vrx_model_hydrodynamics.md)：
 原生 SDF 单体船，按辨识 YAML 生成外形、总质量、重心、附加质量、阻尼和双桨间距。
 
 ## 与 usv_mpc_ws_B(Pi5 部署)的关系
@@ -24,17 +24,34 @@ VRX 船模与水动力配置见 [VRX 船模与水动力配置说明](docs/vrx_mo
 
 > 修改算法后若要部署实机,请把改动**回移**到 `usv_mpc_ws_B` 并在那边验证;本工作区只做开发与仿真验证。
 
-## 包结构
+## 包结构与分级
+
+> 完整架构与文档索引见根目录 [docs/INDEX.md](../docs/INDEX.md)。历史兼容垫片包 `usv_mpc_cpp` 已正式移除。
+
+### 1. 主线控制与实船部署包（`usv_mpc_ws/src/`）
 
 | 包 | 语言 | 说明 |
 |:---|:---|:---|
-| `usv_acados` | C++ | **方案 A/B 共用 acados 运行时库**(`usv_acados::backend`):两套 vendored 生成码(kinematic/dynamic)+ 求解循环/热启动/候选管理,无 ROS 依赖 |
-| `usv_nmpc` | C++ | **动力学 NMPC(方案 B)**:Fossen 3-DOF + `usv_acados` 共用引擎 + CasADi fallback;输出后端 `rc_override`(实机)/`vrx_thrust`(VRX 仿真) |
-| `usv_mpc` | C++ | 运动学 MPC 的 C++ 版(方案 A 实机用):acados 后端(无 CasADi/IPOPT 回退) |
-| `usv_planning` | C++ | 任务桥接(GPS→ENU)、圆弧倒角 + TOPP 速度剖面 |
-| `usv_safety` | C++ | 模式管理 + 安全监控(围栏/电池/求解器/看门狗 failsafe → RTL) |
+| `usv_acados` | C++ | **方案 A/B 共用 acados 运行时库**（`usv_acados::backend`）：两套 vendored 生成码（kinematic/dynamic）+ 求解循环/热启动/候选管理，无 ROS 依赖 |
+| `usv_nmpc` | C++ | **动力学 NMPC（方案 B）**：Fossen 3-DOF + `usv_acados` 共用引擎 + CasADi fallback；输出后端 `rc_override`（实机）/ `vrx_thrust`（VRX 仿真） |
+| `usv_mpc` | C++ | 运动学 MPC 的 C++ 版（方案 A 实机用）：acados 后端（无 CasADi/IPOPT 回退） |
+| `usv_planning` | C++ | 任务桥接（GPS→ENU）、圆弧倒角 + TOPP 速度剖面 |
+| `usv_safety` | C++ | 模式管理 + 安全监控（围栏/电池/求解器/看门狗 failsafe） |
+| `usv_bringup` | Python | launch（`real/mavros/ntrip/power_monitor/record/sim/sitl/vrx`）+ 全部 YAML 配置 + 电池监控与启动守护 |
+| `usv_rl_ros` | Python | 方案 C RL 策略 ONNX 推理节点（复用 `usv_rl.observation` 与 `usv_rl.contracts` 单一真源） |
+| `ntrip_client` | Python | 工作空间覆盖版 NTRIP 客户端（原生支持 `SensorDataQoS`） |
+
+### 2. 仿真与安全契约验证包
+
+| 包 | 语言 | 说明 |
+|:---|:---|:---|
 | `usv_simulation` | Python | 原生 VRX 船模生成、推力转换、matplotlib 可视化和 telemetry bridge |
-| `usv_bringup` | — | launch(`real/mavros/ntrip/record/sim/sitl/vrx`)+ 全部 YAML 配置 |
+| `usv_research_interfaces` | IDL | P0/P1 研究接口消息定义（`StateSnapshot`、`AppliedControl`、`SolveJob` 等） |
+| `usv_research_safety_cpp` | C++ | P1 安全契约校验、受控仿真 Regulator/Worker 与 x86 闭环测试（标准 `include/`/`src/`/`test/` 布局） |
+
+### 3. 隔离的方案 A 最新研究栈（`../research/scheme_a/`）
+
+* `research/scheme_a/src/` 通过 `COLCON_IGNORE` 与本工作空间隔离，承载 v9/WO-9a 融合求解（GP 残差 + WF-ESO/DOB + Horizon PPO C++ 运行时）；需显式 `--base-paths research/scheme_a/src` 独立构建。
 
 ## 两个控制方案
 

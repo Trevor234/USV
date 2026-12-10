@@ -10,7 +10,7 @@ plant，会让每次对账都通过，而物理时间什么都没发生。
 """
 from pathlib import Path
 
-PLANT_DIR = Path(__file__).with_name("plant")
+PLANT_DIR = Path(__file__).resolve().parents[1] / "plant"
 
 
 def _admission() -> str:
