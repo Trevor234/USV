@@ -1,0 +1,65 @@
+# Fixed F5 dimensions; column-major [six components per horizon column].
+string<=64 schema_version
+string<=128 run_id
+string<=64 boot_id
+string<=64 contract_hash
+string<=64 nominal_hash
+string<=64 worker_instance
+uint64 job_id
+uint64 target_tick
+uint64 task_generation
+uint64 model_generation
+uint64 config_generation
+uint64 schedule_generation
+uint64 clock_epoch
+int64 tick_origin_steady_ns
+int64 freeze_steady_ns
+int64 deadline_steady_ns
+int64 target_steady_ns
+int64 target_sim_ns
+int64 odom_stamp_ns
+int64 imu_stamp_ns
+int64 odom_receive_ns
+int64 imu_receive_ns
+uint64 odom_sequence
+uint64 imu_sequence
+bool r_from_imu
+uint32 horizon_steps
+float64 prediction_dt
+float64[6] frozen_state
+float64[6] target_state
+float64[126] reference
+float64[2] anchor_n
+uint64[2] anchor_sequence
+int64[2] anchor_publish_ns
+bool[2] anchor_known
+bool reset_warmstart
+
+int64 frozen_clock_sim_ns
+int64 frozen_clock_receive_ns
+float64 assumed_rtf
+string<=32 anchor_source
+string<=64 anchor_producer
+string<=128 anchor_run_id
+int64[<=256] history_sim_ns
+uint8[<=256] history_channel
+float64[<=256] history_n
+# WP6/WP7 GP residual snapshot & PPO proposal binding
+string<=64 gp_snapshot_id
+string<=64 gp_snapshot_sha256
+uint64 gp_generation
+float64[63] stage_residuals
+string<=64 stage_residuals_digest
+bool ppo_proposal_used
+string<=64 ppo_policy_sha256
+uint64 ppo_obs_seq
+float64[2] ppo_q_pi
+float64 ppo_lambda_pi
+string<=64 ppo_reject_reason
+# WO-1b decoupled path tangent (unshaped chi_path per horizon stage)
+float64[21] reference_path_tangent
+# WO-4b frozen DOB/GP scaling basis for same-basis post-solve RTI residual telemetry
+bool dob_enabled
+float64[3] dob_wrench_world
+float64 gp_residual_scale
+float64 eso_horizon_decay

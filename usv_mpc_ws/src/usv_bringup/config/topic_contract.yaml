@@ -56,7 +56,7 @@ mpc_controller_node:
         angular.z: r_yaw (rad/s)
       # 适用方案: A (运动学 MPC, GUIDED 模式)
       # 2026-10-21: 此前契约只记录 rc/override, 与实机部署的方案 A 不符,
-      # 导致 bag 录制清单也漏掉真正的控制输出。2026-11-11 补齐开发树。
+      # 导致 bag 录制清单也漏掉真正的控制输出。
     - topic: /mpc/status
       type: std_msgs/msg/String
       qos: depth=10
@@ -69,7 +69,10 @@ mpc_controller_node:
       #           actuation_anchor_source, actuation_mapping_error_n;
       # 方案 A 另含: initial_state_residual, max_dynamics_residual,
       #              max_control_bound_violation, max_control_rate_violation
-      # mode_manager 仅消费: success/fail_count/solve_time_ms/hold/state/standby_reason
+      # mode_manager 消费: success/fail_count/solve_time_ms/hold/state/
+      #                  standby_reason/allowed_fcu_modes
+      # allowed_fcu_modes 是自动切模式的目标 (A=GUIDED, B=MANUAL),
+      # 由 mpc_params_A/B.yaml 各自声明, 不再依赖 launch 传参。
     - topic: /mpc/predicted_trajectory
       type: nav_msgs/msg/Path
       frame: map
@@ -106,9 +109,10 @@ mode_manager_node:
   subscribes:
     - topic: /mavros/state
     - topic: /mpc/status               # 解析 JSON,监视求解器健康
-    - topic: /mavros/local_position/odom  # geofence / 速度限制
-    - topic: /path/reference           # path watchdog
-    - topic: /mavros/battery           # 电池 failsafe
+    - topic: /mavros/local_position/odom  # 电子围栏 / 速度限制
+    - topic: /path/reference           # 路径看门狗
+    - topic: /usv/battery         # 动力电池 failsafe; 严禁回退 /mavros/battery
+                                  # (飞控为 DCDC 12V 稳压轨，动力电池固定订阅 WeAct 功率计)
   services:
     - /mavros/set_mode
     - /mavros/cmd/arming
@@ -118,19 +122,37 @@ mode_manager_node:
 # ---------------------------------------------------------------------------
 # 用途: 区分任务录制数据中的定位质量段 (单点/RTK Float/RTK Fixed),配合
 # odom (EKF 融合了 RTK 结果) 做参数辨识与跟踪误差分析。
-# 本实机清单不录 RTCM 原始流; 发布速率需测量, 回放不能替代实时差分连接。
+# RTCM 差分原始流 (/mavros/gps_rtk/send_rtcm) 不录制: 5Hz 高流量, 事后无法重放。
 gps_status_topics:
   - topic: /mavros/gpsstatus/gps1/raw
     type: mavros_msgs/msg/GPSRAW
-    qos: runtime_endpoint_check_required
-    # 发布端 QoS 需实机 ros2 topic info --verbose 核对。
+    qos: sensor_data
     purpose: fix_type (3=单点, 5=RTK Float, 6=RTK Fixed), eph, 卫星数
   - topic: /mavros/global_position/raw/fix
     type: sensor_msgs/msg/NavSatFix
-    qos: runtime_endpoint_check_required
-    # 发布端 QoS 需实机核对; 录制订阅请求见 rosbag_qos_overrides.yaml。
-    purpose: GPS 经纬度原值; 亦为 NTRIP 客户端 GGA 上报来源 (经 /fix_for_ntrip
-             QoS 中继, 见 ntrip.launch.py)
+    qos: sensor_data
+    purpose: GPS 经纬度原值; 亦为 NTRIP 客户端 GGA 上报来源 (ntrip_client 原生直连)
+
+
+# ---------------------------------------------------------------------------
+# WeAct 功率计电池 (2026-11-14 加入, 2026-11-14 起 bag_topics.yaml 录制)
+# ---------------------------------------------------------------------------
+# 数据源: WeAct PowerMonitorMini V1, Pi5 GPIO UART 直连
+# (dtoverlay=uart4-pi5 → /dev/ttyAMA4, GPIO12/13 与设备交叉接线并共地;
+#  GPIO14/15 /dev/ttyAMA10 已被 MAVROS 独占)。协议 v1.3, CRC8-0x31 帧尾。
+# 接线与协议细节见 usv_bringup/power_monitor_node.py 模块 docstring。
+power_monitor_node:
+  publishes:
+    - topic: /usv/battery
+      type: sensor_msgs/msg/BatteryState
+      qos: sensor_data
+      purpose: 电池电压/电流/荷电状态
+      fields:
+        voltage: 功率计实测电压 (V)
+        current: 放电为负 (A; 设备电流正方向为输入→输出, 已按 BatteryState 约定取反)
+        percentage: 动力电池 (6S) 总压量程线性映射 (25.0V~29.0V) 或 LiPo 单芯折算, 带载压降偏低读,
+                    低电量判据仍以 mode_manager 绝对电压阈值为准
+        serial_number: 设备序列号 (连接时读取一次)
 
 # ---------------------------------------------------------------------------
 # MAVLink 双向原始帧 (MAVROS 2.14 原生接口; 2026-11-11 加入 bag_topics.yaml)

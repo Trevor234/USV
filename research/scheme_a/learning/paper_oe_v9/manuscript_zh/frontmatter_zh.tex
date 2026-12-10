@@ -1,0 +1,7 @@
+\title{面向欠驱动无人水面艇预测路径跟踪的时域级残差学习}
+\begin{abstract}
+当模型残差变号时，固定高斯过程（GP）补偿可能放大被控对象与模型之间的失配。新息门控可缓解这一问题。预测时域内的参考整形使优化器能够在多个阶段重新分配校正量，从而克服执行器受限时首阶段推力偏置难以持续发挥作用的问题。本文将双假设世界坐标系扩张状态观测器、配置冻结的实时迭代非线性模型预测控制和有界残差策略相结合。\texttt{@mode@} 模式采用具有 \(SE(2)\) 不变性和 \(\mathbb{Z}_2\) 等变性的 \(@widths@\) 策略网络，由 C++ Eigen 在控制进程内执行。每种控制器均在 @ab_n@ 个留出测试工况上评估。各回合横向跟踪误差均方根的算术平均值，锁定策略 @seed_name@ 为 @ab_v9@~mm，@seed_count@ 个随机种子汇总为 \(@seeds_mean@\pm@seeds_sd@\)~mm。自适应 GP+DOB、解析整形、推力偏置 PPO（v8）和固定 GP+DOB 的相应结果依次为 @ab_c02@、@ab_d12@、@ab_v8@ 和 @ab_gp@~mm。在 ROS~2 @ros_distro@ 中，@ros_pass@/@ros_plan@ 次运行通过审核。锁定策略的误差为 @ros_v9@~mm，解析、自适应和固定补偿对照分别为 @ros_d12@、@ros_c02@ 和 @ros_gp@~mm。求解器与策略合计耗时的均值为 @solve_mean_short@~ms，P99 为 @solve_p99_short@~ms，错过截止时限 @ros_misses@ 次。实验采用仿真被控对象，切换辨识依赖于新息中的激励。
+\end{abstract}
+\begin{keyword}
+无人水面艇 \sep 路径跟踪 \sep 非线性模型预测控制 \sep 扩张状态观测器 \sep 高斯过程 \sep 等变强化学习
+\end{keyword}

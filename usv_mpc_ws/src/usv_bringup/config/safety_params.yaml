@@ -1,32 +1,35 @@
 /**:
   ros__parameters:
-    # Shared safety defaults for MAVROS-backed real/SITL launches.
-    # 注意: mpc_fcu_mode / auto_mode_switch 不在此文件设置——real.launch.py 与
-    # sitl.launch.py 都按 scheme 显式传入（A=GUIDED, B=MANUAL），会覆盖这里的
-    # 任何取值。直接 ros2 run 时使用 mode_manager_node 的代码默认值
-    # （MANUAL / false）。在此重复声明只会制造"改了却不生效"的假象。
+    # 基于 MAVROS 实机启动的通用安全默认配置。
     geofence_radius: 200.0
     geofence_center_x: 0.0
     geofence_center_y: 0.0
-    low_battery_v: 10.5
-    critical_battery_v: 10.0
+    # 6S 动力电池安全保护门限 (工作区间 25.0V ~ 29.0V)
+    # 一级预警线 (Low battery): 建议返航，保留 ~15%-20% 余量
+    low_battery_v: 25.8
+    # 二级绝杀线 (Critical battery): 强制切 HOLD 停机并 Disarm，防止锂电过放
+    critical_battery_v: 25.0
+    # 电池遥测断流看门狗 (s): 超过 5.0s 未收到 /usv/battery 触发告警
+    battery_timeout_s: 5.0
     max_solver_failures: 5
     odom_timeout_s: 1.0
     max_path_timeout_s: 5.0
     max_speed_mps: 3.0
-    # /mpc/status 新鲜度看门狗: ACTIVE/HOLD 期间 status 超过阈值未更新,
-    # 触发所配置的 failsafe 处理; 具体触发条件见 mode_manager_node。
-    # FCU 指令/RC 覆盖超时取决于固件、参数及实际指令类型, 需独立核验。
-    # 此阈值与模式请求均不构成物理停船保证。
+    # /mpc/status 新鲜度看门狗: MPC 在 ACTIVE/HOLD 期间 status 停发超过该
+    # 时长即触发 failsafe RTL (MPC 节点死亡时 FCU 会锁存最后一条速度指令)。
+    # mpc_node 以 5Hz 发布 status, 1.0s ≈ 容忍丢 4 帧。
     mpc_status_timeout_s: 1.0
-    # RTL 自动返航的重发上限: 达到上限仍未进入 RTL 时保持告警。
-    # 仅在显式配置 failsafe_mode: "RTL" 时生效。
+    # FAILSAFE RTL 重发上限: 超过该次数仍未能进入 RTL 则停止重发并保持
+    # 告警 (FCU 链路断/home 未设时无限重发毫无意义)。0.5s 一次, 10 次=5s。
     max_rtl_retries: 10
     # FAILSAFE 触发时的动作:
-    #   "report" — 报告故障, 不主动切换 FCU 模式; 需按受控流程人工处理。
-    #   "RTL"    — 请求 FCU 返航; 需核对 home、传感器、链路和剩余能量。
-    # 不存在自动 HOLD 动作; 需要 HOLD 时由人工显式切换。
-    # 当前默认 report: 故障只告警, 不会自动改飞控模式; RTL 仅显式配置时启用。
-    # report 模式下本节点自动恢复 (auto_switch) 同样被抑制。
-    # 实机验收需检查固件、指令类型、持续重发来源、模式确认与停止效果。
-    failsafe_mode: "report"
+    #   "report" — 只报错不切模式, 控制权完全留给人工 (码头/台架调试用;
+    #              9-03 实测教训: 测试期 bug 频发, 自动切模式弊大于利)
+    #   "HOLD"   — 切 HOLD 原地保持 (正式任务推荐; 船停船即安全, 捞船即可)
+    #   "RTL"    — 切 RTL 返航 (需要 home 已设 + 传感器健康; 低电量预警期
+    #              "趁有电回家"场景可用)
+    # 注意: report 模式下自动恢复 (auto_switch) 同样被抑制, 人工全程接管。
+    # 2026-10-09 代码审查后实船默认改为 HOLD: MPC 节点死亡时 FCU 会锁存
+    # 最后一条速度指令 (GUIDED 无 setpoint 超时), report 只打日志意味着
+    # 船保持最后速度持续行驶。码头调试时可临时改回 report。
+    failsafe_mode: "HOLD"

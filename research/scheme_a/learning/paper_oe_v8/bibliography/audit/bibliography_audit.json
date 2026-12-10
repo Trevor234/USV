@@ -1,0 +1,3975 @@
+{
+  "schema_version": 1,
+  "bibliography_sha256": "1fc48cbfd14c7fd11811bf4b9d969ee65d049d95ce1670bca88b8df7d6ee95aa",
+  "summary": {
+    "verified_entries": 42,
+    "verified_dois": 38,
+    "recent_marine_control_2023_to_2026": 19,
+    "entries_by_pillar": {
+      "usv_modeling_and_los": 6,
+      "disturbance_observers_and_nmpc": 7,
+      "real_time_nmpc_and_mpcc": 6,
+      "gaussian_processes_and_learning_mpc": 9,
+      "reinforcement_learning_and_mpc": 7,
+      "energy_ros2_and_statistics": 7
+    }
+  },
+  "entries": [
+    {
+      "key": "fossen2021",
+      "pillar": "usv_modeling_and_los",
+      "status": "verified",
+      "recent_marine": false,
+      "receipts": [
+        {
+          "source": "crossref",
+          "request_url": "https://api.crossref.org/works/10.1002/9781119575016",
+          "response_url": "https://api.crossref.org/works/10.1002/9781119575016",
+          "http_status": 200,
+          "retrieved_at_utc": "2026-11-28T06:49:48+00:00",
+          "response_sha256": "6caae7ace381846fef8570663471b989e807e28a2a0deab060e0030dd4aacbc8",
+          "metadata": {
+            "DOI": "10.1002/9781119575016",
+            "type": "monograph",
+            "title": [
+              "Handbook of Marine Craft Hydrodynamics and Motion Control"
+            ],
+            "author": [
+              {
+                "family": "Fossen",
+                "given": "Thor I"
+              }
+            ],
+            "publisher": "Wiley",
+            "published-print": {
+              "date-parts": [
+                [
+                  2021,
+                  6
+                ]
+              ]
+            },
+            "published": {
+              "date-parts": [
+                [
+                  2021,
+                  4,
+                  16
+                ]
+              ]
+            },
+            "published-online": {
+              "date-parts": [
+                [
+                  2021,
+                  4,
+                  16
+                ]
+              ]
+            },
+            "issued": {
+              "date-parts": [
+                [
+                  2021,
+                  4,
+                  16
+                ]
+              ]
+            },
+            "ISBN": [
+              "9781119575054",
+              "9781119575016"
+            ],
+            "edition-number": "1"
+          }
+        },
+        {
+          "source": "wiley",
+          "request_url": "https://www.wiley.com/en-us/Handbook+of+Marine+Craft+Hydrodynamics+and+Motion+Control%2C+2nd+Edition-p-9781119575054",
+          "response_url": "https://www.wiley.com/en-us/Handbook+of+Marine+Craft+Hydrodynamics+and+Motion+Control%2C+2nd+Edition-p-9781119575054",
+          "http_status": 200,
+          "retrieved_at_utc": "2026-11-28T06:49:50+00:00",
+          "response_sha256": "f9681a9fd19ef1a04f1ea0b29c5337a947417b0e338e49b515ccf5374595d7f3",
+          "metadata": {
+            "og:title": [
+              "Handbook of Marine Craft Hydrodynamics and Motion Control, 2nd Edition"
+            ]
+          }
+        }
+      ],
+      "note": "Wiley identifies this ISBN as the second edition; Crossref deposits edition-number 1."
+    },
+    {
+      "key": "caharija2016",
+      "pillar": "usv_modeling_and_los",
+      "status": "verified",
+      "recent_marine": false,
+      "receipts": [
+        {
+          "source": "crossref_search",
+          "request_url": "https://api.crossref.org/works?query.bibliographic=Caharija+Integral+Line-of-Sight+Guidance+and+Control&rows=8",
+          "response_url": "https://api.crossref.org/works?query.bibliographic=Caharija+Integral+Line-of-Sight+Guidance+and+Control&rows=8",
+          "http_status": 200,
+          "retrieved_at_utc": "2026-11-28T06:49:52+00:00",
+          "response_sha256": "63399ffee68fc3e3285ae1863e4c461ad54d8664747900ca71f25d4fd704a638",
+          "metadata": {
+            "candidates": [
+              {
+                "doi": "10.1109/tcst.2015.2504838",
+                "title": "Integral Line-of-Sight Guidance and Control of Underactuated Marine Vehicles: Theory, Simulations, and Experiments"
+              },
+              {
+                "doi": "10.2514/6.2017-1511",
+                "title": "Model Predictive Control Based Integral Line-of-Sight Curved Path Following for Unmanned Aerial Vehicle"
+              },
+              {
+                "doi": "10.2514/6.1976-1956",
+                "title": "Command to line-of-sight guidance - A stochastic optimal control problem"
+              },
+              {
+                "doi": "10.2514/6.1983-2170",
+                "title": "Line of sight reconstruction for faster homing guidance"
+              },
+              {
+                "doi": "10.23919/ccc58697.2023.10241051",
+                "title": "Closed-Loop Integral Line-of-Sight Guidance Law Based Adaptive Fuzzy Path-Following Control of Hovercraft"
+              },
+              {
+                "doi": "10.2514/6.2011-6627",
+                "title": "Optimal Integrated Guidance and Control Design for Line-of-Sight Based Formation Flight"
+              },
+              {
+                "doi": "10.2514/6.1988-4066",
+                "title": "Suboptimal guidance with line-of-sight rate only measurements"
+              },
+              {
+                "doi": "10.23919/ccc63176.2024.10662473",
+                "title": "Path Following of Underactuated Ship Using Integral MPC and Robust Adaptive Line-of-Sight Guidance"
+              }
+            ]
+          }
+        },
+        {
+          "source": "crossref",
+          "request_url": "https://api.crossref.org/works/10.1109/tcst.2015.2504838",
+          "response_url": "https://api.crossref.org/works/10.1109/tcst.2015.2504838",
+          "http_status": 200,
+          "retrieved_at_utc": "2026-11-28T06:49:54+00:00",
+          "response_sha256": "4a6082db58dea08183b4741116d4d7971a26af2127acb1680efca26ff8b59c3d",
+          "metadata": {
+            "DOI": "10.1109/tcst.2015.2504838",
+            "type": "journal-article",
+            "title": [
+              "Integral Line-of-Sight Guidance and Control of Underactuated Marine Vehicles: Theory, Simulations, and Experiments"
+            ],
+            "author": [
+              {
+                "family": "Caharija",
+                "given": "Walter"
+              },
+              {
+                "family": "Pettersen",
+                "given": "Kristin Y."
+              },
+              {
+                "family": "Bibuli",
+                "given": "Marco"
+              },
+              {
+                "family": "Calado",
+                "given": "Pedro"
+              },
+              {
+                "family": "Zereik",
+                "given": "Enrica"
+              },
+              {
+                "family": "Braga",
+                "given": "Jose"
+              },
+              {
+                "family": "Gravdahl",
+                "given": "Jan Tommy"
+              },
+              {
+                "family": "Sorensen",
+                "given": "Asgeir J."
+              },
+              {
+                "family": "Milovanovic",
+                "given": "Milan"
+              },
+              {
+                "family": "Bruzzone",
+                "given": "Gabriele"
+              }
+            ],
+            "container-title": [
+              "IEEE Transactions on Control Systems Technology"
+            ],
+            "publisher": "Institute of Electrical and Electronics Engineers (IEEE)",
+            "published-print": {
+              "date-parts": [
+                [
+                  2016,
+                  9
+                ]
+              ]
+            },
+            "published": {
+              "date-parts": [
+                [
+                  2016,
+                  9
+                ]
+              ]
+            },
+            "issued": {
+              "date-parts": [
+                [
+                  2016,
+                  9
+                ]
+              ]
+            },
+            "volume": "24",
+            "issue": "5",
+            "page": "1623-1642"
+          }
+        }
+      ]
+    },
+    {
+      "key": "lekkas2014",
+      "pillar": "usv_modeling_and_los",
+      "status": "verified",
+      "recent_marine": false,
+      "receipts": [
+        {
+          "source": "crossref_search",
+          "request_url": "https://api.crossref.org/works?query.bibliographic=Lekkas+Fossen+Integral+LOS+Path+Following+for+Curved+Paths&rows=8",
+          "response_url": "https://api.crossref.org/works?query.bibliographic=Lekkas+Fossen+Integral+LOS+Path+Following+for+Curved+Paths&rows=8",
+          "http_status": 200,
+          "retrieved_at_utc": "2026-11-28T06:49:56+00:00",
+          "response_sha256": "eb03e08e4bbf0e4d47f03ca25f4f81792fe9346189c1ea9b4f389c887bf54b2e",
+          "metadata": {
+            "candidates": [
+              {
+                "doi": "10.1109/tcst.2014.2306774",
+                "title": "Integral LOS Path Following for Curved Paths Based on a Monotone Cubic Hermite Spline Parametrization"
+              },
+              {
+                "doi": "10.3182/20130918-4-jp-3022.00070",
+                "title": "A Quaternion-Based LOS Guidance Scheme for Path Following of AUVs"
+              },
+              {
+                "doi": "10.1109/cdc49753.2023.10384138",
+                "title": "Almost Global Three-Dimensional Path-Following Guidance Law for Arbitrary Curved Paths"
+              },
+              {
+                "doi": "10.3182/20120919-3-it-2046.00068",
+                "title": "A Time-Varying Lookahead Distance Guidance Law for Path Following"
+              },
+              {
+                "doi": "10.1002/acs.2550",
+                "title": "Direct and indirect adaptive integral line‐of‐sight path‐following controllers for marine craft exposed to ocean currents"
+              },
+              {
+                "doi": "10.1109/oceans.2018.8604829",
+                "title": "Curved Path Following with Deep Reinforcement Learning: Results from Three Vessel Models"
+              },
+              {
+                "doi": "10.1109/ecc.2014.6862594",
+                "title": "Minimization of cross-track and along-track errors for path tracking of marine underactuated vehicles"
+              },
+              {
+                "doi": "10.3182/20130918-4-jp-3022.00064",
+                "title": "Continuous Curvature Path Planning using Voronoi diagrams and Fermat's spirals"
+              }
+            ]
+          }
+        },
+        {
+          "source": "crossref",
+          "request_url": "https://api.crossref.org/works/10.1109/tcst.2014.2306774",
+          "response_url": "https://api.crossref.org/works/10.1109/tcst.2014.2306774",
+          "http_status": 200,
+          "retrieved_at_utc": "2026-11-28T06:49:58+00:00",
+          "response_sha256": "db6dedeab28590fd55f0e06ff57bef84562acbb29e192f2d3576311aec6609d3",
+          "metadata": {
+            "DOI": "10.1109/tcst.2014.2306774",
+            "type": "journal-article",
+            "title": [
+              "Integral LOS Path Following for Curved Paths Based on a Monotone Cubic Hermite Spline Parametrization"
+            ],
+            "author": [
+              {
+                "family": "Lekkas",
+                "given": "Anastasios M."
+              },
+              {
+                "family": "Fossen",
+                "given": "Thor I."
+              }
+            ],
+            "container-title": [
+              "IEEE Transactions on Control Systems Technology"
+            ],
+            "publisher": "Institute of Electrical and Electronics Engineers (IEEE)",
+            "published-print": {
+              "date-parts": [
+                [
+                  2014,
+                  11
+                ]
+              ]
+            },
+            "published": {
+              "date-parts": [
+                [
+                  2014,
+                  11
+                ]
+              ]
+            },
+            "issued": {
+              "date-parts": [
+                [
+                  2014,
+                  11
+                ]
+              ]
+            },
+            "volume": "22",
+            "issue": "6",
+            "page": "2287-2301"
+          }
+        }
+      ],
+      "note": "Crossref identifies IEEE Transactions on Control Systems Technology as the venue."
+    },
+    {
+      "key": "wang2023ilos",
+      "pillar": "usv_modeling_and_los",
+      "status": "verified",
+      "recent_marine": true,
+      "receipts": [
+        {
+          "source": "crossref_search",
+          "request_url": "https://api.crossref.org/works?query.bibliographic=Vector+field+based+integral+LOS+unmanned+surface+vehicle&rows=8&filter=from-pub-date%3A2023-01-01%2Cuntil-pub-date%3A2026-12-31%2Ctype%3Ajournal-article%2Cissn%3A0029-8018",
+          "response_url": "https://api.crossref.org/works?query.bibliographic=Vector+field+based+integral+LOS+unmanned+surface+vehicle&rows=8&filter=from-pub-date%3A2023-01-01%2Cuntil-pub-date%3A2026-12-31%2Ctype%3Ajournal-article%2Cissn%3A0029-8018",
+          "http_status": 200,
+          "retrieved_at_utc": "2026-11-28T06:50:00+00:00",
+          "response_sha256": "70b1a67695b5130f8f7683fc42d7ba556b8f9b663c784892e2b408c6473b877c",
+          "metadata": {
+            "candidates": [
+              {
+                "doi": "10.1016/j.oceaneng.2023.115462",
+                "title": "Vector field-based integral LOS path following and target tracking for underactuated unmanned surface vehicle"
+              },
+              {
+                "doi": "10.1016/j.oceaneng.2023.114354",
+                "title": "Coverage path planning of unmanned surface vehicle based on improved biological inspired neural network"
+              },
+              {
+                "doi": "10.1016/j.oceaneng.2024.117719",
+                "title": "Trajectory optimization of unmanned surface vehicle based on improved minimum snap"
+              },
+              {
+                "doi": "10.1016/j.oceaneng.2026.124596",
+                "title": "Unmanned surface vehicle path-following under time-varying wave encounter angle: Simulation and field experiment"
+              },
+              {
+                "doi": "10.1016/j.oceaneng.2023.116510",
+                "title": "Path planning for unmanned surface vehicle based on improved Q-Learning algorithm"
+              },
+              {
+                "doi": "10.1016/j.oceaneng.2026.128837",
+                "title": "Physics-anchored hybrid modeling of unmanned surface vehicle maneuvering from disturbance-affected field data"
+              },
+              {
+                "doi": "10.1016/j.oceaneng.2022.113576",
+                "title": "Adaptive surge control of variable-mass unmanned surface vehicle based on sliding mode observation"
+              },
+              {
+                "doi": "10.1016/j.oceaneng.2025.122947",
+                "title": "Observer-based path following control of unmanned surface vehicle with exact compensation of sideslip angle"
+              }
+            ]
+          }
+        },
+        {
+          "source": "crossref",
+          "request_url": "https://api.crossref.org/works/10.1016/j.oceaneng.2023.115462",
+          "response_url": "https://api.crossref.org/works/10.1016/j.oceaneng.2023.115462",
+          "http_status": 200,
+          "retrieved_at_utc": "2026-11-28T06:50:02+00:00",
+          "response_sha256": "b86ac689203cc97f1b24c7150da10e15457fb00ea91288f7749f01d8a137b6ed",
+          "metadata": {
+            "DOI": "10.1016/j.oceaneng.2023.115462",
+            "type": "journal-article",
+            "title": [
+              "Vector field-based integral LOS path following and target tracking for underactuated unmanned surface vehicle"
+            ],
+            "author": [
+              {
+                "family": "Wang",
+                "given": "Meng"
+              },
+              {
+                "family": "Su",
+                "given": "Yiming"
+              },
+              {
+                "family": "Wu",
+                "given": "Nailong"
+              },
+              {
+                "family": "Fan",
+                "given": "Yuxin"
+              },
+              {
+                "family": "Qi",
+                "given": "Jie"
+              },
+              {
+                "family": "Wang",
+                "given": "Yueying"
+              },
+              {
+                "family": "Feng",
+                "given": "Zhiguang"
+              }
+            ],
+            "container-title": [
+              "Ocean Engineering"
+            ],
+            "publisher": "Elsevier BV",
+            "published-print": {
+              "date-parts": [
+                [
+                  2023,
+                  10
+                ]
+              ]
+            },
+            "published": {
+              "date-parts": [
+                [
+                  2023,
+                  10
+                ]
+              ]
+            },
+            "issued": {
+              "date-parts": [
+                [
+                  2023,
+                  10
+                ]
+              ]
+            },
+            "volume": "285",
+            "page": "115462",
+            "article-number": "115462"
+          }
+        }
+      ]
+    },
+    {
+      "key": "li2024ftilos",
+      "pillar": "usv_modeling_and_los",
+      "status": "verified",
+      "recent_marine": true,
+      "receipts": [
+        {
+          "source": "crossref_search",
+          "request_url": "https://api.crossref.org/works?query.bibliographic=FTILOS+self+triggered+underactuated+unmanned+surface+vehicles&rows=8&filter=from-pub-date%3A2023-01-01%2Cuntil-pub-date%3A2026-12-31%2Ctype%3Ajournal-article%2Cissn%3A0029-8018",
+          "response_url": "https://api.crossref.org/works?query.bibliographic=FTILOS+self+triggered+underactuated+unmanned+surface+vehicles&rows=8&filter=from-pub-date%3A2023-01-01%2Cuntil-pub-date%3A2026-12-31%2Ctype%3Ajournal-article%2Cissn%3A0029-8018",
+          "http_status": 200,
+          "retrieved_at_utc": "2026-11-28T06:50:05+00:00",
+          "response_sha256": "0cd88929a4bb1260220c9bb232acfca68442d2297e6ace41b11d4d5ec7c76194",
+          "metadata": {
+            "candidates": [
+              {
+                "doi": "10.1016/j.oceaneng.2024.116947",
+                "title": "FTILOS-based self-triggered adaptive neural path following control for 4DOF underactuated unmanned surface vehicles"
+              },
+              {
+                "doi": "10.1016/j.oceaneng.2024.120220",
+                "title": "Predictor-based neural adaptive self-triggered quantitative prescribed performance formation control for underactuated unmanned surface vehicles"
+              },
+              {
+                "doi": "10.1016/j.oceaneng.2023.115700",
+                "title": "Fuzzy optimal tracking control for nonlinear underactuated unmanned surface vehicles"
+              },
+              {
+                "doi": "10.1016/j.oceaneng.2025.122725",
+                "title": "Model-free adaptive event-triggered path following control for underactuated autonomous surface vehicles"
+              },
+              {
+                "doi": "10.1016/j.oceaneng.2024.119161",
+                "title": "Dynamic event-triggered path-following control for underactuated unmanned surface vehicle with obstacle avoidance"
+              },
+              {
+                "doi": "10.1016/j.oceaneng.2023.113665",
+                "title": "Simultaneous planning and executing trajectory tracking control for underactuated unmanned surface vehicles from theory to practice"
+              },
+              {
+                "doi": "10.1016/j.oceaneng.2026.124867",
+                "title": "H∞ Optimal formation control of underactuated unmanned surface vehicles: Satisfying performance and input constraints"
+              },
+              {
+                "doi": "10.1016/j.oceaneng.2024.119114",
+                "title": "Dynamic performance-guaranteed adaptive event-triggered trajectory tracking control for underactuated surface vehicles"
+              }
+            ]
+          }
+        },
+        {
+          "source": "crossref",
+          "request_url": "https://api.crossref.org/works/10.1016/j.oceaneng.2024.116947",
+          "response_url": "https://api.crossref.org/works/10.1016/j.oceaneng.2024.116947",
+          "http_status": 200,
+          "retrieved_at_utc": "2026-11-28T06:50:07+00:00",
+          "response_sha256": "26094bc7ffe19fee3025e1fcea697d1a05fc42c55275e0b02c1d87dff7e29007",
+          "metadata": {
+            "DOI": "10.1016/j.oceaneng.2024.116947",
+            "type": "journal-article",
+            "title": [
+              "FTILOS-based self-triggered adaptive neural path following control for 4DOF underactuated unmanned surface vehicles"
+            ],
+            "author": [
+              {
+                "family": "Li",
+                "given": "Junhui"
+              },
+              {
+                "family": "Zhu",
+                "given": "Guibing"
+              },
+              {
+                "family": "Lu",
+                "given": "Jinshu"
+              },
+              {
+                "family": "Chen",
+                "given": "Chao"
+              }
+            ],
+            "container-title": [
+              "Ocean Engineering"
+            ],
+            "publisher": "Elsevier BV",
+            "published-print": {
+              "date-parts": [
+                [
+                  2024,
+                  3
+                ]
+              ]
+            },
+            "published": {
+              "date-parts": [
+                [
+                  2024,
+                  3
+                ]
+              ]
+            },
+            "issued": {
+              "date-parts": [
+                [
+                  2024,
+                  3
+                ]
+              ]
+            },
+            "volume": "295",
+            "page": "116947",
+            "article-number": "116947"
+          }
+        }
+      ]
+    },
+    {
+      "key": "dong2025los",
+      "pillar": "usv_modeling_and_los",
+      "status": "verified",
+      "recent_marine": true,
+      "receipts": [
+        {
+          "source": "crossref_search",
+          "request_url": "https://api.crossref.org/works?query.bibliographic=Line+of+sight+guidance+law+design+USVs+sideslip+angle+compensation&rows=8&filter=from-pub-date%3A2023-01-01%2Cuntil-pub-date%3A2026-12-31%2Ctype%3Ajournal-article%2Cissn%3A0029-8018",
+          "response_url": "https://api.crossref.org/works?query.bibliographic=Line+of+sight+guidance+law+design+USVs+sideslip+angle+compensation&rows=8&filter=from-pub-date%3A2023-01-01%2Cuntil-pub-date%3A2026-12-31%2Ctype%3Ajournal-article%2Cissn%3A0029-8018",
+          "http_status": 200,
+          "retrieved_at_utc": "2026-11-28T06:50:10+00:00",
+          "response_sha256": "eca24fef55091ba50a4fb30b9209a738b76d193046a5e58d3a7bcfb2338539ea",
+          "metadata": {
+            "candidates": [
+              {
+                "doi": "10.1016/j.oceaneng.2025.123015",
+                "title": "Line-of-sight guidance law design for path following of USVs with sideslip angle compensation"
+              },
+              {
+                "doi": "10.1016/j.oceaneng.2024.117177",
+                "title": "Prescribed-time observer-based sideslip compensation in USV line-of-sight guidance"
+              },
+              {
+                "doi": "10.1016/j.oceaneng.2024.119615",
+                "title": "Unified line-of-sight: A guidance algorithm with integral wind-up mitigation and turning assist for USVs"
+              },
+              {
+                "doi": "10.1016/j.oceaneng.2025.122947",
+                "title": "Observer-based path following control of unmanned surface vehicle with exact compensation of sideslip angle"
+              },
+              {
+                "doi": "10.1016/j.oceaneng.2026.125062",
+                "title": "A novel robust adaptive line-of-sight guidance law for underactuated marine vessels in complex disturbance fields"
+              },
+              {
+                "doi": "10.1016/j.oceaneng.2023.114729",
+                "title": "Improved indirect adaptive line-of-sight guidance law for path following of under-actuated AUV subject to big ocean currents"
+              },
+              {
+                "doi": "10.1016/j.oceaneng.2025.120456",
+                "title": "An Improved ESO-based Line-of-Sight guidance law for path following of underactuated Autonomous Underwater Helicopter with nonlinear tracking differentiator and anti-saturation controller"
+              },
+              {
+                "doi": "10.1016/j.oceaneng.2023.115298",
+                "title": "An adaptive error constraint line-of-sight guidance and finite-time backstepping control for unmanned surface vehicles"
+              }
+            ]
+          }
+        },
+        {
+          "source": "crossref",
+          "request_url": "https://api.crossref.org/works/10.1016/j.oceaneng.2025.123015",
+          "response_url": "https://api.crossref.org/works/10.1016/j.oceaneng.2025.123015",
+          "http_status": 200,
+          "retrieved_at_utc": "2026-11-28T06:50:12+00:00",
+          "response_sha256": "c8b7a478799c1c4242bda0bbd3d047d1a4b57760e37a46c61735496a59114e51",
+          "metadata": {
+            "DOI": "10.1016/j.oceaneng.2025.123015",
+            "type": "journal-article",
+            "title": [
+              "Line-of-sight guidance law design for path following of USVs with sideslip angle compensation"
+            ],
+            "author": [
+              {
+                "family": "Dong",
+                "given": "Wenhui"
+              },
+              {
+                "family": "Zhu",
+                "given": "Yanzheng"
+              },
+              {
+                "family": "Xing",
+                "given": "Jianping"
+              },
+              {
+                "family": "Wang",
+                "given": "Shengli"
+              },
+              {
+                "family": "Xin",
+                "given": "Zhichao"
+              }
+            ],
+            "container-title": [
+              "Ocean Engineering"
+            ],
+            "publisher": "Elsevier BV",
+            "published-print": {
+              "date-parts": [
+                [
+                  2025,
+                  12
+                ]
+              ]
+            },
+            "published": {
+              "date-parts": [
+                [
+                  2025,
+                  12
+                ]
+              ]
+            },
+            "issued": {
+              "date-parts": [
+                [
+                  2025,
+                  12
+                ]
+              ]
+            },
+            "volume": "342",
+            "page": "123015",
+            "article-number": "123015"
+          }
+        }
+      ]
+    },
+    {
+      "key": "han2009",
+      "pillar": "disturbance_observers_and_nmpc",
+      "status": "verified",
+      "recent_marine": false,
+      "receipts": [
+        {
+          "source": "crossref_search",
+          "request_url": "https://api.crossref.org/works?query.bibliographic=Han+From+PID+to+Active+Disturbance+Rejection+Control&rows=8",
+          "response_url": "https://api.crossref.org/works?query.bibliographic=Han+From+PID+to+Active+Disturbance+Rejection+Control&rows=8",
+          "http_status": 200,
+          "retrieved_at_utc": "2026-11-28T06:50:14+00:00",
+          "response_sha256": "c02a931b80f94d0335a440ee075d91a969424e2872d100cb1e7c914050d71445",
+          "metadata": {
+            "candidates": [
+              {
+                "doi": "10.1109/tie.2008.2011621",
+                "title": "From PID to Active Disturbance Rejection Control"
+              },
+              {
+                "doi": "10.1109/ccdc.2017.7978967",
+                "title": "Fractional-order PID and active disturbance rejection control for active power filter"
+              },
+              {
+                "doi": "10.1007/978-3-031-72687-3_3",
+                "title": "Linear Active Disturbance Rejection Control"
+              },
+              {
+                "doi": "10.1007/978-3-031-72687-3_13",
+                "title": "Correction to: Active Disturbance Rejection Control"
+              },
+              {
+                "doi": "10.1002/9781119239932.ch4",
+                "title": "The Active Disturbance Rejection Control"
+              },
+              {
+                "doi": "10.1109/chicc.2016.7554281",
+                "title": "Disturbance prediction based active disturbance rejection control approach"
+              },
+              {
+                "doi": "10.1109/cac51589.2020.9326933",
+                "title": "Active Disturbance Rejection Control for Loading System"
+              },
+              {
+                "doi": "10.1109/ccdc.2018.8407344",
+                "title": "Control design for nonlinear electromechanical actuation system based on fuzzy PID and active disturbance rejection control"
+              }
+            ]
+          }
+        },
+        {
+          "source": "crossref",
+          "request_url": "https://api.crossref.org/works/10.1109/tie.2008.2011621",
+          "response_url": "https://api.crossref.org/works/10.1109/tie.2008.2011621",
+          "http_status": 200,
+          "retrieved_at_utc": "2026-11-28T06:50:16+00:00",
+          "response_sha256": "a0b6f98cd019e7720bd8bef5814c3fb74e6ea3b571f534882fd851d54fff98f5",
+          "metadata": {
+            "DOI": "10.1109/tie.2008.2011621",
+            "type": "journal-article",
+            "title": [
+              "From PID to Active Disturbance Rejection Control"
+            ],
+            "author": [
+              {
+                "family": "Han",
+                "given": "Jingqing"
+              }
+            ],
+            "container-title": [
+              "IEEE Transactions on Industrial Electronics"
+            ],
+            "publisher": "Institute of Electrical and Electronics Engineers (IEEE)",
+            "published-print": {
+              "date-parts": [
+                [
+                  2009,
+                  3
+                ]
+              ]
+            },
+            "published": {
+              "date-parts": [
+                [
+                  2009,
+                  3
+                ]
+              ]
+            },
+            "issued": {
+              "date-parts": [
+                [
+                  2009,
+                  3
+                ]
+              ]
+            },
+            "volume": "56",
+            "issue": "3",
+            "page": "900-906"
+          }
+        }
+      ]
+    },
+    {
+      "key": "chen2016dob",
+      "pillar": "disturbance_observers_and_nmpc",
+      "status": "verified",
+      "recent_marine": false,
+      "receipts": [
+        {
+          "source": "crossref",
+          "request_url": "https://api.crossref.org/works/10.1109/tie.2015.2478397",
+          "response_url": "https://api.crossref.org/works/10.1109/tie.2015.2478397",
+          "http_status": 200,
+          "retrieved_at_utc": "2026-11-28T06:50:17+00:00",
+          "response_sha256": "296f2768051b693134f53ebc856c6afc5a70099529623525257bdab5e1ec6bad",
+          "metadata": {
+            "DOI": "10.1109/tie.2015.2478397",
+            "type": "journal-article",
+            "title": [
+              "Disturbance-Observer-Based Control and Related Methods—An Overview"
+            ],
+            "author": [
+              {
+                "family": "Chen",
+                "given": "Wen-Hua"
+              },
+              {
+                "family": "Yang",
+                "given": "Jun"
+              },
+              {
+                "family": "Guo",
+                "given": "Lei"
+              },
+              {
+                "family": "Li",
+                "given": "Shihua"
+              }
+            ],
+            "container-title": [
+              "IEEE Transactions on Industrial Electronics"
+            ],
+            "publisher": "Institute of Electrical and Electronics Engineers (IEEE)",
+            "published-print": {
+              "date-parts": [
+                [
+                  2016,
+                  2
+                ]
+              ]
+            },
+            "published": {
+              "date-parts": [
+                [
+                  2016,
+                  2
+                ]
+              ]
+            },
+            "issued": {
+              "date-parts": [
+                [
+                  2016,
+                  2
+                ]
+              ]
+            },
+            "volume": "63",
+            "issue": "2",
+            "page": "1083-1095"
+          }
+        }
+      ]
+    },
+    {
+      "key": "qin2023fxeso",
+      "pillar": "disturbance_observers_and_nmpc",
+      "status": "verified",
+      "recent_marine": true,
+      "receipts": [
+        {
+          "source": "crossref",
+          "request_url": "https://api.crossref.org/works/10.1016/j.oceaneng.2023.114855",
+          "response_url": "https://api.crossref.org/works/10.1016/j.oceaneng.2023.114855",
+          "http_status": 200,
+          "retrieved_at_utc": "2026-11-28T06:50:19+00:00",
+          "response_sha256": "390ad8c39648f37eabdb92eb4de7847febdab8165b4c22ff9f5dfc97efa0e040",
+          "metadata": {
+            "DOI": "10.1016/j.oceaneng.2023.114855",
+            "type": "journal-article",
+            "title": [
+              "FXESO based FNMPC path following control for underactuated surface vessels with roll stabilisation"
+            ],
+            "author": [
+              {
+                "family": "Qin",
+                "given": "Yifeng"
+              },
+              {
+                "family": "Liu",
+                "given": "Zhiquan"
+              }
+            ],
+            "container-title": [
+              "Ocean Engineering"
+            ],
+            "publisher": "Elsevier BV",
+            "published-print": {
+              "date-parts": [
+                [
+                  2023,
+                  7
+                ]
+              ]
+            },
+            "published": {
+              "date-parts": [
+                [
+                  2023,
+                  7
+                ]
+              ]
+            },
+            "issued": {
+              "date-parts": [
+                [
+                  2023,
+                  7
+                ]
+              ]
+            },
+            "volume": "280",
+            "page": "114855",
+            "article-number": "114855"
+          }
+        }
+      ]
+    },
+    {
+      "key": "wang2025efnmpc",
+      "pillar": "disturbance_observers_and_nmpc",
+      "status": "verified",
+      "recent_marine": true,
+      "receipts": [
+        {
+          "source": "crossref_search",
+          "request_url": "https://api.crossref.org/works?query.bibliographic=Parametric+dynamic+modeling+robust+nonlinear+model+predictive+control+unmanned+surface+vehicle&rows=8&filter=from-pub-date%3A2023-01-01%2Cuntil-pub-date%3A2026-12-31%2Ctype%3Ajournal-article%2Cissn%3A0029-8018",
+          "response_url": "https://api.crossref.org/works?query.bibliographic=Parametric+dynamic+modeling+robust+nonlinear+model+predictive+control+unmanned+surface+vehicle&rows=8&filter=from-pub-date%3A2023-01-01%2Cuntil-pub-date%3A2026-12-31%2Ctype%3Ajournal-article%2Cissn%3A0029-8018",
+          "http_status": 200,
+          "retrieved_at_utc": "2026-11-28T06:50:21+00:00",
+          "response_sha256": "4d7ac4e83f017d0ce5055a8455d6439dd2174a87329035bc0a716070681a4cc2",
+          "metadata": {
+            "candidates": [
+              {
+                "doi": "10.1016/j.oceaneng.2025.121074",
+                "title": "Parametric dynamic modeling-based robust nonlinear model predictive control design for tracking unmanned surface vehicle trajectory"
+              },
+              {
+                "doi": "10.1016/j.oceaneng.2026.129040",
+                "title": "Nonlinear model predictive control for unmanned surface vehicles via dynamic reference system linearization: Methodology, numerical simulation and experimental validation"
+              },
+              {
+                "doi": "10.1016/j.oceaneng.2024.119727",
+                "title": "Model predictive attitude control of unmanned surface vehicle based on short-time wave prediction"
+              },
+              {
+                "doi": "10.1016/j.oceaneng.2023.115626",
+                "title": "Dynamic obstacle avoidance of unmanned ship based on event-triggered adaptive nonlinear model predictive control"
+              },
+              {
+                "doi": "10.1016/j.oceaneng.2023.116491",
+                "title": "Non-parametric dynamics modeling for unmanned surface vehicle using spectral metric multi-output Gaussian processes learning"
+              },
+              {
+                "doi": "10.1016/j.oceaneng.2024.116773",
+                "title": "Multi-unmanned surface vehicle model-free sliding mode predictive adaptive formation control and obstacle avoidance in complex marine environment via model-free extended state observer"
+              },
+              {
+                "doi": "10.1016/j.oceaneng.2025.121280",
+                "title": "Robust sliding mode model predictive control and thrust allocation methods for autonomous berthing of water-jet propulsion unmanned surface vehicles"
+              },
+              {
+                "doi": "10.1016/j.oceaneng.2026.126116",
+                "title": "Global–local unmanned surface vehicle path planning with bidirectional GOOSE–A* Fusion and predictive Dynamic Window Approach"
+              }
+            ]
+          }
+        },
+        {
+          "source": "crossref",
+          "request_url": "https://api.crossref.org/works/10.1016/j.oceaneng.2025.121074",
+          "response_url": "https://api.crossref.org/works/10.1016/j.oceaneng.2025.121074",
+          "http_status": 200,
+          "retrieved_at_utc": "2026-11-28T06:50:22+00:00",
+          "response_sha256": "1f9922a8987371b46f94f37230bd4cc09db8317015db6fc98b2af5dc92d49700",
+          "metadata": {
+            "DOI": "10.1016/j.oceaneng.2025.121074",
+            "type": "journal-article",
+            "title": [
+              "Parametric dynamic modeling-based robust nonlinear model predictive control design for tracking unmanned surface vehicle trajectory"
+            ],
+            "author": [
+              {
+                "family": "Wang",
+                "given": "Siyuan"
+              },
+              {
+                "family": "Zhu",
+                "given": "Man"
+              },
+              {
+                "family": "Wen",
+                "given": "Yuanqiao"
+              },
+              {
+                "family": "Tian",
+                "given": "Kang"
+              }
+            ],
+            "container-title": [
+              "Ocean Engineering"
+            ],
+            "publisher": "Elsevier BV",
+            "published-print": {
+              "date-parts": [
+                [
+                  2025,
+                  6
+                ]
+              ]
+            },
+            "published": {
+              "date-parts": [
+                [
+                  2025,
+                  6
+                ]
+              ]
+            },
+            "issued": {
+              "date-parts": [
+                [
+                  2025,
+                  6
+                ]
+              ]
+            },
+            "volume": "328",
+            "page": "121074",
+            "article-number": "121074"
+          }
+        }
+      ]
+    },
+    {
+      "key": "feng2025ddrmpc",
+      "pillar": "disturbance_observers_and_nmpc",
+      "status": "verified",
+      "recent_marine": true,
+      "receipts": [
+        {
+          "source": "crossref_search",
+          "request_url": "https://api.crossref.org/works?query.bibliographic=Event+triggered+distributed+disturbance+rejection+model+predictive+control+unmanned+surface+vehicles&rows=8&filter=from-pub-date%3A2023-01-01%2Cuntil-pub-date%3A2026-12-31%2Ctype%3Ajournal-article%2Cissn%3A0029-8018",
+          "response_url": "https://api.crossref.org/works?query.bibliographic=Event+triggered+distributed+disturbance+rejection+model+predictive+control+unmanned+surface+vehicles&rows=8&filter=from-pub-date%3A2023-01-01%2Cuntil-pub-date%3A2026-12-31%2Ctype%3Ajournal-article%2Cissn%3A0029-8018",
+          "http_status": 200,
+          "retrieved_at_utc": "2026-11-28T06:50:25+00:00",
+          "response_sha256": "a649827dc9dde380a41ef6f0c3243b73c592f079e6c98f18440f0ade0c6db997",
+          "metadata": {
+            "candidates": [
+              {
+                "doi": "10.1016/j.oceaneng.2025.120949",
+                "title": "Event-triggered distributed disturbance rejection model predictive control for unmanned surface vehicles under lumped disturbances and input saturation"
+              },
+              {
+                "doi": "10.1016/j.oceaneng.2024.118307",
+                "title": "Distributed dynamic event-triggered flocking control for multiple unmanned surface vehicles"
+              },
+              {
+                "doi": "10.1016/j.oceaneng.2025.122657",
+                "title": "Event-triggered adaptive heading control for unmanned surface vehicles with input quantification and disturbance observer"
+              },
+              {
+                "doi": "10.1016/j.oceaneng.2022.113379",
+                "title": "Event-triggered adaptive disturbance rejection for marine surface vehicles with unknown dynamics and disturbances"
+              },
+              {
+                "doi": "10.1016/j.oceaneng.2024.119063",
+                "title": "Dynamic event-triggered prescribed performance disturbance rejection fault-tolerant trajectory tracking for surface vehicles"
+              },
+              {
+                "doi": "10.1016/j.oceaneng.2026.128284",
+                "title": "Communication quality-aware dynamic event-triggered formation control for multiple unmanned surface vehicles"
+              },
+              {
+                "doi": "10.1016/j.oceaneng.2026.125298",
+                "title": "Data-driven event-triggered consensus control of unmanned surface vehicles with external disturbances"
+              },
+              {
+                "doi": "10.1016/j.oceaneng.2026.125719",
+                "title": "Event-triggered fuzzy path-following control for unmanned surface vehicles with prescribed performance"
+              }
+            ]
+          }
+        },
+        {
+          "source": "crossref",
+          "request_url": "https://api.crossref.org/works/10.1016/j.oceaneng.2025.120949",
+          "response_url": "https://api.crossref.org/works/10.1016/j.oceaneng.2025.120949",
+          "http_status": 200,
+          "retrieved_at_utc": "2026-11-28T06:50:29+00:00",
+          "response_sha256": "51c524664d5299685bf6184dcb284907f6e1156084ef6feb95363ad0845ca130",
+          "metadata": {
+            "DOI": "10.1016/j.oceaneng.2025.120949",
+            "type": "journal-article",
+            "title": [
+              "Event-triggered distributed disturbance rejection model predictive control for unmanned surface vehicles under lumped disturbances and input saturation"
+            ],
+            "author": [
+              {
+                "family": "Feng",
+                "given": "Na"
+              },
+              {
+                "family": "Wu",
+                "given": "Defeng"
+              },
+              {
+                "family": "Yu",
+                "given": "Hongliang"
+              },
+              {
+                "family": "You",
+                "given": "Zheng"
+              }
+            ],
+            "container-title": [
+              "Ocean Engineering"
+            ],
+            "publisher": "Elsevier BV",
+            "published-print": {
+              "date-parts": [
+                [
+                  2025,
+                  6
+                ]
+              ]
+            },
+            "published": {
+              "date-parts": [
+                [
+                  2025,
+                  6
+                ]
+              ]
+            },
+            "issued": {
+              "date-parts": [
+                [
+                  2025,
+                  6
+                ]
+              ]
+            },
+            "volume": "328",
+            "page": "120949",
+            "article-number": "120949"
+          }
+        }
+      ]
+    },
+    {
+      "key": "guo2026disturbance",
+      "pillar": "disturbance_observers_and_nmpc",
+      "status": "verified",
+      "recent_marine": true,
+      "receipts": [
+        {
+          "source": "crossref_search",
+          "request_url": "https://api.crossref.org/works?query.bibliographic=predefined+time+disturbance+observer+trajectory+tracking+unmanned+surface+vehicles+complex+disturbances&rows=8&filter=from-pub-date%3A2023-01-01%2Cuntil-pub-date%3A2026-12-31%2Ctype%3Ajournal-article%2Cissn%3A0029-8018",
+          "response_url": "https://api.crossref.org/works?query.bibliographic=predefined+time+disturbance+observer+trajectory+tracking+unmanned+surface+vehicles+complex+disturbances&rows=8&filter=from-pub-date%3A2023-01-01%2Cuntil-pub-date%3A2026-12-31%2Ctype%3Ajournal-article%2Cissn%3A0029-8018",
+          "http_status": 200,
+          "retrieved_at_utc": "2026-11-28T06:50:33+00:00",
+          "response_sha256": "d52b83a0acace21fcba05e5bac92454cc2938656e904df5d4e6f014b4ef4aaa8",
+          "metadata": {
+            "candidates": [
+              {
+                "doi": "10.1016/j.oceaneng.2026.126863",
+                "title": "A predefined-time disturbance observer based trajectory tracking control approach for unmanned surface vehicles under complex disturbances"
+              },
+              {
+                "doi": "10.1016/j.oceaneng.2024.119408",
+                "title": "Predefined-time global recursive sliding mode control for trajectory tracking of unmanned surface vehicles with disturbances uncertainties"
+              },
+              {
+                "doi": "10.1016/j.oceaneng.2026.128271",
+                "title": "Dictionary-PINN-enhanced predefined-time adaptive robust trajectory tracking control with hydrodynamic residual learning for unmanned surface vehicles"
+              },
+              {
+                "doi": "10.1016/j.oceaneng.2025.124019",
+                "title": "Data-driven predefined-time disturbance observer-based predictive control for hovercraft trajectory tracking"
+              },
+              {
+                "doi": "10.1016/j.oceaneng.2024.118206",
+                "title": "Disturbance observer based adaptive trajectory tracking control for Unmanned Surface Vehicle with input and state quantization"
+              },
+              {
+                "doi": "10.1016/j.oceaneng.2026.126376",
+                "title": "Predefined-time trajectory tracking control of autonomous underwater vehicle with input saturation and disturbance observer based on improved performance function"
+              },
+              {
+                "doi": "10.1016/j.oceaneng.2025.121021",
+                "title": "Predefined-time nearly optimal trajectory tracking control for autonomous surface vehicles with unknown dynamics"
+              },
+              {
+                "doi": "10.1016/j.oceaneng.2024.116682",
+                "title": "Research on trajectory tracking control of ocean unmanned aerial vehicles based on disturbance observer and nonlinear sliding mode"
+              }
+            ]
+          }
+        },
+        {
+          "source": "crossref",
+          "request_url": "https://api.crossref.org/works/10.1016/j.oceaneng.2026.126863",
+          "response_url": "https://api.crossref.org/works/10.1016/j.oceaneng.2026.126863",
+          "http_status": 200,
+          "retrieved_at_utc": "2026-11-28T06:50:36+00:00",
+          "response_sha256": "dcce41929ba63f9967f9b072222860737feb5cbbb5acd2658eae9f5b3ebed744",
+          "metadata": {
+            "DOI": "10.1016/j.oceaneng.2026.126863",
+            "type": "journal-article",
+            "title": [
+              "A predefined-time disturbance observer based trajectory tracking control approach for unmanned surface vehicles under complex disturbances"
+            ],
+            "author": [
+              {
+                "family": "Guo",
+                "given": "Zhiyang"
+              },
+              {
+                "family": "Zhang",
+                "given": "Jianing"
+              },
+              {
+                "family": "Shang",
+                "given": "Yuchen"
+              },
+              {
+                "family": "Zhang",
+                "given": "Yi"
+              },
+              {
+                "family": "Wei",
+                "given": "Yuanhui"
+              },
+              {
+                "family": "Zhang",
+                "given": "Lei"
+              }
+            ],
+            "container-title": [
+              "Ocean Engineering"
+            ],
+            "publisher": "Elsevier BV",
+            "published-print": {
+              "date-parts": [
+                [
+                  2026,
+                  8
+                ]
+              ]
+            },
+            "published": {
+              "date-parts": [
+                [
+                  2026,
+                  8
+                ]
+              ]
+            },
+            "issued": {
+              "date-parts": [
+                [
+                  2026,
+                  8
+                ]
+              ]
+            },
+            "volume": "364",
+            "page": "126863",
+            "article-number": "126863"
+          }
+        }
+      ]
+    },
+    {
+      "key": "liu2026waypoint",
+      "pillar": "disturbance_observers_and_nmpc",
+      "status": "verified",
+      "recent_marine": true,
+      "receipts": [
+        {
+          "source": "crossref_search",
+          "request_url": "https://api.crossref.org/works?query.bibliographic=Data+driven+waypoint+tracking+USVs+adaptive+state+weighted+NMPC&rows=8&filter=from-pub-date%3A2023-01-01%2Cuntil-pub-date%3A2026-12-31%2Ctype%3Ajournal-article%2Cissn%3A0029-8018",
+          "response_url": "https://api.crossref.org/works?query.bibliographic=Data+driven+waypoint+tracking+USVs+adaptive+state+weighted+NMPC&rows=8&filter=from-pub-date%3A2023-01-01%2Cuntil-pub-date%3A2026-12-31%2Ctype%3Ajournal-article%2Cissn%3A0029-8018",
+          "http_status": 200,
+          "retrieved_at_utc": "2026-11-28T06:50:39+00:00",
+          "response_sha256": "60ccab0520eeed9a48613f5f123ee14a98fa3386c221d9032fb2189519fb43d2",
+          "metadata": {
+            "candidates": [
+              {
+                "doi": "10.1016/j.oceaneng.2026.124744",
+                "title": "Data-driven waypoint tracking for USVs using adaptive state-weighted NMPC: Design and experimental validation"
+              },
+              {
+                "doi": "10.1016/j.oceaneng.2026.124171",
+                "title": "Adaptive non-singular sliding mode based cooperative trajectory tracking formation control for USVs-UAVs"
+              },
+              {
+                "doi": "10.1016/j.oceaneng.2023.113641",
+                "title": "Indirect adaptive neural tracking control of USVs under injection and deception attacks"
+              },
+              {
+                "doi": "10.1016/j.oceaneng.2023.116274",
+                "title": "Adaptive NN formation tracking control for the multiple underactuated USVs with prescribed performance and input saturations"
+              },
+              {
+                "doi": "10.1016/j.oceaneng.2026.129117",
+                "title": "Prescribed-time disturbance observer-based adaptive prescribed performance formation tracking control for USVs"
+              },
+              {
+                "doi": "10.1016/j.oceaneng.2024.118535",
+                "title": "Adaptive self-structuring neural network tracking control for underactuated USVs with actuator faults and input saturation"
+              },
+              {
+                "doi": "10.1016/j.oceaneng.2026.126505",
+                "title": "HAT-MPC: A hybrid adaptive tiny MPC framework for real-time trajectory tracking of USVs"
+              },
+              {
+                "doi": "10.1016/j.oceaneng.2026.125240",
+                "title": "Intelligent trajectory tracking control for autonomous sailboats based on event-triggered NMPC and adaptive reference trajectory"
+              }
+            ]
+          }
+        },
+        {
+          "source": "crossref",
+          "request_url": "https://api.crossref.org/works/10.1016/j.oceaneng.2026.124744",
+          "response_url": "https://api.crossref.org/works/10.1016/j.oceaneng.2026.124744",
+          "http_status": 200,
+          "retrieved_at_utc": "2026-11-28T06:50:41+00:00",
+          "response_sha256": "503872e03e975d0e74f687e1d053da3c3900e4d640b340d6472c604cbc2623b2",
+          "metadata": {
+            "DOI": "10.1016/j.oceaneng.2026.124744",
+            "type": "journal-article",
+            "title": [
+              "Data-driven waypoint tracking for USVs using adaptive state-weighted NMPC: Design and experimental validation"
+            ],
+            "author": [
+              {
+                "family": "Liu",
+                "given": "Peng"
+              },
+              {
+                "family": "Wang",
+                "given": "Yan"
+              },
+              {
+                "family": "Fan",
+                "given": "Yunsheng"
+              },
+              {
+                "family": "Sun",
+                "given": "Xiaojie"
+              },
+              {
+                "family": "Song",
+                "given": "Baojian"
+              },
+              {
+                "family": "An",
+                "given": "Quan"
+              }
+            ],
+            "container-title": [
+              "Ocean Engineering"
+            ],
+            "publisher": "Elsevier BV",
+            "published-print": {
+              "date-parts": [
+                [
+                  2026,
+                  5
+                ]
+              ]
+            },
+            "published": {
+              "date-parts": [
+                [
+                  2026,
+                  5
+                ]
+              ]
+            },
+            "issued": {
+              "date-parts": [
+                [
+                  2026,
+                  5
+                ]
+              ]
+            },
+            "volume": "354",
+            "page": "124744",
+            "article-number": "124744"
+          }
+        }
+      ]
+    },
+    {
+      "key": "diehl2005rti",
+      "pillar": "real_time_nmpc_and_mpcc",
+      "status": "verified",
+      "recent_marine": false,
+      "receipts": [
+        {
+          "source": "crossref_search",
+          "request_url": "https://api.crossref.org/works?query.bibliographic=Diehl+A+Real-Time+Iteration+Scheme+for+Nonlinear+Optimization+in+Optimal+Feedback+Control&rows=8",
+          "response_url": "https://api.crossref.org/works?query.bibliographic=Diehl+A+Real-Time+Iteration+Scheme+for+Nonlinear+Optimization+in+Optimal+Feedback+Control&rows=8",
+          "http_status": 200,
+          "retrieved_at_utc": "2026-11-28T06:50:43+00:00",
+          "response_sha256": "1acf76df2c749c80e6c1dad4d3227d54c862e642bfee7d5276a152c4b54348dd",
+          "metadata": {
+            "candidates": [
+              {
+                "doi": "10.1137/s0363012902400713",
+                "title": "A Real-Time Iteration Scheme for Nonlinear Optimization in Optimal Feedback Control"
+              },
+              {
+                "doi": "10.1109/cdc.2005.1583100",
+                "title": "Real-Time Iterations for Nonlinear Optimal Feedback Control"
+              },
+              {
+                "doi": "10.1109/cdc.2017.8264306",
+                "title": "A partially tightened real-time iteration scheme for nonlinear model predictive control"
+              },
+              {
+                "doi": "10.1049/ip-cta:20040008",
+                "title": "Nominal stability of real-time iteration scheme for nonlinear model predictive control"
+              },
+              {
+                "doi": "10.1137/1.9780898718935.ch1",
+                "title": "1. Constrained Optimal Feedback Control of Systems Governed by Large Differential Algebraic Equations"
+              },
+              {
+                "doi": "10.23919/ecc.2018.8550541",
+                "title": "A Real-Time Iteration Scheme with Quasi-Newton Jacobian Updates for Nonlinear Model Predictive Control"
+              },
+              {
+                "doi": "10.1137/1.9780898718935.ch2",
+                "title": "2. A Stabilizing Real-Time Implementation of Nonlinear Model Predictive Control"
+              },
+              {
+                "doi": "10.1109/cdc40024.2019.9029760",
+                "title": "A Time Splitting Based Real-Time Iteration Scheme for Nonlinear MPC"
+              }
+            ]
+          }
+        },
+        {
+          "source": "crossref",
+          "request_url": "https://api.crossref.org/works/10.1137/s0363012902400713",
+          "response_url": "https://api.crossref.org/works/10.1137/s0363012902400713",
+          "http_status": 200,
+          "retrieved_at_utc": "2026-11-28T06:50:45+00:00",
+          "response_sha256": "3b4384ca32838bca5cf23abbf771e58b3a10a7d388e86adb6b003a4a21ae93ad",
+          "metadata": {
+            "DOI": "10.1137/s0363012902400713",
+            "type": "journal-article",
+            "title": [
+              "A Real-Time Iteration Scheme for Nonlinear Optimization in Optimal Feedback Control"
+            ],
+            "author": [
+              {
+                "family": "Diehl",
+                "given": "Moritz"
+              },
+              {
+                "family": "Bock",
+                "given": "Hans Georg"
+              },
+              {
+                "family": "Schlöder",
+                "given": "Johannes P."
+              }
+            ],
+            "container-title": [
+              "SIAM Journal on Control and Optimization"
+            ],
+            "publisher": "Society for Industrial & Applied Mathematics (SIAM)",
+            "published-print": {
+              "date-parts": [
+                [
+                  2005,
+                  1
+                ]
+              ]
+            },
+            "published": {
+              "date-parts": [
+                [
+                  2005,
+                  1
+                ]
+              ]
+            },
+            "published-online": {
+              "date-parts": [
+                [
+                  2006,
+                  7,
+                  26
+                ]
+              ]
+            },
+            "issued": {
+              "date-parts": [
+                [
+                  2005,
+                  1
+                ]
+              ]
+            },
+            "volume": "43",
+            "issue": "5",
+            "page": "1714-1736"
+          }
+        }
+      ]
+    },
+    {
+      "key": "verschueren2022acados",
+      "pillar": "real_time_nmpc_and_mpcc",
+      "status": "verified",
+      "recent_marine": false,
+      "receipts": [
+        {
+          "source": "crossref",
+          "request_url": "https://api.crossref.org/works/10.1007/s12532-021-00208-8",
+          "response_url": "https://api.crossref.org/works/10.1007/s12532-021-00208-8",
+          "http_status": 200,
+          "retrieved_at_utc": "2026-11-28T06:50:47+00:00",
+          "response_sha256": "60143f0121cf15caa52b948abd1fd2effa6a6fd0ebae9c2f100a1102d04a1835",
+          "metadata": {
+            "DOI": "10.1007/s12532-021-00208-8",
+            "type": "journal-article",
+            "title": [
+              "acados—a modular open-source framework for fast embedded optimal control"
+            ],
+            "author": [
+              {
+                "family": "Verschueren",
+                "given": "Robin"
+              },
+              {
+                "family": "Frison",
+                "given": "Gianluca"
+              },
+              {
+                "family": "Kouzoupis",
+                "given": "Dimitris"
+              },
+              {
+                "family": "Frey",
+                "given": "Jonathan"
+              },
+              {
+                "family": "Duijkeren",
+                "given": "Niels van"
+              },
+              {
+                "family": "Zanelli",
+                "given": "Andrea"
+              },
+              {
+                "family": "Novoselnik",
+                "given": "Branimir"
+              },
+              {
+                "family": "Albin",
+                "given": "Thivaharan"
+              },
+              {
+                "family": "Quirynen",
+                "given": "Rien"
+              },
+              {
+                "family": "Diehl",
+                "given": "Moritz"
+              }
+            ],
+            "container-title": [
+              "Mathematical Programming Computation"
+            ],
+            "publisher": "Springer Science and Business Media LLC",
+            "published-print": {
+              "date-parts": [
+                [
+                  2022,
+                  3
+                ]
+              ]
+            },
+            "published": {
+              "date-parts": [
+                [
+                  2021,
+                  10,
+                  9
+                ]
+              ]
+            },
+            "published-online": {
+              "date-parts": [
+                [
+                  2021,
+                  10,
+                  9
+                ]
+              ]
+            },
+            "issued": {
+              "date-parts": [
+                [
+                  2021,
+                  10,
+                  9
+                ]
+              ]
+            },
+            "volume": "14",
+            "issue": "1",
+            "page": "147-183"
+          }
+        }
+      ]
+    },
+    {
+      "key": "andersson2019casadi",
+      "pillar": "real_time_nmpc_and_mpcc",
+      "status": "verified",
+      "recent_marine": false,
+      "receipts": [
+        {
+          "source": "crossref",
+          "request_url": "https://api.crossref.org/works/10.1007/s12532-018-0139-4",
+          "response_url": "https://api.crossref.org/works/10.1007/s12532-018-0139-4",
+          "http_status": 200,
+          "retrieved_at_utc": "2026-11-28T06:50:48+00:00",
+          "response_sha256": "16f92f241e890ea7ffa00bd4d1375ec60582205f0e4bd1e52d2a1548dda8d236",
+          "metadata": {
+            "DOI": "10.1007/s12532-018-0139-4",
+            "type": "journal-article",
+            "title": [
+              "CasADi: a software framework for nonlinear optimization and optimal control"
+            ],
+            "author": [
+              {
+                "family": "Andersson",
+                "given": "Joel A. E."
+              },
+              {
+                "family": "Gillis",
+                "given": "Joris"
+              },
+              {
+                "family": "Horn",
+                "given": "Greg"
+              },
+              {
+                "family": "Rawlings",
+                "given": "James B."
+              },
+              {
+                "family": "Diehl",
+                "given": "Moritz"
+              }
+            ],
+            "container-title": [
+              "Mathematical Programming Computation"
+            ],
+            "publisher": "Springer Science and Business Media LLC",
+            "published-print": {
+              "date-parts": [
+                [
+                  2019,
+                  3
+                ]
+              ]
+            },
+            "published": {
+              "date-parts": [
+                [
+                  2018,
+                  7,
+                  11
+                ]
+              ]
+            },
+            "published-online": {
+              "date-parts": [
+                [
+                  2018,
+                  7,
+                  11
+                ]
+              ]
+            },
+            "issued": {
+              "date-parts": [
+                [
+                  2018,
+                  7,
+                  11
+                ]
+              ]
+            },
+            "volume": "11",
+            "issue": "1",
+            "page": "1-36"
+          }
+        }
+      ]
+    },
+    {
+      "key": "lam2010mpcc",
+      "pillar": "real_time_nmpc_and_mpcc",
+      "status": "verified",
+      "recent_marine": false,
+      "receipts": [
+        {
+          "source": "crossref",
+          "request_url": "https://api.crossref.org/works/10.1109/cdc.2010.5717042",
+          "response_url": "https://api.crossref.org/works/10.1109/cdc.2010.5717042",
+          "http_status": 200,
+          "retrieved_at_utc": "2026-11-28T06:50:50+00:00",
+          "response_sha256": "7f61692d2409dfd3e40da6aeae998c12fa53fb34964abcff59b5c94633acbdab",
+          "metadata": {
+            "DOI": "10.1109/cdc.2010.5717042",
+            "type": "proceedings-article",
+            "title": [
+              "Model predictive contouring control"
+            ],
+            "author": [
+              {
+                "family": "Lam",
+                "given": "Denise"
+              },
+              {
+                "family": "Manzie",
+                "given": "Chris"
+              },
+              {
+                "family": "Good",
+                "given": "Malcolm"
+              }
+            ],
+            "container-title": [
+              "49th IEEE Conference on Decision and Control (CDC)"
+            ],
+            "publisher": "IEEE",
+            "published-print": {
+              "date-parts": [
+                [
+                  2010,
+                  12
+                ]
+              ]
+            },
+            "published": {
+              "date-parts": [
+                [
+                  2010,
+                  12
+                ]
+              ]
+            },
+            "issued": {
+              "date-parts": [
+                [
+                  2010,
+                  12
+                ]
+              ]
+            },
+            "page": "6137-6142"
+          }
+        }
+      ]
+    },
+    {
+      "key": "liniger2015racing",
+      "pillar": "real_time_nmpc_and_mpcc",
+      "status": "verified",
+      "recent_marine": false,
+      "receipts": [
+        {
+          "source": "crossref",
+          "request_url": "https://api.crossref.org/works/10.1002/oca.2123",
+          "response_url": "https://api.crossref.org/works/10.1002/oca.2123",
+          "http_status": 200,
+          "retrieved_at_utc": "2026-11-28T06:50:51+00:00",
+          "response_sha256": "57c927ec91a40f1408c3af64fde720773bf65252ad944d9ed2b5f3d600cee905",
+          "metadata": {
+            "DOI": "10.1002/oca.2123",
+            "type": "journal-article",
+            "title": [
+              "Optimization‐based autonomous racing of 1:43 scale RC cars"
+            ],
+            "author": [
+              {
+                "family": "Liniger",
+                "given": "Alexander"
+              },
+              {
+                "family": "Domahidi",
+                "given": "Alexander"
+              },
+              {
+                "family": "Morari",
+                "given": "Manfred"
+              }
+            ],
+            "container-title": [
+              "Optimal Control Applications and Methods"
+            ],
+            "publisher": "Wiley",
+            "published-print": {
+              "date-parts": [
+                [
+                  2015,
+                  9
+                ]
+              ]
+            },
+            "published": {
+              "date-parts": [
+                [
+                  2014,
+                  7,
+                  17
+                ]
+              ]
+            },
+            "published-online": {
+              "date-parts": [
+                [
+                  2014,
+                  7,
+                  17
+                ]
+              ]
+            },
+            "issued": {
+              "date-parts": [
+                [
+                  2014,
+                  7,
+                  17
+                ]
+              ]
+            },
+            "volume": "36",
+            "issue": "5",
+            "page": "628-647"
+          }
+        }
+      ]
+    },
+    {
+      "key": "rawlings2020mpc",
+      "pillar": "real_time_nmpc_and_mpcc",
+      "status": "verified",
+      "recent_marine": false,
+      "receipts": [
+        {
+          "source": "nob_hill",
+          "request_url": "https://nobhillpublishing.com/mpc/index-mpc.html",
+          "response_url": "https://nobhillpublishing.com/mpc/index-mpc.html",
+          "http_status": 200,
+          "retrieved_at_utc": "2026-11-28T06:50:54+00:00",
+          "response_sha256": "c6793414c25354316368b6287d03ac750f1e5b5eb7818b345f182acc8aacdb82",
+          "metadata": {
+            "citation_title": [
+              "Model Predictive Control: Theory, Computation, and Design"
+            ],
+            "citation_author": [
+              "Rawlings, James B.",
+              "Mayne, David Q.",
+              "Diehl, Moritz M."
+            ],
+            "citation_publication_date": [
+              "2020"
+            ],
+            "citation_publisher": [
+              "Nob Hill Publishing"
+            ],
+            "citation_isbn": [
+              "978-0-9759377-8-5",
+              "978-0-9759377-5-4"
+            ],
+            "citation_pdf_url": [
+              "https://sites.engineering.ucsb.edu/~jbraw/mpc/MPC-book-2nd-edition-7th-printing.pdf"
+            ],
+            "edition": [
+              "2nd"
+            ],
+            "paperback_isbn": [
+              "978-0-9759377-5-4"
+            ]
+          }
+        }
+      ],
+      "note": "Nob Hill's recommended 2020 second-edition paperback citation uses the ISBN assigned to the 2020–2023 printing."
+    },
+    {
+      "key": "rasmussen2006gpml",
+      "pillar": "gaussian_processes_and_learning_mpc",
+      "status": "verified",
+      "recent_marine": false,
+      "receipts": [
+        {
+          "source": "crossref",
+          "request_url": "https://api.crossref.org/works/10.7551/mitpress/3206.001.0001",
+          "response_url": "https://api.crossref.org/works/10.7551/mitpress/3206.001.0001",
+          "http_status": 200,
+          "retrieved_at_utc": "2026-11-28T06:50:56+00:00",
+          "response_sha256": "6b2643e9757bdd1025f8adc4ada11d506bf2063f5e1125c802e5a9fdd6704929",
+          "metadata": {
+            "DOI": "10.7551/mitpress/3206.001.0001",
+            "type": "monograph",
+            "title": [
+              "Gaussian Processes for Machine Learning"
+            ],
+            "author": [
+              {
+                "family": "Rasmussen",
+                "given": "Carl Edward"
+              },
+              {
+                "family": "Williams",
+                "given": "Christopher K. I."
+              }
+            ],
+            "publisher": "The MIT Press",
+            "published-print": {
+              "date-parts": [
+                [
+                  2005,
+                  11,
+                  23
+                ]
+              ]
+            },
+            "published": {
+              "date-parts": [
+                [
+                  2005,
+                  11,
+                  23
+                ]
+              ]
+            },
+            "issued": {
+              "date-parts": [
+                [
+                  2005,
+                  11,
+                  23
+                ]
+              ]
+            },
+            "ISBN": [
+              "9780262256834"
+            ]
+          }
+        },
+        {
+          "source": "gpml_book",
+          "request_url": "https://gaussianprocess.org/gpml/chapters/",
+          "response_url": "https://gaussianprocess.org/gpml/chapters/",
+          "http_status": 200,
+          "retrieved_at_utc": "2026-11-28T06:50:58+00:00",
+          "response_sha256": "51e8345a1895f3502ffbe488d2b397496d4e5124f2035abcce9a510d0d8d4ff7",
+          "metadata": {
+            "credit": "MIT Press, 2006. ISBN-10 0-262-18253-X, ISBN-13 978-0-262-18253-9."
+          }
+        }
+      ],
+      "note": "The bibliography cites the MIT Press 2006 copyright/print edition and print ISBN. Crossref supplies the DOI for the same work and records its 2005 release date."
+    },
+    {
+      "key": "titsias2009sparsegp",
+      "pillar": "gaussian_processes_and_learning_mpc",
+      "status": "verified",
+      "recent_marine": false,
+      "receipts": [
+        {
+          "source": "pmlr",
+          "request_url": "https://proceedings.mlr.press/v5/titsias09a.html",
+          "response_url": "https://proceedings.mlr.press/v5/titsias09a.html",
+          "http_status": 200,
+          "retrieved_at_utc": "2026-11-28T06:51:00+00:00",
+          "response_sha256": "43a3559f1fc2ed88b38fccdbdb2199294daa0e551148f777f11b80030f56b612",
+          "metadata": {
+            "author": "Titsias, Michalis",
+            "title": "Variational Learning of Inducing Variables in Sparse Gaussian Processes",
+            "year": "2009",
+            "booktitle": "Proceedings of the Twelfth International Conference on Artificial Intelligence and Statistics",
+            "volume": "5",
+            "pages": "567--574",
+            "series": "Proceedings of Machine Learning Research",
+            "publisher": "PMLR"
+          }
+        }
+      ]
+    },
+    {
+      "key": "hewing2020cautious",
+      "pillar": "gaussian_processes_and_learning_mpc",
+      "status": "verified",
+      "recent_marine": false,
+      "receipts": [
+        {
+          "source": "crossref",
+          "request_url": "https://api.crossref.org/works/10.1109/tcst.2019.2949757",
+          "response_url": "https://api.crossref.org/works/10.1109/tcst.2019.2949757",
+          "http_status": 200,
+          "retrieved_at_utc": "2026-11-28T06:51:02+00:00",
+          "response_sha256": "abe331b3f7083273aaec705dcd971e1fe80807da1180b0118b45ab7ea1b869c8",
+          "metadata": {
+            "DOI": "10.1109/tcst.2019.2949757",
+            "type": "journal-article",
+            "title": [
+              "Cautious Model Predictive Control Using Gaussian Process Regression"
+            ],
+            "author": [
+              {
+                "family": "Hewing",
+                "given": "Lukas"
+              },
+              {
+                "family": "Kabzan",
+                "given": "Juraj"
+              },
+              {
+                "family": "Zeilinger",
+                "given": "Melanie N."
+              }
+            ],
+            "container-title": [
+              "IEEE Transactions on Control Systems Technology"
+            ],
+            "publisher": "Institute of Electrical and Electronics Engineers (IEEE)",
+            "published-print": {
+              "date-parts": [
+                [
+                  2020,
+                  11
+                ]
+              ]
+            },
+            "published": {
+              "date-parts": [
+                [
+                  2020,
+                  11
+                ]
+              ]
+            },
+            "issued": {
+              "date-parts": [
+                [
+                  2020,
+                  11
+                ]
+              ]
+            },
+            "volume": "28",
+            "issue": "6",
+            "page": "2736-2743"
+          }
+        }
+      ]
+    },
+    {
+      "key": "kabzan2019racing",
+      "pillar": "gaussian_processes_and_learning_mpc",
+      "status": "verified",
+      "recent_marine": false,
+      "receipts": [
+        {
+          "source": "crossref_search",
+          "request_url": "https://api.crossref.org/works?query.bibliographic=Kabzan+Learning-Based+Model+Predictive+Control+for+Autonomous+Racing&rows=8",
+          "response_url": "https://api.crossref.org/works?query.bibliographic=Kabzan+Learning-Based+Model+Predictive+Control+for+Autonomous+Racing&rows=8",
+          "http_status": 200,
+          "retrieved_at_utc": "2026-11-28T06:51:04+00:00",
+          "response_sha256": "7cc6e054f0512e96f63721d1d37aae669867d5cbfeeeef18be4ad48380722f6f",
+          "metadata": {
+            "candidates": [
+              {
+                "doi": "10.1109/lra.2019.2926677",
+                "title": "Learning-Based Model Predictive Control for Autonomous Racing"
+              },
+              {
+                "doi": "10.23919/acc.2017.7963748",
+                "title": "Autonomous racing using learning Model Predictive Control"
+              },
+              {
+                "doi": "10.3390/wevj14070163",
+                "title": "Learning-Based Model Predictive Control for Autonomous Racing"
+              },
+              {
+                "doi": "10.1109/icra57147.2024.10611285",
+                "title": "Learning-based Model Predictive Control for an Autonomous Formula Student Racing Car"
+              },
+              {
+                "doi": "10.1109/cdc.2017.8264027",
+                "title": "Repetitive learning model predictive control: An autonomous racing example"
+              },
+              {
+                "doi": "10.1080/00207179.2024.2409305",
+                "title": "Learning-based model predictive control with moving horizon state estimation for autonomous racing"
+              },
+              {
+                "doi": "10.1109/cac59555.2023.10451747",
+                "title": "Predictive racing control using model-mismatch learning for autonomous racecars"
+              },
+              {
+                "doi": "10.1016/j.ifacol.2023.10.1705",
+                "title": "Learning Model Predictive Control for Quadrotors Minimum-Time Flight in Autonomous Racing Scenarios"
+              }
+            ]
+          }
+        },
+        {
+          "source": "crossref",
+          "request_url": "https://api.crossref.org/works/10.1109/lra.2019.2926677",
+          "response_url": "https://api.crossref.org/works/10.1109/lra.2019.2926677",
+          "http_status": 200,
+          "retrieved_at_utc": "2026-11-28T06:51:06+00:00",
+          "response_sha256": "6e04ef5453ce062969b462707b9e86789a3a1b39960e141a487d9fd678ceeeab",
+          "metadata": {
+            "DOI": "10.1109/lra.2019.2926677",
+            "type": "journal-article",
+            "title": [
+              "Learning-Based Model Predictive Control for Autonomous Racing"
+            ],
+            "author": [
+              {
+                "family": "Kabzan",
+                "given": "Juraj"
+              },
+              {
+                "family": "Hewing",
+                "given": "Lukas"
+              },
+              {
+                "family": "Liniger",
+                "given": "Alexander"
+              },
+              {
+                "family": "Zeilinger",
+                "given": "Melanie N."
+              }
+            ],
+            "container-title": [
+              "IEEE Robotics and Automation Letters"
+            ],
+            "publisher": "Institute of Electrical and Electronics Engineers (IEEE)",
+            "published-print": {
+              "date-parts": [
+                [
+                  2019,
+                  10
+                ]
+              ]
+            },
+            "published": {
+              "date-parts": [
+                [
+                  2019,
+                  10
+                ]
+              ]
+            },
+            "issued": {
+              "date-parts": [
+                [
+                  2019,
+                  10
+                ]
+              ]
+            },
+            "volume": "4",
+            "issue": "4",
+            "page": "3363-3370"
+          }
+        }
+      ]
+    },
+    {
+      "key": "torrente2021quadrotors",
+      "pillar": "gaussian_processes_and_learning_mpc",
+      "status": "verified",
+      "recent_marine": false,
+      "receipts": [
+        {
+          "source": "crossref",
+          "request_url": "https://api.crossref.org/works/10.1109/lra.2021.3061307",
+          "response_url": "https://api.crossref.org/works/10.1109/lra.2021.3061307",
+          "http_status": 200,
+          "retrieved_at_utc": "2026-11-28T06:51:09+00:00",
+          "response_sha256": "aafc3d71030726dce2a249cd9555fc74a1fedc25aa9189a2da92a354d1b61413",
+          "metadata": {
+            "DOI": "10.1109/lra.2021.3061307",
+            "type": "journal-article",
+            "title": [
+              "Data-Driven MPC for Quadrotors"
+            ],
+            "author": [
+              {
+                "family": "Torrente",
+                "given": "Guillem"
+              },
+              {
+                "family": "Kaufmann",
+                "given": "Elia"
+              },
+              {
+                "family": "Fohn",
+                "given": "Philipp"
+              },
+              {
+                "family": "Scaramuzza",
+                "given": "Davide"
+              }
+            ],
+            "container-title": [
+              "IEEE Robotics and Automation Letters"
+            ],
+            "publisher": "Institute of Electrical and Electronics Engineers (IEEE)",
+            "published-print": {
+              "date-parts": [
+                [
+                  2021,
+                  4
+                ]
+              ]
+            },
+            "published": {
+              "date-parts": [
+                [
+                  2021,
+                  4
+                ]
+              ]
+            },
+            "issued": {
+              "date-parts": [
+                [
+                  2021,
+                  4
+                ]
+              ]
+            },
+            "volume": "6",
+            "issue": "2",
+            "page": "3769-3776"
+          }
+        }
+      ]
+    },
+    {
+      "key": "ding2024gpr",
+      "pillar": "gaussian_processes_and_learning_mpc",
+      "status": "verified",
+      "recent_marine": true,
+      "receipts": [
+        {
+          "source": "crossref",
+          "request_url": "https://api.crossref.org/works/10.1016/j.oceaneng.2024.117528",
+          "response_url": "https://api.crossref.org/works/10.1016/j.oceaneng.2024.117528",
+          "http_status": 200,
+          "retrieved_at_utc": "2026-11-28T06:51:10+00:00",
+          "response_sha256": "9c0598e2a86bd0e61c4605cbcb3d00ea32259bc69b6f47fb9177b2e548ef3200",
+          "metadata": {
+            "DOI": "10.1016/j.oceaneng.2024.117528",
+            "type": "journal-article",
+            "title": [
+              "Nonparametric modeling of a high-speed USV at three speed regions based on Gaussian process regression with a hybrid kernel function"
+            ],
+            "author": [
+              {
+                "family": "Ding",
+                "given": "Shuo"
+              },
+              {
+                "family": "Jin",
+                "given": "Jiucai"
+              },
+              {
+                "family": "Liu",
+                "given": "Deqing"
+              },
+              {
+                "family": "Li",
+                "given": "Hongyu"
+              },
+              {
+                "family": "Ma",
+                "given": "Yi"
+              },
+              {
+                "family": "Zhang",
+                "given": "Jie"
+              }
+            ],
+            "container-title": [
+              "Ocean Engineering"
+            ],
+            "publisher": "Elsevier BV",
+            "published-print": {
+              "date-parts": [
+                [
+                  2024,
+                  5
+                ]
+              ]
+            },
+            "published": {
+              "date-parts": [
+                [
+                  2024,
+                  5
+                ]
+              ]
+            },
+            "issued": {
+              "date-parts": [
+                [
+                  2024,
+                  5
+                ]
+              ]
+            },
+            "volume": "300",
+            "page": "117528",
+            "article-number": "117528"
+          }
+        }
+      ]
+    },
+    {
+      "key": "xu2023gpmc",
+      "pillar": "gaussian_processes_and_learning_mpc",
+      "status": "verified",
+      "recent_marine": true,
+      "receipts": [
+        {
+          "source": "crossref_search",
+          "request_url": "https://api.crossref.org/works?query.bibliographic=Data-driven+model+predictive+control+for+ships+with+Gaussian+process&rows=8&filter=from-pub-date%3A2023-01-01%2Cuntil-pub-date%3A2026-12-31%2Ctype%3Ajournal-article%2Cissn%3A0029-8018",
+          "response_url": "https://api.crossref.org/works?query.bibliographic=Data-driven+model+predictive+control+for+ships+with+Gaussian+process&rows=8&filter=from-pub-date%3A2023-01-01%2Cuntil-pub-date%3A2026-12-31%2Ctype%3Ajournal-article%2Cissn%3A0029-8018",
+          "http_status": 200,
+          "retrieved_at_utc": "2026-11-28T06:51:13+00:00",
+          "response_sha256": "331de356530b47130e641af58d6f78dc6f9711c19ae56663f888cf1e300f6dc0",
+          "metadata": {
+            "candidates": [
+              {
+                "doi": "10.1016/j.oceaneng.2022.113420",
+                "title": "Data-driven model predictive control for ships with Gaussian process"
+              },
+              {
+                "doi": "10.1016/j.oceaneng.2026.124739",
+                "title": "Efficient Data-Driven Model Predictive Control for Unmanned Surface Vehicles Under Model Uncertainties via Recursive Updates of a Sparse Variational Gaussian Process"
+              },
+              {
+                "doi": "10.1016/j.oceaneng.2025.121457",
+                "title": "Data-driven model predictive control for underactuated USV path tracking with unknown dynamics"
+              },
+              {
+                "doi": "10.1016/j.oceaneng.2024.118264",
+                "title": "Experimental validation of data-driven reactive control strategy for wave energy converters: A Gaussian process regression approach"
+              },
+              {
+                "doi": "10.1016/j.oceaneng.2023.113994",
+                "title": "Data-driven docking control of autonomous double-ended ferries based on iterative learning model predictive control"
+              },
+              {
+                "doi": "10.1016/j.oceaneng.2024.118219",
+                "title": "Human-like constraint-adaptive model predictive control with risk-tunable control barrier functions for autonomous ships"
+              },
+              {
+                "doi": "10.1016/j.oceaneng.2025.120824",
+                "title": "Experimental assessment of speed adaptive track control of rudder-propeller-actuated ships based on model predictive control"
+              },
+              {
+                "doi": "10.1016/j.oceaneng.2024.119582",
+                "title": "Event-triggered predictive path following control of autonomous ships with an MMG model"
+              }
+            ]
+          }
+        },
+        {
+          "source": "crossref",
+          "request_url": "https://api.crossref.org/works/10.1016/j.oceaneng.2022.113420",
+          "response_url": "https://api.crossref.org/works/10.1016/j.oceaneng.2022.113420",
+          "http_status": 200,
+          "retrieved_at_utc": "2026-11-28T06:51:14+00:00",
+          "response_sha256": "fc8bc71e7ceb7d8ea87dbbede35f06459b93d6ebd89674c39203d67476ab721a",
+          "metadata": {
+            "DOI": "10.1016/j.oceaneng.2022.113420",
+            "type": "journal-article",
+            "title": [
+              "Data-driven model predictive control for ships with Gaussian process"
+            ],
+            "author": [
+              {
+                "family": "Xu",
+                "given": "Peilong"
+              },
+              {
+                "family": "Qin",
+                "given": "Hongde"
+              },
+              {
+                "family": "Ma",
+                "given": "Jingran"
+              },
+              {
+                "family": "Deng",
+                "given": "Zhongchao"
+              },
+              {
+                "family": "Xue",
+                "given": "Yifan"
+              }
+            ],
+            "container-title": [
+              "Ocean Engineering"
+            ],
+            "publisher": "Elsevier BV",
+            "published-print": {
+              "date-parts": [
+                [
+                  2023,
+                  1
+                ]
+              ]
+            },
+            "published": {
+              "date-parts": [
+                [
+                  2023,
+                  1
+                ]
+              ]
+            },
+            "issued": {
+              "date-parts": [
+                [
+                  2023,
+                  1
+                ]
+              ]
+            },
+            "volume": "268",
+            "page": "113420",
+            "article-number": "113420"
+          }
+        }
+      ]
+    },
+    {
+      "key": "wu2025gpmpc",
+      "pillar": "gaussian_processes_and_learning_mpc",
+      "status": "verified",
+      "recent_marine": true,
+      "receipts": [
+        {
+          "source": "crossref_search",
+          "request_url": "https://api.crossref.org/works?query.bibliographic=High+precision+model+predictive+control+experiment+unmanned+surface+vehicle+Gaussian+process+based+error+model&rows=8&filter=from-pub-date%3A2023-01-01%2Cuntil-pub-date%3A2026-12-31%2Ctype%3Ajournal-article",
+          "response_url": "https://api.crossref.org/works?query.bibliographic=High+precision+model+predictive+control+experiment+unmanned+surface+vehicle+Gaussian+process+based+error+model&rows=8&filter=from-pub-date%3A2023-01-01%2Cuntil-pub-date%3A2026-12-31%2Ctype%3Ajournal-article",
+          "http_status": 200,
+          "retrieved_at_utc": "2026-11-28T06:51:17+00:00",
+          "response_sha256": "e04fcbb037a0811b7602f4487578fc4b41deebf632ad72329640a387e3e89420",
+          "metadata": {
+            "candidates": [
+              {
+                "doi": "10.1177/09596518251322245",
+                "title": "High-precision model predictive control and experiment of an unmanned surface vehicle with Gaussian process-based error model"
+              },
+              {
+                "doi": "10.1016/j.oceaneng.2026.124739",
+                "title": "Efficient Data-Driven Model Predictive Control for Unmanned Surface Vehicles Under Model Uncertainties via Recursive Updates of a Sparse Variational Gaussian Process"
+              },
+              {
+                "doi": "10.1016/j.oceaneng.2024.119727",
+                "title": "Model predictive attitude control of unmanned surface vehicle based on short-time wave prediction"
+              },
+              {
+                "doi": "10.1016/j.oceaneng.2025.121074",
+                "title": "Parametric dynamic modeling-based robust nonlinear model predictive control design for tracking unmanned surface vehicle trajectory"
+              },
+              {
+                "doi": "10.1016/j.isatra.2025.12.047",
+                "title": "Multivariate Gaussian process-based learning model predictive control with unscented Kalman filter for autonomous surface vehicles"
+              },
+              {
+                "doi": "10.1016/j.apenergy.2025.125841",
+                "title": "Energy-efficient greenhouse climate control using Gaussian process-based stochastic model predictive control"
+              },
+              {
+                "doi": "10.1109/lra.2025.3530115",
+                "title": "Incremental Sparse Gaussian Process-Based Model Predictive Control for Trajectory Tracking of Unmanned Underwater Vehicles"
+              },
+              {
+                "doi": "10.3390/wevj15060221",
+                "title": "Path-Following Control of Unmanned Vehicles Based on Optimal Preview Time Model Predictive Control"
+              }
+            ]
+          }
+        },
+        {
+          "source": "crossref",
+          "request_url": "https://api.crossref.org/works/10.1177/09596518251322245",
+          "response_url": "https://api.crossref.org/works/10.1177/09596518251322245",
+          "http_status": 200,
+          "retrieved_at_utc": "2026-11-28T06:51:20+00:00",
+          "response_sha256": "7dc4b32f48e7ae872b4c0ce9fae4b02e6a3827aace78867a13939123be000b79",
+          "metadata": {
+            "DOI": "10.1177/09596518251322245",
+            "type": "journal-article",
+            "title": [
+              "High-precision model predictive control and experiment of an unmanned surface vehicle with Gaussian process-based error model"
+            ],
+            "author": [
+              {
+                "family": "Wu",
+                "given": "Nailong"
+              },
+              {
+                "family": "Fan",
+                "given": "Yuxin"
+              },
+              {
+                "family": "Wang",
+                "given": "Jigang"
+              },
+              {
+                "family": "Gao",
+                "given": "Kunpeng"
+              },
+              {
+                "family": "Chen",
+                "given": "Xinyuan"
+              },
+              {
+                "family": "Qi",
+                "given": "Jie"
+              },
+              {
+                "family": "Feng",
+                "given": "Zhiguang"
+              },
+              {
+                "family": "Wang",
+                "given": "Yueying"
+              }
+            ],
+            "container-title": [
+              "Proceedings of the Institution of Mechanical Engineers, Part I: Journal of Systems and Control Engineering"
+            ],
+            "publisher": "SAGE Publications",
+            "published-print": {
+              "date-parts": [
+                [
+                  2025,
+                  8
+                ]
+              ]
+            },
+            "published": {
+              "date-parts": [
+                [
+                  2025,
+                  3,
+                  18
+                ]
+              ]
+            },
+            "published-online": {
+              "date-parts": [
+                [
+                  2025,
+                  3,
+                  18
+                ]
+              ]
+            },
+            "issued": {
+              "date-parts": [
+                [
+                  2025,
+                  3,
+                  18
+                ]
+              ]
+            },
+            "volume": "239",
+            "issue": "7",
+            "page": "1252-1267"
+          }
+        }
+      ]
+    },
+    {
+      "key": "kim2025sparsegp",
+      "pillar": "gaussian_processes_and_learning_mpc",
+      "status": "verified",
+      "recent_marine": true,
+      "receipts": [
+        {
+          "source": "crossref_search",
+          "request_url": "https://api.crossref.org/works?query.bibliographic=Data+driven+stochastic+nonlinear+model+predictive+control+6+DOF+underwater+vehicle+disturbance+uncertainty&rows=8&filter=from-pub-date%3A2023-01-01%2Cuntil-pub-date%3A2026-12-31%2Ctype%3Ajournal-article%2Cissn%3A0029-8018",
+          "response_url": "https://api.crossref.org/works?query.bibliographic=Data+driven+stochastic+nonlinear+model+predictive+control+6+DOF+underwater+vehicle+disturbance+uncertainty&rows=8&filter=from-pub-date%3A2023-01-01%2Cuntil-pub-date%3A2026-12-31%2Ctype%3Ajournal-article%2Cissn%3A0029-8018",
+          "http_status": 200,
+          "retrieved_at_utc": "2026-11-28T06:51:22+00:00",
+          "response_sha256": "2ac2addb2d4d1fdc8730f894d62dffc2e56910f67b4527d989e97bee6ff7c928",
+          "metadata": {
+            "candidates": [
+              {
+                "doi": "10.1016/j.oceaneng.2024.120067",
+                "title": "Data-driven stochastic nonlinear model predictive control for 6 DOF underwater vehicle under unknown disturbance and uncertainty"
+              },
+              {
+                "doi": "10.1016/j.oceaneng.2026.126730",
+                "title": "Adaptive Golden-Section-based Stochastic Model Predictive Control for autonomous underwater vehicle"
+              },
+              {
+                "doi": "10.1016/j.oceaneng.2023.114243",
+                "title": "Homing tracking control of autonomous underwater vehicle based on adaptive integral event-triggered nonlinear model predictive control"
+              },
+              {
+                "doi": "10.1016/j.oceaneng.2026.125720",
+                "title": "Application of dual-mode event-triggered nonlinear model predictive control in underwater manipulator control"
+              },
+              {
+                "doi": "10.1016/j.oceaneng.2022.113391",
+                "title": "Motion planning for an under-actuated autonomous underwater vehicle based on fast marching nonlinear model-predictive quantum particle swarm optimization"
+              },
+              {
+                "doi": "10.1016/j.oceaneng.2026.125803",
+                "title": "Distributed integral sliding-mode model predictive control for robust trajectory tracking of underwater vehicle dual-manipulator systems"
+              },
+              {
+                "doi": "10.1016/j.oceaneng.2025.124019",
+                "title": "Data-driven predefined-time disturbance observer-based predictive control for hovercraft trajectory tracking"
+              },
+              {
+                "doi": "10.1016/j.oceaneng.2024.119688",
+                "title": "Tube-based model predictive control of an autonomous underwater vehicle using line-of-sight re-planning"
+              }
+            ]
+          }
+        },
+        {
+          "source": "crossref",
+          "request_url": "https://api.crossref.org/works/10.1016/j.oceaneng.2024.120067",
+          "response_url": "https://api.crossref.org/works/10.1016/j.oceaneng.2024.120067",
+          "http_status": 200,
+          "retrieved_at_utc": "2026-11-28T06:51:23+00:00",
+          "response_sha256": "c0945fe366e1d22c2a1148dea64b09f650e4097d4ba211d56096ec7085523aee",
+          "metadata": {
+            "DOI": "10.1016/j.oceaneng.2024.120067",
+            "type": "journal-article",
+            "title": [
+              "Data-driven stochastic nonlinear model predictive control for 6 DOF underwater vehicle under unknown disturbance and uncertainty"
+            ],
+            "author": [
+              {
+                "family": "Kim",
+                "given": "Dong-Hwi"
+              },
+              {
+                "family": "Kim",
+                "given": "Moon Hwan"
+              },
+              {
+                "family": "Kim",
+                "given": "Jun"
+              },
+              {
+                "family": "Baek",
+                "given": "Hyung-Min"
+              },
+              {
+                "family": "Choi",
+                "given": "Young-Myung"
+              },
+              {
+                "family": "Shin",
+                "given": "Sung-chul"
+              },
+              {
+                "family": "Kim",
+                "given": "Minwoo"
+              },
+              {
+                "family": "Kim",
+                "given": "Yagin"
+              },
+              {
+                "family": "Kim",
+                "given": "Eun Soo"
+              },
+              {
+                "family": "Lee",
+                "given": "Seung Hwan"
+              }
+            ],
+            "container-title": [
+              "Ocean Engineering"
+            ],
+            "publisher": "Elsevier BV",
+            "published-print": {
+              "date-parts": [
+                [
+                  2025,
+                  2
+                ]
+              ]
+            },
+            "published": {
+              "date-parts": [
+                [
+                  2025,
+                  2
+                ]
+              ]
+            },
+            "issued": {
+              "date-parts": [
+                [
+                  2025,
+                  2
+                ]
+              ]
+            },
+            "volume": "318",
+            "page": "120067",
+            "article-number": "120067"
+          }
+        }
+      ]
+    },
+    {
+      "key": "schulman2017ppo",
+      "pillar": "reinforcement_learning_and_mpc",
+      "status": "verified",
+      "recent_marine": false,
+      "receipts": [
+        {
+          "source": "arxiv",
+          "request_url": "https://export.arxiv.org/api/query?id_list=1707.06347",
+          "response_url": "https://export.arxiv.org/api/query?id_list=1707.06347",
+          "http_status": 200,
+          "retrieved_at_utc": "2026-11-28T06:51:25+00:00",
+          "response_sha256": "27844e6ed4217ea1a7085a22ca64efcd03a8a61157db39a6e1bf0d0c1c38433b",
+          "metadata": {
+            "id": "http://arxiv.org/abs/1707.06347v2",
+            "title": "Proximal Policy Optimization Algorithms",
+            "published": "2017-07-20T02:32:33Z",
+            "authors": [
+              "John Schulman",
+              "Filip Wolski",
+              "Prafulla Dhariwal",
+              "Alec Radford",
+              "Oleg Klimov"
+            ]
+          }
+        },
+        {
+          "source": "openalex",
+          "request_url": "https://api.openalex.org/works/https://doi.org/10.48550/arXiv.1707.06347",
+          "response_url": "https://api.openalex.org/works/https://doi.org/10.48550/arXiv.1707.06347",
+          "http_status": 200,
+          "retrieved_at_utc": "2026-11-28T06:51:27+00:00",
+          "response_sha256": "d02d7834323e43b0d71d6f694c6d1ebbad7fecd11059ee6fb8317018426664f7",
+          "metadata": {
+            "id": "https://openalex.org/W2736601468",
+            "doi": "https://doi.org/10.48550/arxiv.1707.06347",
+            "title": "Proximal Policy Optimization Algorithms",
+            "publication_year": 2017
+          }
+        }
+      ],
+      "note": "arXiv supplies the preprint identity; OpenAlex confirms the DOI for that arXiv record."
+    },
+    {
+      "key": "vanderpol2020mdp",
+      "pillar": "reinforcement_learning_and_mpc",
+      "status": "verified",
+      "recent_marine": false,
+      "receipts": [
+        {
+          "source": "neurips",
+          "request_url": "https://proceedings.neurips.cc/paper_files/paper/2020/hash/2be5f9c2e3620eb73c2972d7552b6cb5-Abstract.html",
+          "response_url": "https://proceedings.neurips.cc/paper_files/paper/2020/hash/2be5f9c2e3620eb73c2972d7552b6cb5-Abstract.html",
+          "http_status": 200,
+          "retrieved_at_utc": "2026-11-28T06:51:29+00:00",
+          "response_sha256": "d2e10e9a43cfdfd0cc83aa86fee8cea0149bf049958efbffd5da1c108eeb6a78",
+          "metadata": {
+            "citation_title": [
+              "MDP Homomorphic Networks: Group Symmetries in Reinforcement Learning"
+            ],
+            "citation_author": [
+              "van der Pol, Elise",
+              "Worrall, Daniel",
+              "van Hoof, Herke",
+              "Oliehoek, Frans",
+              "Welling, Max"
+            ],
+            "citation_journal_title": [
+              "Advances in Neural Information Processing Systems"
+            ],
+            "citation_volume": [
+              "33"
+            ],
+            "citation_firstpage": [
+              "4199"
+            ],
+            "citation_lastpage": [
+              "4210"
+            ],
+            "citation_pdf_url": [
+              "https://proceedings.neurips.cc/paper_files/paper/2020/file/2be5f9c2e3620eb73c2972d7552b6cb5-Paper.pdf"
+            ],
+            "citation_publication_date": [
+              "2020"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "key": "wang2022equivariant",
+      "pillar": "reinforcement_learning_and_mpc",
+      "status": "verified",
+      "recent_marine": false,
+      "receipts": [
+        {
+          "source": "iclr",
+          "request_url": "https://iclr.cc/virtual/2022/poster/6798",
+          "response_url": "https://iclr.cc/virtual/2022/poster/6798",
+          "http_status": 200,
+          "retrieved_at_utc": "2026-11-28T06:51:31+00:00",
+          "response_sha256": "80235f18a61ee961f74134bf0ccb97ccfe3c261b59a348649812f68b7a8c8193",
+          "metadata": {
+            "name": "$\\mathrm{SO}(2)$-Equivariant Reinforcement Learning",
+            "creditText": "ICLR 2022",
+            "author": [
+              {
+                "@type": "Person",
+                "name": "Dian Wang"
+              },
+              {
+                "@type": "Person",
+                "name": "Robin Walters"
+              },
+              {
+                "@type": "Person",
+                "name": "Robert Platt"
+              }
+            ],
+            "datePublished": "2022-02-10"
+          }
+        },
+        {
+          "source": "arxiv",
+          "request_url": "https://export.arxiv.org/api/query?id_list=2203.04439",
+          "response_url": "https://export.arxiv.org/api/query?id_list=2203.04439",
+          "http_status": 200,
+          "retrieved_at_utc": "2026-11-28T06:51:32+00:00",
+          "response_sha256": "5fa713e5cb4b5a6a23f0f07ca24a9462335b8c307b158935faffa0f8a239846e",
+          "metadata": {
+            "id": "http://arxiv.org/abs/2203.04439v1",
+            "title": "$\\mathrm{SO}(2)$-Equivariant Reinforcement Learning",
+            "published": "2022-03-08T23:09:25Z",
+            "authors": [
+              "Dian Wang",
+              "Robin Walters",
+              "Robert Platt"
+            ]
+          }
+        }
+      ],
+      "note": "ICLR supplies the conference metadata without proceedings pagination. An unpaginated misc entry retains the venue without triggering the Elsevier style's proceedings-page warning. The arXiv record corroborates the identity."
+    },
+    {
+      "key": "gros2020nmpc",
+      "pillar": "reinforcement_learning_and_mpc",
+      "status": "verified",
+      "recent_marine": false,
+      "receipts": [
+        {
+          "source": "crossref_search",
+          "request_url": "https://api.crossref.org/works?query.bibliographic=Gros+Zanon+Data-Driven+Economic+NMPC+Using+Reinforcement+Learning&rows=8",
+          "response_url": "https://api.crossref.org/works?query.bibliographic=Gros+Zanon+Data-Driven+Economic+NMPC+Using+Reinforcement+Learning&rows=8",
+          "http_status": 200,
+          "retrieved_at_utc": "2026-11-28T06:51:34+00:00",
+          "response_sha256": "0f0519c46ac14d084aaeb670bbf7bb84863f9c0bb89f81223dbca2d32d1ae13e",
+          "metadata": {
+            "candidates": [
+              {
+                "doi": "10.1109/tac.2019.2913768",
+                "title": "Data-Driven Economic NMPC Using Reinforcement Learning"
+              },
+              {
+                "doi": "10.1016/j.ifacol.2020.12.1195",
+                "title": "Reinforcement Learning Based on Real-Time Iteration NMPC"
+              },
+              {
+                "doi": "10.2139/ssrn.7545385",
+                "title": "Two-Timescale Reinforcement Learning for Real-Time Optimization and Economic NMPC: Experimental Validation"
+              },
+              {
+                "doi": "10.23919/ecc.2019.8795816",
+                "title": "Practical Reinforcement Learning of Stabilizing Economic MPC"
+              },
+              {
+                "doi": "10.23919/ecc54610.2021.9655129",
+                "title": "Approximate Robust NMPC using Reinforcement Learning"
+              },
+              {
+                "doi": "10.1109/cdc.2014.7039810",
+                "title": "Local properties of economic NMPC, dissipativity and dynamic programming"
+              },
+              {
+                "doi": "10.1109/tac.2020.3024161",
+                "title": "Safe Reinforcement Learning Using Robust MPC"
+              },
+              {
+                "doi": "10.23919/acc50511.2021.9482765",
+                "title": "Reinforcement Learning based on MPC and the Stochastic Policy Gradient Method"
+              }
+            ]
+          }
+        },
+        {
+          "source": "crossref",
+          "request_url": "https://api.crossref.org/works/10.1109/tac.2019.2913768",
+          "response_url": "https://api.crossref.org/works/10.1109/tac.2019.2913768",
+          "http_status": 200,
+          "retrieved_at_utc": "2026-11-28T06:51:35+00:00",
+          "response_sha256": "8cf046b5aa4cca269ba525211c96cc2936033d218fc4562e7c975a99ecc48319",
+          "metadata": {
+            "DOI": "10.1109/tac.2019.2913768",
+            "type": "journal-article",
+            "title": [
+              "Data-Driven Economic NMPC Using Reinforcement Learning"
+            ],
+            "author": [
+              {
+                "family": "Gros",
+                "given": "Sebastien"
+              },
+              {
+                "family": "Zanon",
+                "given": "Mario"
+              }
+            ],
+            "container-title": [
+              "IEEE Transactions on Automatic Control"
+            ],
+            "publisher": "Institute of Electrical and Electronics Engineers (IEEE)",
+            "published-print": {
+              "date-parts": [
+                [
+                  2020,
+                  2
+                ]
+              ]
+            },
+            "published": {
+              "date-parts": [
+                [
+                  2020,
+                  2
+                ]
+              ]
+            },
+            "issued": {
+              "date-parts": [
+                [
+                  2020,
+                  2
+                ]
+              ]
+            },
+            "volume": "65",
+            "issue": "2",
+            "page": "636-648"
+          }
+        }
+      ]
+    },
+    {
+      "key": "fan2024td3",
+      "pillar": "reinforcement_learning_and_mpc",
+      "status": "verified",
+      "recent_marine": true,
+      "receipts": [
+        {
+          "source": "crossref",
+          "request_url": "https://api.crossref.org/works/10.1109/tcst.2024.3377876",
+          "response_url": "https://api.crossref.org/works/10.1109/tcst.2024.3377876",
+          "http_status": 200,
+          "retrieved_at_utc": "2026-11-28T06:51:37+00:00",
+          "response_sha256": "92e6a10aef3b5bccc03858d829f7cd84d87b3f038e900fe0ba7d0729d0fc4e3f",
+          "metadata": {
+            "DOI": "10.1109/tcst.2024.3377876",
+            "type": "journal-article",
+            "title": [
+              "Path-Following Control of Unmanned Underwater Vehicle Based on an Improved TD3 Deep Reinforcement Learning"
+            ],
+            "author": [
+              {
+                "family": "Fan",
+                "given": "Yexin"
+              },
+              {
+                "family": "Dong",
+                "given": "Hongyang"
+              },
+              {
+                "family": "Zhao",
+                "given": "Xiaowei"
+              },
+              {
+                "family": "Denissenko",
+                "given": "Petr"
+              }
+            ],
+            "container-title": [
+              "IEEE Transactions on Control Systems Technology"
+            ],
+            "publisher": "Institute of Electrical and Electronics Engineers (IEEE)",
+            "published-print": {
+              "date-parts": [
+                [
+                  2024,
+                  9
+                ]
+              ]
+            },
+            "published": {
+              "date-parts": [
+                [
+                  2024,
+                  9
+                ]
+              ]
+            },
+            "issued": {
+              "date-parts": [
+                [
+                  2024,
+                  9
+                ]
+              ]
+            },
+            "volume": "32",
+            "issue": "5",
+            "page": "1904-1919"
+          }
+        }
+      ]
+    },
+    {
+      "key": "collado2024asv",
+      "pillar": "reinforcement_learning_and_mpc",
+      "status": "verified",
+      "recent_marine": true,
+      "receipts": [
+        {
+          "source": "crossref",
+          "request_url": "https://api.crossref.org/works/10.1016/j.oceaneng.2024.118998",
+          "response_url": "https://api.crossref.org/works/10.1016/j.oceaneng.2024.118998",
+          "http_status": 200,
+          "retrieved_at_utc": "2026-11-28T06:51:38+00:00",
+          "response_sha256": "9d90eb9a07fe3e3e0895caa7b7bd2188e7b32a99824e53f426147e7c7a11a07b",
+          "metadata": {
+            "DOI": "10.1016/j.oceaneng.2024.118998",
+            "type": "journal-article",
+            "title": [
+              "Adaptive sliding mode control with nonlinear MPC-based obstacle avoidance using LiDAR for an autonomous surface vehicle under disturbances"
+            ],
+            "author": [
+              {
+                "family": "Collado-Gonzalez",
+                "given": "Ivana"
+              },
+              {
+                "family": "Gonzalez-Garcia",
+                "given": "Alejandro"
+              },
+              {
+                "family": "Cuan-Urquizo",
+                "given": "Rodolfo"
+              },
+              {
+                "family": "Sotelo",
+                "given": "Carlos"
+              },
+              {
+                "family": "Sotelo",
+                "given": "David"
+              },
+              {
+                "family": "Castañeda",
+                "given": "Herman"
+              }
+            ],
+            "container-title": [
+              "Ocean Engineering"
+            ],
+            "publisher": "Elsevier BV",
+            "published-print": {
+              "date-parts": [
+                [
+                  2024,
+                  11
+                ]
+              ]
+            },
+            "published": {
+              "date-parts": [
+                [
+                  2024,
+                  11
+                ]
+              ]
+            },
+            "issued": {
+              "date-parts": [
+                [
+                  2024,
+                  11
+                ]
+              ]
+            },
+            "volume": "311",
+            "page": "118998",
+            "article-number": "118998"
+          }
+        }
+      ]
+    },
+    {
+      "key": "zheng2024hybrid",
+      "pillar": "reinforcement_learning_and_mpc",
+      "status": "verified",
+      "recent_marine": true,
+      "receipts": [
+        {
+          "source": "crossref_search",
+          "request_url": "https://api.crossref.org/works?query.bibliographic=Zheng+Hybrid+Physics-Learning+Model+Based+Predictive+Control+for+Trajectory+Tracking+of+Unmanned+Surface+Vehicles&rows=8&filter=from-pub-date%3A2023-01-01%2Cuntil-pub-date%3A2026-12-31%2Ctype%3Ajournal-article",
+          "response_url": "https://api.crossref.org/works?query.bibliographic=Zheng+Hybrid+Physics-Learning+Model+Based+Predictive+Control+for+Trajectory+Tracking+of+Unmanned+Surface+Vehicles&rows=8&filter=from-pub-date%3A2023-01-01%2Cuntil-pub-date%3A2026-12-31%2Ctype%3Ajournal-article",
+          "http_status": 200,
+          "retrieved_at_utc": "2026-11-28T06:51:41+00:00",
+          "response_sha256": "5854d43624cf6880e5ec105ec95d6ea89a44a9a0afc571ba41813c48f2a97a50",
+          "metadata": {
+            "candidates": [
+              {
+                "doi": "10.1109/tits.2024.3374796",
+                "title": "Hybrid Physics-Learning Model Based Predictive Control for Trajectory Tracking of Unmanned Surface Vehicles"
+              },
+              {
+                "doi": "10.1016/j.ifacol.2025.11.632",
+                "title": "Trajectory Tracking Control of Unmanned Surface Vehicles Using Adaptive Lyapunov-based Model Predictive Control"
+              },
+              {
+                "doi": "10.1016/j.oceaneng.2025.121015",
+                "title": "Multimode trajectory tracking control of Unmanned Surface Vehicles based on LSTM assisted Model Predictive Control"
+              },
+              {
+                "doi": "10.1038/s41598-024-60290-5",
+                "title": "An accurate trajectory tracking method for low-speed unmanned vehicles based on model predictive control"
+              },
+              {
+                "doi": "10.1002/asjc.70111",
+                "title": "Command filter‐based finite‐time trajectory tracking control for unmanned surface vehicles with input quantization"
+              },
+              {
+                "doi": "10.3390/sym16060708",
+                "title": "Method for the Trajectory Tracking Control of Unmanned Ground Vehicles Based on Chaotic Particle Swarm Optimization and Model Predictive Control"
+              },
+              {
+                "doi": "10.1016/j.isatra.2025.01.045",
+                "title": "Reinforcement learning-based trajectory tracking optimal control of unmanned surface vehicles in narrow water areas"
+              },
+              {
+                "doi": "10.3390/drones9030223",
+                "title": "A Robust Control Method for the Trajectory Tracking of Hypersonic Unmanned Flight Vehicles Based on Model Predictive Control"
+              }
+            ]
+          }
+        },
+        {
+          "source": "crossref",
+          "request_url": "https://api.crossref.org/works/10.1109/tits.2024.3374796",
+          "response_url": "https://api.crossref.org/works/10.1109/tits.2024.3374796",
+          "http_status": 200,
+          "retrieved_at_utc": "2026-11-28T06:51:42+00:00",
+          "response_sha256": "c18bd64fd2326579ad27770b84450ddc49ef838adcb9681a12b31a7b4e594d42",
+          "metadata": {
+            "DOI": "10.1109/tits.2024.3374796",
+            "type": "journal-article",
+            "title": [
+              "Hybrid Physics-Learning Model Based Predictive Control for Trajectory Tracking of Unmanned Surface Vehicles"
+            ],
+            "author": [
+              {
+                "family": "Zheng",
+                "given": "Huarong"
+              },
+              {
+                "family": "Li",
+                "given": "Jiacheng"
+              },
+              {
+                "family": "Tian",
+                "given": "Zhuoer"
+              },
+              {
+                "family": "Liu",
+                "given": "Chenguang"
+              },
+              {
+                "family": "Wu",
+                "given": "Wenxiang"
+              }
+            ],
+            "container-title": [
+              "IEEE Transactions on Intelligent Transportation Systems"
+            ],
+            "publisher": "Institute of Electrical and Electronics Engineers (IEEE)",
+            "published-print": {
+              "date-parts": [
+                [
+                  2024,
+                  9
+                ]
+              ]
+            },
+            "published": {
+              "date-parts": [
+                [
+                  2024,
+                  9
+                ]
+              ]
+            },
+            "issued": {
+              "date-parts": [
+                [
+                  2024,
+                  9
+                ]
+              ]
+            },
+            "volume": "25",
+            "issue": "9",
+            "page": "11522-11533"
+          }
+        }
+      ]
+    },
+    {
+      "key": "wu2025energy",
+      "pillar": "energy_ros2_and_statistics",
+      "status": "verified",
+      "recent_marine": true,
+      "receipts": [
+        {
+          "source": "crossref",
+          "request_url": "https://api.crossref.org/works/10.1016/j.oceaneng.2025.122233",
+          "response_url": "https://api.crossref.org/works/10.1016/j.oceaneng.2025.122233",
+          "http_status": 200,
+          "retrieved_at_utc": "2026-11-28T06:51:44+00:00",
+          "response_sha256": "2ec7ce3491c2f3a9b1278ab3fb640dd909ebf58152548043a0ca17dfb85dff36",
+          "metadata": {
+            "DOI": "10.1016/j.oceaneng.2025.122233",
+            "type": "journal-article",
+            "title": [
+              "Energy-efficient tracking control of unmanned surface vehicles: A fixed-time pose and velocity constrained strategy"
+            ],
+            "author": [
+              {
+                "family": "Wu",
+                "given": "Ting"
+              },
+              {
+                "family": "Zhang",
+                "given": "Yan"
+              },
+              {
+                "family": "Yang",
+                "given": "Xiaofei"
+              },
+              {
+                "family": "Ye",
+                "given": "Hui"
+              },
+              {
+                "family": "Xiang",
+                "given": "Zhengrong"
+              }
+            ],
+            "container-title": [
+              "Ocean Engineering"
+            ],
+            "publisher": "Elsevier BV",
+            "published-print": {
+              "date-parts": [
+                [
+                  2025,
+                  11
+                ]
+              ]
+            },
+            "published": {
+              "date-parts": [
+                [
+                  2025,
+                  11
+                ]
+              ]
+            },
+            "issued": {
+              "date-parts": [
+                [
+                  2025,
+                  11
+                ]
+              ]
+            },
+            "volume": "340",
+            "page": "122233",
+            "article-number": "122233"
+          }
+        }
+      ]
+    },
+    {
+      "key": "luo2024energy",
+      "pillar": "energy_ros2_and_statistics",
+      "status": "verified",
+      "recent_marine": true,
+      "receipts": [
+        {
+          "source": "crossref_search",
+          "request_url": "https://api.crossref.org/works?query.bibliographic=energy+efficient+path+planning+unmanned+surface+vehicle+time+variant+maritime+environment&rows=8&filter=from-pub-date%3A2023-01-01%2Cuntil-pub-date%3A2026-12-31%2Ctype%3Ajournal-article%2Cissn%3A0029-8018",
+          "response_url": "https://api.crossref.org/works?query.bibliographic=energy+efficient+path+planning+unmanned+surface+vehicle+time+variant+maritime+environment&rows=8&filter=from-pub-date%3A2023-01-01%2Cuntil-pub-date%3A2026-12-31%2Ctype%3Ajournal-article%2Cissn%3A0029-8018",
+          "http_status": 200,
+          "retrieved_at_utc": "2026-11-28T06:51:46+00:00",
+          "response_sha256": "de1c812778e578c280b9db1da4c9282f389fc6b4c1f9c8a5e3943beafc6b0bbb",
+          "metadata": {
+            "candidates": [
+              {
+                "doi": "10.1016/j.oceaneng.2024.117544",
+                "title": "An energy-efficient path planning method for unmanned surface vehicle in a time-variant maritime environment"
+              },
+              {
+                "doi": "10.1016/j.oceaneng.2023.115591",
+                "title": "Optimal path planning of unmanned surface vehicle under current environment"
+              },
+              {
+                "doi": "10.1016/j.oceaneng.2026.124692",
+                "title": "AdaNGA: Adaptive neuronal genetic algorithms for unmanned surface vehicle dynamic path planning in dynamic environment"
+              },
+              {
+                "doi": "10.1016/j.oceaneng.2023.114354",
+                "title": "Coverage path planning of unmanned surface vehicle based on improved biological inspired neural network"
+              },
+              {
+                "doi": "10.1016/j.oceaneng.2024.120231",
+                "title": "Path planning of the unmanned surface vehicle in island and reef environments with time-varying vortices"
+              },
+              {
+                "doi": "10.1016/j.oceaneng.2023.116510",
+                "title": "Path planning for unmanned surface vehicle based on improved Q-Learning algorithm"
+              },
+              {
+                "doi": "10.1016/j.oceaneng.2024.118580",
+                "title": "Global path planning for Unmanned Surface Vehicles in complex maritime environments considering environmental interference"
+              },
+              {
+                "doi": "10.1016/j.oceaneng.2024.118645",
+                "title": "A coverage path planning approach for environmental monitoring using an unmanned surface vehicle"
+              }
+            ]
+          }
+        },
+        {
+          "source": "crossref",
+          "request_url": "https://api.crossref.org/works/10.1016/j.oceaneng.2024.117544",
+          "response_url": "https://api.crossref.org/works/10.1016/j.oceaneng.2024.117544",
+          "http_status": 200,
+          "retrieved_at_utc": "2026-11-28T06:51:48+00:00",
+          "response_sha256": "e4301e3c8f5422a54e231cb98de276736c8f3e061cf5b8c45844bd0236af1e28",
+          "metadata": {
+            "DOI": "10.1016/j.oceaneng.2024.117544",
+            "type": "journal-article",
+            "title": [
+              "An energy-efficient path planning method for unmanned surface vehicle in a time-variant maritime environment"
+            ],
+            "author": [
+              {
+                "family": "Luo",
+                "given": "Jing"
+              },
+              {
+                "family": "Zhuang",
+                "given": "Jiayuan"
+              },
+              {
+                "family": "Jin",
+                "given": "Minjie"
+              },
+              {
+                "family": "Xu",
+                "given": "Feng"
+              },
+              {
+                "family": "Su",
+                "given": "Yumin"
+              }
+            ],
+            "container-title": [
+              "Ocean Engineering"
+            ],
+            "publisher": "Elsevier BV",
+            "published-print": {
+              "date-parts": [
+                [
+                  2024,
+                  6
+                ]
+              ]
+            },
+            "published": {
+              "date-parts": [
+                [
+                  2024,
+                  6
+                ]
+              ]
+            },
+            "issued": {
+              "date-parts": [
+                [
+                  2024,
+                  6
+                ]
+              ]
+            },
+            "volume": "301",
+            "page": "117544",
+            "article-number": "117544"
+          }
+        }
+      ]
+    },
+    {
+      "key": "qi2025thrust",
+      "pillar": "energy_ros2_and_statistics",
+      "status": "verified",
+      "recent_marine": true,
+      "receipts": [
+        {
+          "source": "crossref_search",
+          "request_url": "https://api.crossref.org/works?query.bibliographic=thrust+allocation+autonomous+berthing+water+jet+propulsion+unmanned+surface+vehicles&rows=8&filter=from-pub-date%3A2023-01-01%2Cuntil-pub-date%3A2026-12-31%2Ctype%3Ajournal-article%2Cissn%3A0029-8018",
+          "response_url": "https://api.crossref.org/works?query.bibliographic=thrust+allocation+autonomous+berthing+water+jet+propulsion+unmanned+surface+vehicles&rows=8&filter=from-pub-date%3A2023-01-01%2Cuntil-pub-date%3A2026-12-31%2Ctype%3Ajournal-article%2Cissn%3A0029-8018",
+          "http_status": 200,
+          "retrieved_at_utc": "2026-11-28T06:51:52+00:00",
+          "response_sha256": "829ca92fce93659e627de2cef28ed985e334c7312da9f3ab20e38a553420d06a",
+          "metadata": {
+            "candidates": [
+              {
+                "doi": "10.1016/j.oceaneng.2025.121280",
+                "title": "Robust sliding mode model predictive control and thrust allocation methods for autonomous berthing of water-jet propulsion unmanned surface vehicles"
+              },
+              {
+                "doi": "10.1016/j.oceaneng.2024.117288",
+                "title": "Multi-objective optimal thrust allocation strategy for automatic berthing of surface ships using adaptive non-dominated sorting genetic algorithm III"
+              },
+              {
+                "doi": "10.1016/j.oceaneng.2023.116444",
+                "title": "Berthing assistance system for autonomous surface vehicles based on 3D LiDAR"
+              },
+              {
+                "doi": "10.1016/j.oceaneng.2026.125266",
+                "title": "A hierarchical learning-based autonomous berthing trajectory planner for unmanned surface vehicle"
+              },
+              {
+                "doi": "10.1016/j.oceaneng.2025.121707",
+                "title": "A grid search-based optimal trajectory planning approach for automatic berthing of underactuated unmanned surface vehicles"
+              },
+              {
+                "doi": "10.1016/j.oceaneng.2023.115079",
+                "title": "Experimental study on thrust pulsation characteristics of water jet propulsion pump units"
+              },
+              {
+                "doi": "10.1016/j.oceaneng.2025.120330",
+                "title": "Multi-target dynamic allocation and adaptive path planning for unmanned surface vehicles under marine surface with water flows"
+              },
+              {
+                "doi": "10.1016/j.oceaneng.2024.117641",
+                "title": "Optimal path planning for autonomous berthing of unmanned ships in complex port environments"
+              }
+            ]
+          }
+        },
+        {
+          "source": "crossref",
+          "request_url": "https://api.crossref.org/works/10.1016/j.oceaneng.2025.121280",
+          "response_url": "https://api.crossref.org/works/10.1016/j.oceaneng.2025.121280",
+          "http_status": 200,
+          "retrieved_at_utc": "2026-11-28T06:51:53+00:00",
+          "response_sha256": "81bc61c075c94a4a150cf3de3c13c0cb7c795cba092b5d46dc1baac4377cb62a",
+          "metadata": {
+            "DOI": "10.1016/j.oceaneng.2025.121280",
+            "type": "journal-article",
+            "title": [
+              "Robust sliding mode model predictive control and thrust allocation methods for autonomous berthing of water-jet propulsion unmanned surface vehicles"
+            ],
+            "author": [
+              {
+                "family": "Qi",
+                "given": "Jun-Tong"
+              },
+              {
+                "family": "Liang",
+                "given": "Wen-Chong"
+              },
+              {
+                "family": "Xie",
+                "given": "Wen-Bo"
+              },
+              {
+                "family": "Peng",
+                "given": "Yan"
+              }
+            ],
+            "container-title": [
+              "Ocean Engineering"
+            ],
+            "publisher": "Elsevier BV",
+            "published-print": {
+              "date-parts": [
+                [
+                  2025,
+                  7
+                ]
+              ]
+            },
+            "published": {
+              "date-parts": [
+                [
+                  2025,
+                  7
+                ]
+              ]
+            },
+            "issued": {
+              "date-parts": [
+                [
+                  2025,
+                  7
+                ]
+              ]
+            },
+            "volume": "331",
+            "page": "121280",
+            "article-number": "121280"
+          }
+        }
+      ]
+    },
+    {
+      "key": "gao2026energy",
+      "pillar": "energy_ros2_and_statistics",
+      "status": "verified",
+      "recent_marine": true,
+      "receipts": [
+        {
+          "source": "crossref_search",
+          "request_url": "https://api.crossref.org/works?query.bibliographic=real+time+energy+management+hybrid+USVs+sea+state+forecasting+physics+informed+deep+learning&rows=8&filter=from-pub-date%3A2023-01-01%2Cuntil-pub-date%3A2026-12-31%2Ctype%3Ajournal-article%2Cissn%3A0029-8018",
+          "response_url": "https://api.crossref.org/works?query.bibliographic=real+time+energy+management+hybrid+USVs+sea+state+forecasting+physics+informed+deep+learning&rows=8&filter=from-pub-date%3A2023-01-01%2Cuntil-pub-date%3A2026-12-31%2Ctype%3Ajournal-article%2Cissn%3A0029-8018",
+          "http_status": 200,
+          "retrieved_at_utc": "2026-11-28T06:51:55+00:00",
+          "response_sha256": "426abae19ece1b4f390258f10ce8bb3f47801286655ff532175ee9a8a30d2910",
+          "metadata": {
+            "candidates": [
+              {
+                "doi": "10.1016/j.oceaneng.2026.127867",
+                "title": "Real-time energy management for hybrid USVs based on sea-state forecasting and physics-informed deep learning"
+              },
+              {
+                "doi": "10.1016/j.oceaneng.2026.127361",
+                "title": "Online residual physics-informed GRU for real-time yaw–heave prediction of a deep-sea mining vehicle under short-crested waves"
+              },
+              {
+                "doi": "10.1016/j.oceaneng.2026.126505",
+                "title": "HAT-MPC: A hybrid adaptive tiny MPC framework for real-time trajectory tracking of USVs"
+              },
+              {
+                "doi": "10.1016/j.oceaneng.2025.123472",
+                "title": "A hybrid physics-informed gated recurrent unit model for coupled motion prediction in deep-sea mining systems"
+              },
+              {
+                "doi": "10.1016/j.oceaneng.2026.125895",
+                "title": "A unified time-frequency deep learning model for significant wave height forecasting in complex sea states"
+              },
+              {
+                "doi": "10.1016/j.oceaneng.2026.124487",
+                "title": "ADE-MIFS: Real-time cooperative navigation for multi-USVs in dynamic maritime environments"
+              },
+              {
+                "doi": "10.1016/j.oceaneng.2026.128875",
+                "title": "Real-time collaborative prediction of ship–wharf collision stress and plastic strain via Transfer-Initialized Physics-Informed Multi-Task Learning"
+              },
+              {
+                "doi": "10.1016/j.oceaneng.2026.128519",
+                "title": "Physics-informed regularized network with dynamic neural operator for reliable response prediction of deep-sea mining systems"
+              }
+            ]
+          }
+        },
+        {
+          "source": "crossref",
+          "request_url": "https://api.crossref.org/works/10.1016/j.oceaneng.2026.127867",
+          "response_url": "https://api.crossref.org/works/10.1016/j.oceaneng.2026.127867",
+          "http_status": 200,
+          "retrieved_at_utc": "2026-11-28T06:51:57+00:00",
+          "response_sha256": "5cb90b646d58539c5bbebc115f3c3ddf517728ca42429c09f249811eaf3a9eab",
+          "metadata": {
+            "DOI": "10.1016/j.oceaneng.2026.127867",
+            "type": "journal-article",
+            "title": [
+              "Real-time energy management for hybrid USVs based on sea-state forecasting and physics-informed deep learning"
+            ],
+            "author": [
+              {
+                "family": "Gao",
+                "given": "Diju"
+              },
+              {
+                "family": "Wang",
+                "given": "Qingquan"
+              },
+              {
+                "family": "Zhu",
+                "given": "Xuelian"
+              }
+            ],
+            "container-title": [
+              "Ocean Engineering"
+            ],
+            "publisher": "Elsevier BV",
+            "published-print": {
+              "date-parts": [
+                [
+                  2026,
+                  10
+                ]
+              ]
+            },
+            "published": {
+              "date-parts": [
+                [
+                  2026,
+                  10
+                ]
+              ]
+            },
+            "issued": {
+              "date-parts": [
+                [
+                  2026,
+                  10
+                ]
+              ]
+            },
+            "volume": "367",
+            "page": "127867",
+            "article-number": "127867"
+          }
+        }
+      ]
+    },
+    {
+      "key": "macenski2022ros2",
+      "pillar": "energy_ros2_and_statistics",
+      "status": "verified",
+      "recent_marine": false,
+      "receipts": [
+        {
+          "source": "crossref",
+          "request_url": "https://api.crossref.org/works/10.1126/scirobotics.abm6074",
+          "response_url": "https://api.crossref.org/works/10.1126/scirobotics.abm6074",
+          "http_status": 200,
+          "retrieved_at_utc": "2026-11-28T06:51:58+00:00",
+          "response_sha256": "e4c3c4eab4048b77c494570d9fc3683bd15698655503e8a0a94aad7f2bad399f",
+          "metadata": {
+            "DOI": "10.1126/scirobotics.abm6074",
+            "type": "journal-article",
+            "title": [
+              "Robot Operating System 2: Design, architecture, and uses in the wild"
+            ],
+            "author": [
+              {
+                "family": "Macenski",
+                "given": "Steven"
+              },
+              {
+                "family": "Foote",
+                "given": "Tully"
+              },
+              {
+                "family": "Gerkey",
+                "given": "Brian"
+              },
+              {
+                "family": "Lalancette",
+                "given": "Chris"
+              },
+              {
+                "family": "Woodall",
+                "given": "William"
+              }
+            ],
+            "container-title": [
+              "Science Robotics"
+            ],
+            "publisher": "American Association for the Advancement of Science (AAAS)",
+            "published-print": {
+              "date-parts": [
+                [
+                  2022,
+                  5,
+                  25
+                ]
+              ]
+            },
+            "published": {
+              "date-parts": [
+                [
+                  2022,
+                  5,
+                  25
+                ]
+              ]
+            },
+            "issued": {
+              "date-parts": [
+                [
+                  2022,
+                  5,
+                  25
+                ]
+              ]
+            },
+            "volume": "7",
+            "issue": "66",
+            "article-number": "eabm6074"
+          }
+        }
+      ]
+    },
+    {
+      "key": "wilcoxon1945",
+      "pillar": "energy_ros2_and_statistics",
+      "status": "verified",
+      "recent_marine": false,
+      "receipts": [
+        {
+          "source": "crossref",
+          "request_url": "https://api.crossref.org/works/10.2307/3001968",
+          "response_url": "https://api.crossref.org/works/10.2307/3001968",
+          "http_status": 200,
+          "retrieved_at_utc": "2026-11-28T06:52:00+00:00",
+          "response_sha256": "a03652f72f4f4b49e95c2756f244a972e7c744fb681a3cc3240ba96a3dd3b82e",
+          "metadata": {
+            "DOI": "10.2307/3001968",
+            "type": "journal-article",
+            "title": [
+              "Individual Comparisons by Ranking Methods"
+            ],
+            "author": [
+              {
+                "family": "Wilcoxon",
+                "given": "Frank"
+              }
+            ],
+            "container-title": [
+              "Biometrics Bulletin"
+            ],
+            "publisher": "JSTOR",
+            "published-print": {
+              "date-parts": [
+                [
+                  1945,
+                  12
+                ]
+              ]
+            },
+            "published": {
+              "date-parts": [
+                [
+                  1945,
+                  12
+                ]
+              ]
+            },
+            "issued": {
+              "date-parts": [
+                [
+                  1945,
+                  12
+                ]
+              ]
+            },
+            "volume": "1",
+            "issue": "6",
+            "page": "80"
+          }
+        }
+      ],
+      "note": "Crossref supplies the first page only. The JSTOR issue contents show the full range (https://www.jstor.org/stable/i350470)."
+    },
+    {
+      "key": "efron1993bootstrap",
+      "pillar": "energy_ros2_and_statistics",
+      "status": "verified",
+      "recent_marine": false,
+      "receipts": [
+        {
+          "source": "crossref_search",
+          "request_url": "https://api.crossref.org/works?query.bibliographic=Efron+Tibshirani+An+Introduction+to+the+Bootstrap&rows=8",
+          "response_url": "https://api.crossref.org/works?query.bibliographic=Efron+Tibshirani+An+Introduction+to+the+Bootstrap&rows=8",
+          "http_status": 200,
+          "retrieved_at_utc": "2026-11-28T06:52:02+00:00",
+          "response_sha256": "8aa4b39e2019794eba517bf8468ed3a46409842d58dd1a42dd609a932e59cc03",
+          "metadata": {
+            "candidates": [
+              {
+                "doi": "10.1201/9780429246593",
+                "title": "An Introduction to the Bootstrap"
+              },
+              {
+                "doi": "10.1007/978-1-4899-4541-9",
+                "title": "An Introduction to the Bootstrap"
+              },
+              {
+                "doi": "10.1007/978-1-4899-4541-9_1",
+                "title": "Introduction"
+              },
+              {
+                "doi": "10.1007/978-1-4899-4541-9_23",
+                "title": "Efficient bootstrap computations"
+              },
+              {
+                "doi": "10.1007/978-1-4899-4541-9_14",
+                "title": "Better bootstrap confidence intervals"
+              },
+              {
+                "doi": "10.1007/978-1-4899-4541-9_19",
+                "title": "Assessing the error in bootstrap estimates"
+              },
+              {
+                "doi": "10.1007/978-1-4899-4541-9_7",
+                "title": "Bootstrap standard errors: some examples"
+              },
+              {
+                "doi": "10.1007/978-1-4899-4541-9_22",
+                "title": "Further topics in bootstrap confidence intervals"
+              }
+            ]
+          }
+        },
+        {
+          "source": "crossref",
+          "request_url": "https://api.crossref.org/works/10.1007/978-1-4899-4541-9",
+          "response_url": "https://api.crossref.org/works/10.1007/978-1-4899-4541-9",
+          "http_status": 200,
+          "retrieved_at_utc": "2026-11-28T06:52:03+00:00",
+          "response_sha256": "dc382170e958ec06a5a169e94fb8b96d5dd383bdf78cb1b1dc595339a4100b85",
+          "metadata": {
+            "DOI": "10.1007/978-1-4899-4541-9",
+            "type": "book",
+            "title": [
+              "An Introduction to the Bootstrap"
+            ],
+            "author": [
+              {
+                "family": "Efron",
+                "given": "Bradley"
+              },
+              {
+                "family": "Tibshirani",
+                "given": "Robert J."
+              }
+            ],
+            "publisher": "Springer US",
+            "publisher-location": "Boston, MA",
+            "published-print": {
+              "date-parts": [
+                [
+                  1993
+                ]
+              ]
+            },
+            "published": {
+              "date-parts": [
+                [
+                  1993
+                ]
+              ]
+            },
+            "issued": {
+              "date-parts": [
+                [
+                  1993
+                ]
+              ]
+            },
+            "ISBN": [
+              "9780412042317",
+              "9781489945419"
+            ]
+          }
+        }
+      ],
+      "note": "Crossref lists both a 1994 CRC record and a 1993 Springer record. The bibliography cites the 1993 record."
+    }
+  ]
+}

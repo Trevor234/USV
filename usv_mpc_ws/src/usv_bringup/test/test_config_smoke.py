@@ -55,3 +55,18 @@ def test_rosbag_qos_overrides_cover_recorded_topics_only():
         assert profile["durability"] in {"volatile", "transient_local"}, topic
         assert profile["history"] in {"keep_last", "keep_all"}, topic
         assert profile["depth"] > 0, topic
+
+
+def test_scheme_mode_contract_matches_output_backend():
+    """方案 ↔ FCU 模式是一一对应的硬契约, 写错就是船不动。
+
+    A 输出速度 setpoint, 只有 GUIDED 执行; B 输出 RC 覆写, 只有 MANUAL
+    下才经 ArduRover pilot 输入链成为舵/油主控制。2026-11-12 实船方案 B
+    因 launch 未传 allowed_fcu_modes、节点默认 GUIDED, 切到 GUIDED 后
+    原地不动 —— 契约必须由参数文件本身声明, 不能依赖 launch 兜底。
+    """
+    config_dir = _config_dir()
+    expected = {"mpc_params_A.yaml": ["GUIDED"], "mpc_params_B.yaml": ["MANUAL"]}
+    for filename, modes in expected.items():
+        params = _load_yaml(config_dir / filename)["/**"]["ros__parameters"]
+        assert params["allowed_fcu_modes"] == modes, filename
