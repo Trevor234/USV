@@ -16,7 +16,7 @@ from fusion_controller import (
 from usv_rl.dynamics import HydroParams, USVDynamicModel
 
 CLI = (
-    Path(__file__).resolve().parents[3] / "install/scheme_a/usv_research_safety_cpp"
+    Path(__file__).resolve().parents[4] / "install/scheme_a/usv_research_safety_cpp"
     / "lib/usv_research_safety_cpp/p1_dob_eval_cli"
 )
 REFLECT_STATE = np.array([1, -1, -1, 1, -1, -1])

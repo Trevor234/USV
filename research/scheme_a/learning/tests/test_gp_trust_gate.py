@@ -16,7 +16,7 @@ from fusion_controller import (
 from usv_rl.dynamics import HydroParams, USVDynamicModel
 from verify_fusion_clone import gate_residuals
 
-ROOT = Path(__file__).resolve().parents[3]
+ROOT = Path(__file__).resolve().parents[4]
 CLI = (ROOT / "install/scheme_a/usv_research_safety_cpp/lib/usv_research_safety_cpp"
        / "p1_gp_trust_eval_cli")
 DOB = WorldFrameDOBConfig(enabled=True, pole_force=0.80, pole_moment=0.86)

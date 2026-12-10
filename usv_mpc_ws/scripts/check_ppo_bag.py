@@ -92,35 +92,15 @@ class Config:
                     raise ValueError("metadata counts must be nonnegative integers")
 
 
-def _finite(value: Any) -> bool:
-    return isinstance(value, Real) and not isinstance(value, bool) and math.isfinite(value)
+from usv_bag_utils import (
+    finite as _finite,
+    first_nonfinite_path as _first_nonfinite_path,
+    stamp_ns as _shared_stamp_ns,
+)
 
 
 def _stamp_ns(stamp: Mapping[str, Any]) -> int:
-    sec, nanosec = stamp["sec"], stamp["nanosec"]
-    if any(isinstance(v, bool) or not isinstance(v, int) for v in (sec, nanosec)):
-        raise ValueError("timestamp sec/nanosec must be integers")
-    if sec < 0 or not 0 <= nanosec < 1_000_000_000:
-        raise ValueError("timestamp out of range")
-    return sec * 1_000_000_000 + nanosec
-
-
-def _first_nonfinite_path(value: Any, path: str = "payload") -> str | None:
-    """Check all numeric fields retained from real deserialized ROS messages."""
-    if isinstance(value, Real) and not isinstance(value, bool):
-        if not math.isfinite(value):
-            return path
-    elif isinstance(value, Mapping):
-        for key, child in value.items():
-            result = _first_nonfinite_path(child, f"{path}.{key}")
-            if result is not None:
-                return result
-    elif isinstance(value, (list, tuple)):
-        for index, child in enumerate(value):
-            result = _first_nonfinite_path(child, f"{path}[{index}]")
-            if result is not None:
-                return result
-    return None
+    return _shared_stamp_ns(stamp, allow_negative_sec=False)
 
 
 def validate_records(records: Iterable[Record], topic_types: Mapping[str, str],

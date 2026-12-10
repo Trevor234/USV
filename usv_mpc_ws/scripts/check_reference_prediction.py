@@ -63,33 +63,14 @@ class Config:
         if self.expected_counts is not None and any(not integer(v) for v in self.expected_counts.values()):
             raise ValueError("metadata counts must be nonnegative integers")
 
-def finite(v):
-    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
-
-def integer(v, minimum=0):
-    return isinstance(v, int) and not isinstance(v, bool) and v >= minimum
-
-def sha(v):
-    return isinstance(v, str) and len(v) == 64 and all(c in "0123456789abcdef" for c in v)
-
-def vector(v, n):
-    return isinstance(v, (list, tuple)) and len(v) == n and all(finite(x) for x in v)
-
-def hash_file(path):
-    digest = hashlib.sha256()
-    with Path(path).open("rb") as stream:
-        for block in iter(lambda: stream.read(1024 * 1024), b""):
-            digest.update(block)
-    return digest.hexdigest()
-
-def hash_bag(bag):
-    result = {}
-    for path in sorted(Path(bag).rglob("*")):
-        if path.is_symlink():
-            raise ValueError("bag symlink is not a contained readonly asset")
-        if path.is_file():
-            result[str(path.relative_to(bag))] = hash_file(path)
-    return result
+from usv_bag_utils import (
+    finite,
+    hash_bag,
+    hash_file,
+    integer,
+    sha256_hex as sha,
+    vector,
+)
 
 def evidence_check(evidence, context):
     """Validate fixed-test external evidence. Missing evidence never makes up proof."""

@@ -26,7 +26,7 @@ from usv_rl.envs.usv_tracking_env import UsvTrackingEnv
 from usv_rl.equivariant_policy import mirror_obs_np
 from usv_rl.reference import ReferenceTrajectory
 
-ROOT = Path(__file__).resolve().parents[3]
+ROOT = Path(__file__).resolve().parents[4]
 CONTRACT = ROOT / "research/scheme_a/src/usv_research_safety_cpp/model/contract_controlled_sim_energy_v2.json"
 NATIVE_BUILD = (
     Path(os.environ.get("USV_SCHEME_A_BUILD_BASE", ROOT / "build/scheme_a"))

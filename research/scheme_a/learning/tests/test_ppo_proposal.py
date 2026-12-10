@@ -21,7 +21,7 @@ from ppo_proposal_node import (
 )
 
 
-_REPO_ROOT = Path(__file__).resolve().parents[3]
+_REPO_ROOT = Path(__file__).resolve().parents[4]
 
 
 def test_default_policy_is_selected_v7_fusion_v6_s4_dr() -> None:
@@ -257,7 +257,7 @@ def test_ppo_proposal_node_live_ros2_pubsub(tmp_path: Path) -> None:
     env["ROS_DOMAIN_ID"] = "97"
     env["ROS_LOCALHOST_ONLY"] = "1"
     log_path = tmp_path / "ppo_live.jsonl"
-    node_script = str(Path(__file__).with_name("ppo_proposal_node.py"))
+    node_script = str(Path(__file__).resolve().parents[1] / "ppo_proposal_node.py")
     proc = subprocess.Popen(
         [
             "/usr/bin/python3",
@@ -355,7 +355,7 @@ def test_nominal_rk4_matches_training_dynamics() -> None:
     from ppo_proposal_node import NOMINAL_HYDRO, forward_nominal_rk4
     from usv_rl.dynamics import HydroParams, USVDynamicModel
 
-    contract_path = (Path(__file__).resolve().parents[1] / "src/usv_research_safety_cpp"
+    contract_path = (Path(__file__).resolve().parents[2] / "src/usv_research_safety_cpp"
                      / "model/contract_controlled_sim_energy_v2.json")
     contract = json.loads(contract_path.read_text())
     assert NOMINAL_HYDRO == contract["hydro"]

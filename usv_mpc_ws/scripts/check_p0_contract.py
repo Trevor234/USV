@@ -78,59 +78,16 @@ class Config:
         if self.expected_counts is not None and any(not integer(n, minimum=0) for n in self.expected_counts.values()):
             raise ValueError("metadata counts must be nonnegative integers")
 
-def finite(value: Any) -> bool:
-    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
-
-def integer(value: Any, minimum: int = 0) -> bool:
-    return isinstance(value, int) and not isinstance(value, bool) and value >= minimum
-
-def vector(value: Any, size: int) -> bool:
-    return isinstance(value, (list, tuple)) and len(value) == size and all(finite(x) for x in value)
-
-def stamp_ns(value: Any) -> int:
-    if not isinstance(value, dict) or not isinstance(value.get("sec"), int) or isinstance(value.get("sec"), bool):
-        raise ValueError("invalid sec")
-    nanos = value.get("nanosec")
-    if not integer(nanos) or nanos >= NS:
-        raise ValueError("invalid nanosec")
-    return value["sec"] * NS + nanos
-
-def finite_tree(value: Any) -> bool:
-    if isinstance(value, float):
-        return math.isfinite(value)
-    if isinstance(value, dict):
-        return all(finite_tree(v) for v in value.values())
-    if isinstance(value, (tuple, list)):
-        return all(finite_tree(v) for v in value)
-    return True
-
-def distribution(values: list[float]) -> dict[str, Any]:
-    if not values:
-        return {"count": 0, "min": None, "median": None, "p95": None, "max": None, "mean": None}
-    ordered = sorted(values)
-    return {"count": len(values), "min": ordered[0], "median": ordered[(len(ordered)-1)//2],
-            "p95": ordered[min(len(ordered)-1, math.ceil(.95*len(ordered))-1)],
-            "max": ordered[-1], "mean": sum(values)/len(values)}
-
-def hash_bag(bag: Path) -> dict[str, str]:
-    """Hash every regular file and reject symlinks before any storage read."""
-    result = {}
-    for path in sorted(bag.rglob("*")):
-        if path.is_symlink():
-            raise ValueError("bag contains symlink; readonly provenance requires regular contained files")
-        if path.is_file():
-            digest = hashlib.sha256()
-            with path.open("rb") as handle:
-                for block in iter(lambda: handle.read(1024 * 1024), b""):
-                    digest.update(block)
-            result[str(path.relative_to(bag))] = digest.hexdigest()
-    return result
-
-def external_report_path(bag: Path, output: Path) -> None:
-    if output == bag or output.is_relative_to(bag):
-        raise ValueError("reports must be outside the original bag directory")
-    if output.exists():
-        raise ValueError("report directory already exists; choose a new output directory")
+from usv_bag_utils import (
+    distribution,
+    external_report_path,
+    finite,
+    finite_tree,
+    hash_bag,
+    integer,
+    stamp_ns,
+    vector,
+)
 
 def validate_events(records: Iterable[Record], topic_types: dict[str, str],
                     session: dict[str, Any], context: dict[str, Any],

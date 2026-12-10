@@ -57,7 +57,7 @@ from usv_rl.dynamics import HydroParams
 
 
 def test_horizon_fusion_env_2a_default_native_solver_in_subprocess():
-    learning_dir = Path(__file__).resolve().parent
+    learning_dir = Path(__file__).resolve().parents[1]
     worktree = learning_dir.parents[2]
     child_env = os.environ.copy()
     child_env.pop("USV_ACADOS_LIB", None)
@@ -103,7 +103,7 @@ def test_horizon_fusion_env_2a_default_native_solver_in_subprocess():
 
 def test_horizon_fusion_env_rejects_real_legacy_solver_on_init():
     legacy_lib = (
-        Path(__file__).resolve().parents[3]
+        Path(__file__).resolve().parents[4]
         / "install/scheme_a/usv_acados/lib/libusv_acados_backend.so"
     )
     if not legacy_lib.is_file():
@@ -823,7 +823,7 @@ def test_cpp_horizon_policy_parity_and_z2_symmetry(tmp_path, yaw_rate_mode, dt):
     from ppo_proposal_node import advance_progress, reference_arcs_and_curvature
     from probe_horizon_leverage_d0 import curvature_preview
 
-    root = Path(__file__).resolve().parents[3]
+    root = Path(__file__).resolve().parents[4]
     install = Path(os.environ.get("USV_SCHEME_A_INSTALL_BASE", root / "install/scheme_a"))
     cli = install / "usv_research_safety_cpp/lib/usv_research_safety_cpp/p1_horizon_policy_eval_cli"
     assert cli.is_file(), f"Missing Release CLI binary: {cli}"

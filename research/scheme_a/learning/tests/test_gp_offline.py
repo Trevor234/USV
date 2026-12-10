@@ -27,7 +27,7 @@ FROZEN_POOLED_SNAPSHOT = Path(
     "scheme_A_gp_ppo_20261118_r2/wp4_gp/gp_models/pooled/gp_snapshot.json"
 )
 CPP_GP_CLI = (
-    Path(__file__).resolve().parents[3] / "install/scheme_a/usv_research_safety_cpp"
+    Path(__file__).resolve().parents[4] / "install/scheme_a/usv_research_safety_cpp"
     / "lib/usv_research_safety_cpp/p1_gp_eval_cli"
 )
 NUMERIC_GP_FIELDS = ("mean", "raw_mean", "std", "latent_std", "nearest_std_dist")

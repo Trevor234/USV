@@ -235,8 +235,8 @@ def test_active_energy_policy_matches_runner_defaults_and_artifacts() -> None:
         "--plan-sha256", metrics.sha256_file(fusion.PLAN),
         "--source-hashes", "source_hashes.json",
     ])
-    assert args.ppo_model == profile["ppo_model"] == str(ppo_proposal_node.DEFAULT_MODEL_PATH)
-    assert args.ppo_manifest == profile["ppo_manifest"] == str(ppo_proposal_node.DEFAULT_MANIFEST_PATH)
+    assert Path(args.ppo_model).resolve() == Path(profile["ppo_model"]).resolve() == ppo_proposal_node.DEFAULT_MODEL_PATH.resolve()
+    assert Path(args.ppo_manifest).resolve() == Path(profile["ppo_manifest"]).resolve() == ppo_proposal_node.DEFAULT_MANIFEST_PATH.resolve()
     assert args.lambda_pi == 0.0
     assert args.ppo_gate_mode == "none"
     assert args.ppo_lookahead == ""
