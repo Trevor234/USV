@@ -10,6 +10,7 @@ Implements:
 """
 from __future__ import annotations
 
+from collections import deque
 from dataclasses import asdict, dataclass, replace
 import hashlib
 import json
@@ -57,6 +58,7 @@ from usv_rl.observation import apply_thrust_limits
 OBS_V3_CONTRACT_VERSION = "ppo-obs-v3"
 OBS_V3_DIM = 56
 ACTION_V9_DIM = 4
+ACTION_V9_3D_DIM = 3
 
 # Base odd indices in 43-D ppo-obs-v2:
 #   v(1), r(2), sin(e_psi)(5), r_ref_p(8), 8 x [dy_b, kappa_k]
@@ -79,6 +81,8 @@ OBS_V3_PERM_MATRIX[41:43, 41:43] = np.array([[0.0, 1.0], [1.0, 0.0]], dtype=np.f
 
 # Action parities: delta_psi(-1), delta_n(-1), delta_r(-1), delta_lead_s(+1)
 ACTION_V9_PARITY = np.array([-1.0, -1.0, -1.0, 1.0], dtype=np.float32)
+# Active 3-D parities when unused delta_r (index 2) is dropped: delta_psi(-1), delta_n(-1), delta_lead_s(+1)
+ACTION_V9_3D_PARITY = np.array([-1.0, -1.0, 1.0], dtype=np.float32)
 
 DEFAULT_FROZEN_LEAD_S = 0.26
 D12_K_CRAB = 0.05
@@ -391,11 +395,19 @@ class EquivariantHorizonPolicy(ActorCriticPolicy):
         super().__init__(*args, **kwargs)
         if not isinstance(self.observation_space, spaces.Box) or self.observation_space.shape != (OBS_V3_DIM,):
             raise ValueError(f"EquivariantHorizonPolicy requires Box({OBS_V3_DIM})")
-        if not isinstance(self.action_dist, DiagGaussianDistribution) or self.action_space.shape != (ACTION_V9_DIM,):
-            raise ValueError(f"EquivariantHorizonPolicy requires DiagGaussian Box({ACTION_V9_DIM})")
+        if not isinstance(self.action_dist, DiagGaussianDistribution) or self.action_space.shape not in (
+            (ACTION_V9_DIM,),
+            (ACTION_V9_3D_DIM,),
+        ):
+            raise ValueError(
+                f"EquivariantHorizonPolicy requires DiagGaussian Box({ACTION_V9_DIM}) or Box({ACTION_V9_3D_DIM})"
+            )
         self.register_buffer("se2_mask", torch.tensor(OBS_V3_SE2_MASK))
         self.register_buffer("z2_perm_mat", torch.tensor(OBS_V3_PERM_MATRIX))
-        self.register_buffer("action_parity_vec", torch.tensor(ACTION_V9_PARITY))
+        action_parity = (
+            ACTION_V9_3D_PARITY if self.action_space.shape == (ACTION_V9_3D_DIM,) else ACTION_V9_PARITY
+        )
+        self.register_buffer("action_parity_vec", torch.tensor(action_parity))
         # Initialize residual head near zero so training begins smoothly on top of D12.
         nn.init.orthogonal_(self.action_net.weight, gain=0.01)
         if self.action_net.bias is not None:
@@ -733,11 +745,27 @@ def export_horizon_policy_snapshot(
     if not isinstance(policy, EquivariantHorizonPolicy):
         raise TypeError(f"Expected EquivariantHorizonPolicy, got {type(policy)}")
     actor_net = policy.mlp_extractor.policy_net
-    linears = [m for m in actor_net if isinstance(m, nn.Linear)] + [policy.action_net]
+    hidden_linears = [m for m in actor_net if isinstance(m, nn.Linear)]
     layers = [
         {"weight": m.weight.detach().cpu().numpy().tolist(), "bias": m.bias.detach().cpu().numpy().tolist()}
-        for m in linears
+        for m in hidden_linears
     ]
+    w_out = policy.action_net.weight.detach().cpu().numpy()
+    b_out = policy.action_net.bias.detach().cpu().numpy()
+    is_3d_compat = w_out.shape[0] == ACTION_V9_3D_DIM
+    if is_3d_compat:
+        # Pad the unused delta_r slot (index 2) with exact zeros so exported JSON remains
+        # 100% compatible with 4-D d12_residual_4d Python/C++ consumers.
+        w_pad = np.zeros((ACTION_V9_DIM, w_out.shape[1]), dtype=w_out.dtype)
+        b_pad = np.zeros((ACTION_V9_DIM,), dtype=b_out.dtype)
+        w_pad[[0, 1, 3], :] = w_out
+        b_pad[[0, 1, 3]] = b_out
+        layers.append({"weight": w_pad.tolist(), "bias": b_pad.tolist()})
+    else:
+        layers.append({"weight": w_out.tolist(), "bias": b_out.tolist()})
+    export_meta = dict(extra_meta or {})
+    if is_3d_compat:
+        export_meta.setdefault("dropped_unused_yaw_rate", True)
     rms = vecnorm.obs_rms
     doc = {
         "schema_version": "p1-horizon-policy-v2",
@@ -776,7 +804,7 @@ def export_horizon_policy_snapshot(
             "max_lead_s": MAX_LEAD_S,
         },
         "actor_layers": layers,
-        "extra_meta": extra_meta or {},
+        "extra_meta": export_meta,
     }
     if horizon_config is not None:
         doc["action_mapping"].update(
@@ -795,11 +823,18 @@ def export_horizon_policy_snapshot(
     max_torch_diff = 0.0
     max_z2_diff = 0.0
     max_composed_z2_diff = 0.0
+    max_dead_yaw_rate = 0.0
     for idx, obs_row in enumerate(sample_obs):
         obs_norm = vecnorm.normalize_obs(obs_row)
         act_torch, _ = model.predict(obs_norm, deterministic=True)
+        if is_3d_compat:
+            act_torch_4d = np.array([act_torch[0], act_torch[1], 0.0, act_torch[2]], dtype=np.float64)
+        else:
+            act_torch_4d = np.asarray(act_torch, dtype=np.float64)
         act_snap = snap.predict_raw_action(obs_row)
-        max_torch_diff = max(max_torch_diff, float(np.max(np.abs(act_torch - act_snap))))
+        max_torch_diff = max(max_torch_diff, float(np.max(np.abs(act_torch_4d - act_snap))))
+        if is_3d_compat:
+            max_dead_yaw_rate = max(max_dead_yaw_rate, abs(float(act_snap[2])))
         obs_mir = mirror_obs_v3_np(obs_row.astype(np.float64))
         act_mir = snap.predict_raw_action(obs_mir)
         max_z2_diff = max(max_z2_diff, float(np.max(np.abs(act_mir - act_snap * ACTION_V9_PARITY))))
@@ -817,18 +852,21 @@ def export_horizon_policy_snapshot(
             abs(h_b.rho_eso - h_exp.rho_eso),
             abs(h_b.delta_lead_s - h_exp.delta_lead_s),
         )
-    if max_torch_diff > 1e-5 or max_z2_diff > 1e-12 or max_composed_z2_diff > 1e-12:
+    if max_torch_diff > 1e-5 or max_z2_diff > 1e-12 or max_composed_z2_diff > 1e-12 or (is_3d_compat and max_dead_yaw_rate > 0.0):
         raise RuntimeError(
             f"Export check failed: torch_diff={max_torch_diff}, z2_diff={max_z2_diff}, "
-            f"composed_z2_diff={max_composed_z2_diff}"
+            f"composed_z2_diff={max_composed_z2_diff}, dead_yaw_rate={max_dead_yaw_rate}"
         )
-    return {
+    result = {
         "path": str(out_json),
         "sha256": snap.sha256,
         "max_torch_diff": max_torch_diff,
         "max_z2_diff": max_z2_diff,
         "max_composed_z2_diff": max_composed_z2_diff,
     }
+    if is_3d_compat:
+        result["max_dead_yaw_rate"] = max_dead_yaw_rate
+    return result
 
 
 def _sample_mismatch_hydro(base: HydroParams, bucket: str, rng: np.random.Generator) -> HydroParams:
@@ -883,6 +921,13 @@ class HorizonFusionEnv(gym.Env):
         corridor_hinge_weight: float = 0.0,
         corridor_hinge_thresh_m: float = 0.20,
         unused_yaw_rate_action_weight: float = 0.0,
+        drop_unused_yaw_rate: bool = False,
+        causal_reward_align: bool = False,
+        regime_reward_offsets: dict[tuple[str, str], float] | None = None,
+        hw_dr_prob: float = 0.0,
+        hw_dr_max_odom_delay_ticks: int = 1,
+        hw_dr_max_actuator_lag_s: float = 0.10,
+        hw_dr_thrust_scale_jitter: float = 0.05,
         max_consecutive_solver_failures: int | None = 5,
         **env_kwargs: Any,
     ) -> None:
@@ -899,6 +944,34 @@ class HorizonFusionEnv(gym.Env):
         self.max_consecutive_solver_failures = max_consecutive_solver_failures
 
         self.horizon_config = horizon_config or DEFAULT_HORIZON_V9_CONFIG
+        self.drop_unused_yaw_rate = bool(drop_unused_yaw_rate)
+        if self.drop_unused_yaw_rate and self.horizon_config.yaw_rate_consistency_mode != "derived_from_psi":
+            raise ValueError("drop_unused_yaw_rate requires yaw_rate_consistency_mode='derived_from_psi'")
+        self.causal_reward_align = bool(causal_reward_align)
+        self.hw_dr_prob = float(hw_dr_prob)
+        self.hw_dr_max_odom_delay_ticks = hw_dr_max_odom_delay_ticks
+        self.hw_dr_max_actuator_lag_s = float(hw_dr_max_actuator_lag_s)
+        self.hw_dr_thrust_scale_jitter = float(hw_dr_thrust_scale_jitter)
+        if not math.isfinite(self.hw_dr_prob) or not 0.0 <= self.hw_dr_prob <= 1.0:
+            raise ValueError("hw_dr_prob must be finite and in [0, 1]")
+        if isinstance(self.hw_dr_max_odom_delay_ticks, bool) or not isinstance(self.hw_dr_max_odom_delay_ticks, int) or self.hw_dr_max_odom_delay_ticks < 0:
+            raise ValueError("hw_dr_max_odom_delay_ticks must be a nonnegative int")
+        if not math.isfinite(self.hw_dr_max_actuator_lag_s) or self.hw_dr_max_actuator_lag_s < 0.0:
+            raise ValueError("hw_dr_max_actuator_lag_s must be finite and nonnegative")
+        if not math.isfinite(self.hw_dr_thrust_scale_jitter) or not 0.0 <= self.hw_dr_thrust_scale_jitter < 0.5:
+            raise ValueError("hw_dr_thrust_scale_jitter must be finite and in [0, 0.5)")
+        self._regime_reward_offsets: dict[tuple[str, str], float] = {}
+        if regime_reward_offsets is not None:
+            for key, val in regime_reward_offsets.items():
+                if isinstance(key, str) and "/" in key:
+                    pair = tuple(key.split("/", 1))
+                else:
+                    pair = (str(key[0]), str(key[1]))
+                fval = float(val)
+                if not math.isfinite(fval):
+                    raise ValueError(f"regime_reward_offsets[{key!r}] must be finite")
+                self._regime_reward_offsets[(str(pair[0]), str(pair[1]))] = fval
+
         self.corridor_hinge_weight = float(corridor_hinge_weight)
         self.corridor_hinge_thresh_m = float(corridor_hinge_thresh_m)
         self.unused_yaw_rate_action_weight = float(unused_yaw_rate_action_weight)
@@ -986,8 +1059,9 @@ class HorizonFusionEnv(gym.Env):
         if not math.isfinite(self.kinematic_consistency_weight) or self.kinematic_consistency_weight < 0.0:
             raise ValueError("kinematic_consistency_weight must be finite and nonnegative")
 
+        self._active_action_dim = ACTION_V9_3D_DIM if self.drop_unused_yaw_rate else ACTION_V9_DIM
         self.observation_space = spaces.Box(-np.inf, np.inf, (OBS_V3_DIM,), dtype=np.float32)
-        self.action_space = spaces.Box(-1.0, 1.0, (ACTION_V9_DIM,), dtype=np.float32)
+        self.action_space = spaces.Box(-1.0, 1.0, (self._active_action_dim,), dtype=np.float32)
 
         contract_doc = json.loads(self.contract_path.read_text(encoding="utf-8"))
         projection_mode = contract_doc.get("reference_projection_mode", "discrete_offset")
@@ -1038,7 +1112,15 @@ class HorizonFusionEnv(gym.Env):
         self._obs_kappas = np.zeros(1)
         self._kappa_preview = np.zeros(1)
         self._obs_prog_idx = 0
-        self._prev_action = np.zeros(ACTION_V9_DIM, dtype=np.float64)
+        self._prev_action = np.zeros(self._active_action_dim, dtype=np.float64)
+        self._cmd_tick = 0
+        self._pending_gp_transition: tuple[np.ndarray, np.ndarray, np.ndarray] | None = None
+        self._hw_active = False
+        self._hw_odom_delay_ticks = 0
+        self._hw_tau_t_s = 0.0
+        self._hw_thrust_scale = np.ones(2, dtype=np.float64)
+        self._hw_actuator_thrust = np.zeros(2, dtype=np.float64)
+        self._odom_history: deque[np.ndarray] = deque(maxlen=1)
         self._wrench = None
         self._noise = None
         self._regime: str | None = None
@@ -1102,12 +1184,37 @@ class HorizonFusionEnv(gym.Env):
         self._prev_obs = None
         self._prev_executed = np.zeros(2, dtype=np.float64)
         self._u_held = np.zeros(2, dtype=np.float64)
-        self._prev_action = np.zeros(ACTION_V9_DIM, dtype=np.float64)
+        self._prev_action = np.zeros(self._active_action_dim, dtype=np.float64)
+        self._cmd_tick = 0
+        self._pending_gp_transition = None
         self._episode_solver_failures = 0
         self._consecutive_solver_failures = 0
 
+        self._hw_active = False
+        self._hw_odom_delay_ticks = 0
+        self._hw_tau_t_s = 0.0
+        self._hw_thrust_scale = np.ones(2, dtype=np.float64)
+        self._hw_actuator_thrust = np.zeros(2, dtype=np.float64)
+        if self.hw_dr_prob > 0.0:
+            hw_rng = np.random.default_rng(int(ep_seed) + 31337)
+            if float(hw_rng.random()) < self.hw_dr_prob:
+                self._hw_active = True
+                if self.hw_dr_max_odom_delay_ticks > 0:
+                    # Emphasize 1-tick odom delay (~60%) when HW DR triggers.
+                    if self.hw_dr_max_odom_delay_ticks == 1:
+                        self._hw_odom_delay_ticks = int(hw_rng.random() < 0.6)
+                    else:
+                        self._hw_odom_delay_ticks = int(hw_rng.integers(0, self.hw_dr_max_odom_delay_ticks + 1))
+                if self.hw_dr_max_actuator_lag_s > 0.0:
+                    self._hw_tau_t_s = float(hw_rng.uniform(0.0, self.hw_dr_max_actuator_lag_s))
+                if self.hw_dr_thrust_scale_jitter > 0.0:
+                    self._hw_thrust_scale = 1.0 + hw_rng.uniform(
+                        -self.hw_dr_thrust_scale_jitter, self.hw_dr_thrust_scale_jitter, size=2,
+                    )
+        self._odom_history = deque(maxlen=self._hw_odom_delay_ticks + 1)
+
         self._wrench = ExternalWrenchProfile.from_preset(self._wrench_level, ep_seed)
-        self._noise = NavigationNoiseModel.from_preset(self._noise_level, ep_seed, base.max_steps + 2)
+        self._noise = NavigationNoiseModel.from_preset(self._noise_level, ep_seed, base.max_steps + 4)
 
         ref = base.reference
         self._obs_arcs, self._obs_kappas = reference_arcs_and_curvature(
@@ -1118,6 +1225,18 @@ class HorizonFusionEnv(gym.Env):
         self._x_obs = self._observe_plant()
         self._target_state = self.controller.predict_delayed_state(self._x_obs, self._u_held, self.dt)
         obs = self._build_obs(self._target_state, self._u_held)
+        if self.causal_reward_align:
+            # Advance the predetermined tick-0 free roll (u_held=0) without touching gp_trust
+            # so step(a_0) immediately observes the transition caused by a_0 (u_1).
+            base.state = self._step_plant(self._u_held, t0_s=0.0)
+            base.step_count += 1
+            base._update_progress()
+            e_ct_0, _ = base._ct_geometry()
+            base._last_e_ct = e_ct_0
+            base._episode_max_ct = max(base._episode_max_ct, abs(e_ct_0))
+            base.prev_thrust = self._u_held.copy()
+            x_obs_1 = self._observe_plant()
+            self._pending_gp_transition = (self._x_obs, self._u_held.copy(), x_obs_1)
         info = base._info(0.0)
         info.update(
             ds_prog=0.0,
@@ -1127,16 +1246,94 @@ class HorizonFusionEnv(gym.Env):
             wrench_level=self._wrench_level,
             noise_level=self._noise_level,
             beta_gp=float(self.gp_trust.beta_gp),
+            hw_dr_active=self._hw_active,
+            hw_odom_delay_ticks=self._hw_odom_delay_ticks,
+            hw_tau_t_s=self._hw_tau_t_s,
         )
         return obs, info
 
+    def _step_plant(self, u_cmd: np.ndarray, *, t0_s: float) -> np.ndarray:
+        from eval_robustness_ablation import forward_with_wrench
+
+        base = self._base
+        if not self._hw_active:
+            return forward_with_wrench(base.model, base.state, u_cmd, self._wrench, t0_s=t0_s)
+        target = self._hw_thrust_scale * u_cmd
+        if self._hw_tau_t_s <= 0.0:
+            return forward_with_wrench(base.model, base.state, target, self._wrench, t0_s=t0_s)
+        from eval_hardware_nonideal_sensitivity import forward_with_actuator_lag
+
+        state_next, act_next = forward_with_actuator_lag(
+            base.model, base.state, self._hw_actuator_thrust, target, self._hw_tau_t_s, self._wrench, t0_s,
+        )
+        self._hw_actuator_thrust = act_next
+        return state_next
+
     def _observe_plant(self) -> np.ndarray:
         base = self._base
+        if self._hw_odom_delay_ticks > 0:
+            self._odom_history.append(base.state.copy())
+            measured = self._odom_history[0]
+        else:
+            measured = base.state
         return (
-            base.state.copy()
+            measured.copy()
             if self._noise_level == "N0"
-            else self._noise.corrupt(base.state, base.step_count)
+            else self._noise.corrupt(measured, base.step_count)
         )
+
+    def _expand_action(self, action: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        a_active = np.clip(np.asarray(action, dtype=np.float64).reshape(self._active_action_dim), -1.0, 1.0)
+        if self.drop_unused_yaw_rate:
+            a_4d = np.array([a_active[0], a_active[1], 0.0, a_active[2]], dtype=np.float64)
+        else:
+            a_4d = a_active
+        return a_active, a_4d
+
+    def _compute_step_reward(
+        self,
+        *,
+        u_applied: np.ndarray,
+        ds_prog: float,
+        a_active: np.ndarray,
+        a_4d: np.ndarray,
+        solver_ok: bool,
+        mean_sq_dr: float,
+        terminated: bool,
+        reason: str,
+    ) -> tuple[float, float]:
+        base = self._base
+        ref = base.reference
+        reward = base._reward(u_applied, ds_prog)
+        i_p = base.prog_idx
+        v_ref_p = float(ref.v_ref[i_p])
+        surge_lag = max(0.0, v_ref_p - float(base.state[3]))
+        act_diff = a_active - self._prev_action
+        reward -= base.cost_params.reward_scale * (
+            self.action_smooth_weight * float(np.sum(np.square(act_diff)))
+            + self.surge_lag_weight * (surge_lag * surge_lag)
+        )
+        if self.corridor_hinge_weight > 0.0:
+            excess = max(0.0, abs(base._last_e_ct) - self.corridor_hinge_thresh_m)
+            reward -= base.cost_params.reward_scale * self.corridor_hinge_weight * excess**2
+        if (
+            not self.drop_unused_yaw_rate
+            and self.horizon_config.yaw_rate_consistency_mode == "derived_from_psi"
+            and self.unused_yaw_rate_action_weight > 0.0
+        ):
+            reward -= (
+                base.cost_params.reward_scale * self.unused_yaw_rate_action_weight * float(a_4d[2] * a_4d[2])
+            )
+        if not solver_ok:
+            reward -= 5.0
+        elif self.kinematic_consistency_weight > 0.0:
+            reward -= base.cost_params.reward_scale * self.kinematic_consistency_weight * mean_sq_dr
+        if terminated:
+            reward += base.success_bonus if reason == "success" else -base.failure_penalty
+        raw_reward = float(reward)
+        if self._regime_reward_offsets:
+            reward -= self._regime_reward_offsets.get((self._wrench_level, self._noise_level), 0.0)
+        return float(reward), raw_reward
 
     def _build_obs(self, state6: np.ndarray, anchor_u: np.ndarray) -> np.ndarray:
         base = self._base
@@ -1152,21 +1349,20 @@ class HorizonFusionEnv(gym.Env):
         )
 
     def step(self, action: np.ndarray):
-        from eval_robustness_ablation import forward_with_wrench
-
         base = self._base
-        a = np.clip(np.asarray(action, dtype=np.float64).reshape(ACTION_V9_DIM), -1.0, 1.0)
+        a_active, a_4d = self._expand_action(action)
         kappa_ahead = float(self._kappa_preview[self._obs_prog_idx])
         base_delta_psi, _, _ = analytic_d12_base(self._target_state, self.gp_trust, kappa_ahead)
-        horizon_act = action_v9_to_horizon(a, base_delta_psi=base_delta_psi, mode="d12_residual_4d")
+        horizon_act = action_v9_to_horizon(a_4d, base_delta_psi=base_delta_psi, mode="d12_residual_4d")
         ref = base.reference
         path = np.column_stack([ref.xs, ref.ys, ref.psis])
         profile = np.column_stack([ref.v_ref, np.zeros_like(ref.v_ref), ref.r_ref, ref.t])
-        tick = int(base.step_count)
+        tick = self._cmd_tick if self.causal_reward_align else int(base.step_count)
         tick_shift = 0 if self._prev_cmd_tick is None else tick - self._prev_cmd_tick
         u_held = self._u_held.copy()
 
         solver_ok = True
+        diag: dict[str, Any] = {}
         try:
             u0, diag = self.controller.step(
                 self._target_state, path, profile, u_held, (0.0, 0.0), 0.0,
@@ -1196,63 +1392,101 @@ class HorizonFusionEnv(gym.Env):
         else:
             self._consecutive_solver_failures = 0
 
-        # Execute the 1-tick held thrust on the plant to match closed-loop NMPC timing.
-        base.state = forward_with_wrench(base.model, base.state, u_held, self._wrench, t0_s=tick * self.dt)
-        base.step_count += 1
-        prev_s = base.traveled_s
-        base._update_progress()
-        ds_prog = base.traveled_s - prev_s
-
-        reward = base._reward(u_held, ds_prog)
-        i_p = base.prog_idx
-        v_ref_p = float(ref.v_ref[i_p])
-        surge_lag = max(0.0, v_ref_p - float(base.state[3]))
-        act_diff = a - self._prev_action
-        reward -= base.cost_params.reward_scale * (
-            self.action_smooth_weight * float(np.sum(np.square(act_diff)))
-            + self.surge_lag_weight * (surge_lag * surge_lag)
-        )
-        if self.corridor_hinge_weight > 0.0:
-            excess = max(0.0, abs(base._last_e_ct) - self.corridor_hinge_thresh_m)
-            reward -= base.cost_params.reward_scale * self.corridor_hinge_weight * excess**2
-        if (self.horizon_config.yaw_rate_consistency_mode == "derived_from_psi"
-                and self.unused_yaw_rate_action_weight > 0.0):
-            reward -= (
-                base.cost_params.reward_scale * self.unused_yaw_rate_action_weight * float(a[2] * a[2])
-            )
-        if not solver_ok:
-            reward -= 5.0
-        elif self.kinematic_consistency_weight > 0.0:
+        mean_sq_dr = 0.0
+        if solver_ok and self.kinematic_consistency_weight > 0.0:
             command_ref = diag["reference"]
             # The solver reference uses its fixed horizon step, even if the plant step differs.
             delta_r = command_ref[5, :-1] - kinematic_yaw_rates(command_ref[2], DT)
             mean_sq_dr = float(np.mean(np.square(delta_r)))
-            reward -= base.cost_params.reward_scale * self.kinematic_consistency_weight * mean_sq_dr
 
-        base._episode_max_ct = max(base._episode_max_ct, abs(base._last_e_ct))
-        terminated, truncated, reason = base._check_done()
-        if terminated:
-            reward += base.success_bonus if reason == "success" else -base.failure_penalty
-        base.prev_thrust = u_held
-        self._prev_action = a
+        if self.causal_reward_align:
+            self._cmd_tick = tick + 1
+            assert self._pending_gp_transition is not None
+            prev_obs, u_prev_exec, x_obs_curr = self._pending_gp_transition
+            gp_h1 = self.controller.observer_gp_residual(prev_obs, u_prev_exec)
+            if not self.gp_trust.update(prev_obs, u_prev_exec, x_obs_curr, gp_h1, self.dt):
+                self.gp_trust.reset()
+            self._prev_obs = prev_obs
+            self._prev_executed = u_prev_exec
+            self._x_obs = x_obs_curr
+            self._u_held = u_next
+            self._target_state = self.controller.predict_delayed_state(self._x_obs, self._u_held, self.dt)
+            obs = self._build_obs(self._target_state, self._u_held)
 
-        prev_obs = self._x_obs
-        x_obs_next = self._observe_plant()
-        gp_h1 = self.controller.observer_gp_residual(prev_obs, u_held)
-        if not self.gp_trust.update(prev_obs, u_held, x_obs_next, gp_h1, self.dt):
-            self.gp_trust.reset()
-        self._prev_obs = prev_obs
-        self._prev_executed = u_held
-        self._x_obs = x_obs_next
-        self._u_held = u_next
-        self._target_state = self.controller.predict_delayed_state(self._x_obs, self._u_held, self.dt)
+            plant_tick = int(base.step_count)
+            base.state = self._step_plant(u_next, t0_s=plant_tick * self.dt)
+            base.step_count += 1
+            prev_s = base.traveled_s
+            base._update_progress()
+            ds_prog = base.traveled_s - prev_s
+            x_obs_after = self._observe_plant()
+            self._pending_gp_transition = (x_obs_curr, u_next.copy(), x_obs_after)
 
-        obs = self._build_obs(self._target_state, self._u_held)
+            u_applied = u_next
+            # Compute _last_e_ct via _reward before updating _episode_max_ct and checking done.
+            reward, raw_reward = self._compute_step_reward(
+                u_applied=u_applied,
+                ds_prog=ds_prog,
+                a_active=a_active,
+                a_4d=a_4d,
+                solver_ok=solver_ok,
+                mean_sq_dr=mean_sq_dr,
+                terminated=False,
+                reason="",
+            )
+            base._episode_max_ct = max(base._episode_max_ct, abs(base._last_e_ct))
+            terminated, truncated, reason = base._check_done()
+            if terminated:
+                bonus = base.success_bonus if reason == "success" else -base.failure_penalty
+                reward += bonus
+                raw_reward += bonus
+            base.prev_thrust = u_applied.copy()
+            self._prev_action = a_active
+        else:
+            # Execute the 1-tick held thrust on the plant to match closed-loop NMPC timing.
+            base.state = self._step_plant(u_held, t0_s=tick * self.dt)
+            base.step_count += 1
+            prev_s = base.traveled_s
+            base._update_progress()
+            ds_prog = base.traveled_s - prev_s
+
+            u_applied = u_held
+            reward, raw_reward = self._compute_step_reward(
+                u_applied=u_applied,
+                ds_prog=ds_prog,
+                a_active=a_active,
+                a_4d=a_4d,
+                solver_ok=solver_ok,
+                mean_sq_dr=mean_sq_dr,
+                terminated=False,
+                reason="",
+            )
+            base._episode_max_ct = max(base._episode_max_ct, abs(base._last_e_ct))
+            terminated, truncated, reason = base._check_done()
+            if terminated:
+                bonus = base.success_bonus if reason == "success" else -base.failure_penalty
+                reward += bonus
+                raw_reward += bonus
+            base.prev_thrust = u_held
+            self._prev_action = a_active
+
+            prev_obs = self._x_obs
+            x_obs_next = self._observe_plant()
+            gp_h1 = self.controller.observer_gp_residual(prev_obs, u_held)
+            if not self.gp_trust.update(prev_obs, u_held, x_obs_next, gp_h1, self.dt):
+                self.gp_trust.reset()
+            self._prev_obs = prev_obs
+            self._prev_executed = u_held
+            self._x_obs = x_obs_next
+            self._u_held = u_next
+            self._target_state = self.controller.predict_delayed_state(self._x_obs, self._u_held, self.dt)
+            obs = self._build_obs(self._target_state, self._u_held)
+
         info = base._info(ds_prog, reason=reason)
         info.update(
-            applied_thrust=u_held.copy(),
+            applied_thrust=u_applied.copy(),
             queued_thrust=u_next.copy(),
-            action_v9=a.copy(),
+            action_v9=a_4d.copy(),
             base_delta_psi=float(base_delta_psi),
             kappa_ahead=float(kappa_ahead),
             horizon_action=asdict(horizon_act),
@@ -1263,6 +1497,10 @@ class HorizonFusionEnv(gym.Env):
             regime=self._regime,
             wrench_level=self._wrench_level,
             noise_level=self._noise_level,
+            raw_reward=raw_reward,
+            hw_dr_active=self._hw_active,
+            hw_odom_delay_ticks=self._hw_odom_delay_ticks,
+            hw_tau_t_s=self._hw_tau_t_s,
             solver_ok=solver_ok,
             solver_failures=self._episode_solver_failures,
         )

@@ -32,7 +32,7 @@ from stable_baselines3.common.vec_env import DummyVecEnv, SubprocVecEnv, VecNorm
 
 from calibrate_phase_b import E2_V2
 from closed_loop_metrics import sha256_file
-from eval_robustness_ablation import GP_POOLED
+from eval_robustness_ablation import GP_POOLED, REGIMES
 import fusion_controller
 import horizon_ppo_v9
 from fusion_controller import YAW_RATE_CONSISTENCY_MODES
@@ -131,6 +131,7 @@ def _evaluate_horizon_schedule(
     eval_env.env_method("reset_eval_cycle")
     obs = eval_env.reset()
     dt_s = float(eval_env.get_attr("dt", indices=0)[0])
+    act_dim = int(eval_env.action_space.shape[0])
     ep_rews: list[float] = []
     ep_ctes_mm: list[float] = []
     ep_peaks_mm: list[float] = []
@@ -138,6 +139,10 @@ def _evaluate_horizon_schedule(
     ep_progs_m: list[float] = []
     ep_lens: list[int] = []
     ep_succs: list[bool] = []
+    pair_step_rew_sum: dict[tuple[str, str], float] = {}
+    pair_step_counts: dict[tuple[str, str], int] = {}
+    wrench_step_rew_sum: dict[str, float] = {}
+    wrench_step_counts: dict[str, int] = {}
     cur_rew = 0.0
     cur_ct2: list[float] = []
     cur_peak_m = 0.0
@@ -146,12 +151,20 @@ def _evaluate_horizon_schedule(
     solver_failures = 0
     while len(ep_rews) < n_episodes:
         if model is None:
-            actions = np.zeros((eval_env.num_envs, ACTION_V9_DIM), dtype=np.float32)
+            actions = np.zeros((eval_env.num_envs, act_dim), dtype=np.float32)
         else:
             actions, _ = model.predict(obs, deterministic=True)
         obs, rewards, dones, infos = eval_env.step(actions)
         info = infos[0]
-        cur_rew += float(rewards[0])
+        r_step = float(rewards[0])
+        cur_rew += r_step
+        w_lvl = str(info.get("wrench_level", "W0"))
+        n_lvl = str(info.get("noise_level", "N0"))
+        pair = (w_lvl, n_lvl)
+        pair_step_rew_sum[pair] = pair_step_rew_sum.get(pair, 0.0) + r_step
+        pair_step_counts[pair] = pair_step_counts.get(pair, 0) + 1
+        wrench_step_rew_sum[w_lvl] = wrench_step_rew_sum.get(w_lvl, 0.0) + r_step
+        wrench_step_counts[w_lvl] = wrench_step_counts.get(w_lvl, 0) + 1
         abs_ct_m = abs(float(info["e_ct"]))
         cur_ct2.append(abs_ct_m**2)
         cur_peak_m = max(cur_peak_m, abs_ct_m)
@@ -171,9 +184,22 @@ def _evaluate_horizon_schedule(
             cur_peak_m = 0.0
             cur_exceed_count = 0
             cur_len = 0
+    total_steps_eval = sum(pair_step_counts.values())
+    overall_step_rew = sum(pair_step_rew_sum.values()) / max(1, total_steps_eval)
+    wrench_mean = {
+        w: wrench_step_rew_sum[w] / max(1, wrench_step_counts[w])
+        for w in wrench_step_rew_sum
+    }
+    pair_mean = {
+        f"{w}/{n}": pair_step_rew_sum[(w, n)] / max(1, pair_step_counts[(w, n)])
+        for (w, n) in pair_step_rew_sum
+    }
     return {
         "mean_reward": float(np.mean(ep_rews)),
         "std_reward": float(np.std(ep_rews)),
+        "mean_step_reward": float(overall_step_rew),
+        "wrench_mean_step_reward": wrench_mean,
+        "pair_mean_step_reward": pair_mean,
         "mean_cte_mm": float(np.mean(ep_ctes_mm)),
         "peak_cte_p95_mm": float(np.percentile(ep_peaks_mm, 95)),
         "peak_cte_max_mm": float(np.max(ep_peaks_mm)),
@@ -183,6 +209,23 @@ def _evaluate_horizon_schedule(
         "success_rate": float(np.mean(ep_succs)),
         "solver_failures": solver_failures,
     }
+
+
+def build_regime_reward_offsets(d12_eval: dict) -> dict[tuple[str, str], float]:
+    """Build per-(wrench, noise) constant step-reward offsets from the D12 baseline eval."""
+    overall = float(d12_eval.get("mean_step_reward", 0.0))
+    wrench_mean = dict(d12_eval.get("wrench_mean_step_reward") or {})
+    pair_mean = dict(d12_eval.get("pair_mean_step_reward") or {})
+    offsets: dict[tuple[str, str], float] = {}
+    for w_lvl, n_lvl in REGIMES.values():
+        key = f"{w_lvl}/{n_lvl}"
+        if key in pair_mean:
+            offsets[(w_lvl, n_lvl)] = float(pair_mean[key])
+        elif w_lvl in wrench_mean:
+            offsets[(w_lvl, n_lvl)] = float(wrench_mean[w_lvl])
+        else:
+            offsets[(w_lvl, n_lvl)] = overall
+    return offsets
 
 
 class SyncVecNormalizeHorizonEvalCallback(BaseCallback):
@@ -202,6 +245,11 @@ class SyncVecNormalizeHorizonEvalCallback(BaseCallback):
         d12_eval_cte_mm: float,
         d12_eval_peak_p95_mm: float,
         min_eval_prog_m: float,
+        total_steps: int = 0,
+        min_best_save_steps: int = 0,
+        log_std_max_start: float | None = None,
+        log_std_max_end: float | None = None,
+        log_std_min: float = -3.0,
         verbose: int = 1,
     ) -> None:
         super().__init__(verbose=verbose)
@@ -216,6 +264,11 @@ class SyncVecNormalizeHorizonEvalCallback(BaseCallback):
         self.d12_eval_cte_mm = float(d12_eval_cte_mm)
         self.d12_eval_peak_p95_mm = float(d12_eval_peak_p95_mm)
         self.min_eval_prog_m = float(min_eval_prog_m)
+        self.total_steps = int(total_steps)
+        self.min_best_save_steps = int(min_best_save_steps)
+        self.log_std_max_start = None if log_std_max_start is None else float(log_std_max_start)
+        self.log_std_max_end = None if log_std_max_end is None else float(log_std_max_end)
+        self.log_std_min = float(log_std_min)
         self.best_mean_reward = -math.inf
         self.best_eval_cte_mm = math.inf
         self.best_balanced_cte_mm = math.inf
@@ -223,10 +276,27 @@ class SyncVecNormalizeHorizonEvalCallback(BaseCallback):
         self.eval_history: list[dict] = []
         self._eval_pending = False
 
+    def _clamp_log_std(self) -> None:
+        if (
+            self.log_std_max_start is None
+            or self.log_std_max_end is None
+            or self.total_steps <= 0
+            or not hasattr(self.model.policy, "log_std")
+        ):
+            return
+        frac = min(1.0, max(0.0, float(self.num_timesteps) / float(self.total_steps)))
+        cap = self.log_std_max_start + frac * (self.log_std_max_end - self.log_std_max_start)
+        with torch.no_grad():
+            self.model.policy.log_std.clamp_(min=self.log_std_min, max=cap)
+        self.logger.record("train/log_std_cap", float(cap))
+
     def _save_bundle(self, target_dir: Path) -> None:
         target_dir.mkdir(parents=True, exist_ok=True)
         self.model.save(target_dir / "best_model.zip")
         self._train_env_ref.save(target_dir / "vecnormalize.pkl")
+
+    def _on_training_start(self) -> None:
+        self._clamp_log_std()
 
     def _on_step(self) -> bool:
         if self.eval_freq <= 0 or self.n_calls % self.eval_freq != 0:
@@ -239,11 +309,13 @@ class SyncVecNormalizeHorizonEvalCallback(BaseCallback):
         return True
 
     def _on_rollout_start(self) -> None:
+        self._clamp_log_std()
         if self._eval_pending:
             self._eval_pending = False
             self._evaluate()
 
     def _on_training_end(self) -> None:
+        self._clamp_log_std()
         if self._eval_pending:
             self._eval_pending = False
             self._evaluate()
@@ -259,8 +331,13 @@ class SyncVecNormalizeHorizonEvalCallback(BaseCallback):
         mean_prog = stats["mean_prog_m"]
         peak_p95 = stats["peak_cte_p95_mm"]
         self.last_mean_reward = mean_rew
+        policy_std = (
+            torch.exp(self.model.policy.log_std).detach().cpu().numpy().astype(float).tolist()
+            if hasattr(self.model.policy, "log_std")
+            else []
+        )
 
-        entry = {"timesteps": int(self.num_timesteps), **stats}
+        entry = {"timesteps": int(self.num_timesteps), "policy_std": policy_std, **stats}
         self.eval_history.append(entry)
         self.log_path.mkdir(parents=True, exist_ok=True)
         (self.log_path / "eval_history.json").write_text(
@@ -275,8 +352,11 @@ class SyncVecNormalizeHorizonEvalCallback(BaseCallback):
         self.logger.record("eval/mean_prog_m", mean_prog)
         self.logger.record("eval/mean_ep_length", stats["mean_ep_length"])
         self.logger.record("eval/success_rate", stats["success_rate"])
+        if policy_std:
+            self.logger.record("eval/policy_std_mean", float(np.mean(policy_std)))
         self.logger.dump(self.num_timesteps)
 
+        std_str = f" std={float(np.mean(policy_std)):.3f}" if policy_std else ""
         print(
             f"Eval num_timesteps={self.num_timesteps} eval_cte_mm={mean_cte:.3f} "
             f"(vs D12={mean_cte - self.d12_eval_cte_mm:+.3f}) eval_prog_m={mean_prog:.2f} "
@@ -284,9 +364,16 @@ class SyncVecNormalizeHorizonEvalCallback(BaseCallback):
             f"peak_cte_p95_mm={peak_p95:.3f} (limit={self.d12_eval_peak_p95_mm + 5.0:.3f}) "
             f"peak_cte_max_mm={stats['peak_cte_max_mm']:.3f} "
             f"mean_cte_exceed_s_030={stats['mean_cte_exceed_s_030']:.3f} "
-            f"success_rate={stats['success_rate']:.4f}",
+            f"success_rate={stats['success_rate']:.4f}{std_str}",
             flush=True,
         )
+
+        save_allowed = (
+            self.num_timesteps >= self.min_best_save_steps
+            or (self.total_steps > 0 and self.num_timesteps >= self.total_steps)
+        )
+        if not save_allowed:
+            return
 
         if mean_rew > self.best_mean_reward:
             self.best_mean_reward = mean_rew
@@ -344,7 +431,10 @@ def train_seed(
     clip_range: float = 0.20,
     ent_coef: float = 0.0015,
     log_std_init: float = -0.8,
+    log_std_max_end: float | None = None,
+    log_std_min: float = -3.0,
     eval_freq_steps: int = 32_768,
+    min_best_save_steps: int = 0,
     n_eval_episodes: int = 27,
     device: str = "cuda",
     out_root: Path | None = None,
@@ -353,6 +443,13 @@ def train_seed(
     corridor_hinge_weight: float = 0.0,
     corridor_hinge_thresh_m: float = 0.20,
     unused_yaw_rate_action_weight: float = 0.0,
+    drop_unused_yaw_rate: bool = False,
+    causal_reward_align: bool = False,
+    center_regime_rewards: bool = False,
+    hw_dr_prob: float = 0.0,
+    hw_dr_max_odom_delay_ticks: int = 1,
+    hw_dr_max_actuator_lag_s: float = 0.10,
+    hw_dr_thrust_scale_jitter: float = 0.05,
     decouple_path_tangent: bool = True,
     solver_lib: str | None = None,
 ) -> dict:
@@ -365,11 +462,14 @@ def train_seed(
         yaw_rate_consistency_mode=yaw_rate_consistency_mode,
         max_yaw_rate_inconsistency_radps=max_yaw_rate_inconsistency_radps,
     )
-    env_options = dict(
+    eval_env_options = dict(
         horizon_config=horizon_config,
         corridor_hinge_weight=corridor_hinge_weight,
         corridor_hinge_thresh_m=corridor_hinge_thresh_m,
         unused_yaw_rate_action_weight=unused_yaw_rate_action_weight,
+        drop_unused_yaw_rate=drop_unused_yaw_rate,
+        causal_reward_align=False,
+        hw_dr_prob=0.0,
         decouple_path_tangent=decouple_path_tangent,
         solver_lib=solver_lib,
     )
@@ -387,8 +487,11 @@ def train_seed(
     resolved_device = "cuda" if device == "cuda" and torch.cuda.is_available() else "cpu"
     print(
         f"device={resolved_device} run_prefix={run_prefix} seed={seed} "
-        f"n_envs={n_envs} total_steps={total_steps} lr={learning_rate} "
-        f"ent_coef={ent_coef} log_std_init={log_std_init}",
+        f"n_envs={n_envs} n_steps={n_steps} batch_size={batch_size} n_epochs={n_epochs} "
+        f"total_steps={total_steps} lr={learning_rate} "
+        f"ent_coef={ent_coef} log_std_init={log_std_init} log_std_max_end={log_std_max_end} "
+        f"drop_unused_yaw_rate={drop_unused_yaw_rate} causal_reward_align={causal_reward_align} "
+        f"center_regime_rewards={center_regime_rewards} hw_dr_prob={hw_dr_prob}",
         flush=True,
     )
     print(
@@ -396,12 +499,13 @@ def train_seed(
         flush=True,
     )
 
+    regime_offsets: dict[tuple[str, str], float] | None = None
     with ExitStack() as envs:
         eval_seed = 900_000 + seed * 100
         eval_schedule = build_deterministic_eval_schedule(eval_seed, n_episodes=n_eval_episodes)
         raw_eval = DummyVecEnv([
             make_horizon_env(
-                eval_seed, rank=0, eval_schedule=eval_schedule, contract_path=contract_path, **env_options,
+                eval_seed, rank=0, eval_schedule=eval_schedule, contract_path=contract_path, **eval_env_options,
             ),
         ])
         envs.callback(raw_eval.close)
@@ -416,16 +520,33 @@ def train_seed(
                 f"D12 baseline evaluation recorded {d12_eval['solver_failures']} solver failures "
                 f"with {native_solver_path}"
             )
+        if center_regime_rewards:
+            regime_offsets = build_regime_reward_offsets(d12_eval)
+            print(
+                f"Regime step-reward offsets (from D12 eval): "
+                f"{ {f'{w}/{n}': round(v, 4) for (w, n), v in regime_offsets.items()} }",
+                flush=True,
+            )
         min_eval_prog_m = float(d12_eval["mean_prog_m"] - 0.35)
+        act_label = "3-D" if drop_unused_yaw_rate else "4-D"
         print(
-            f"D12 4-D eval baseline ({n_eval_episodes} eps): cte={d12_eval['mean_cte_mm']:.3f}mm "
+            f"D12 {act_label} eval baseline ({n_eval_episodes} eps): cte={d12_eval['mean_cte_mm']:.3f}mm "
             f"prog={d12_eval['mean_prog_m']:.2f}m (min_eval_prog_m={min_eval_prog_m:.2f}m) "
             f"rew={d12_eval['mean_reward']:.2f} peak_cte_p95_mm={d12_eval['peak_cte_p95_mm']:.3f}",
             flush=True,
         )
 
+        train_env_options = dict(
+            eval_env_options,
+            causal_reward_align=causal_reward_align,
+            regime_reward_offsets=regime_offsets,
+            hw_dr_prob=hw_dr_prob,
+            hw_dr_max_odom_delay_ticks=hw_dr_max_odom_delay_ticks,
+            hw_dr_max_actuator_lag_s=hw_dr_max_actuator_lag_s,
+            hw_dr_thrust_scale_jitter=hw_dr_thrust_scale_jitter,
+        )
         train_fns = [
-            make_horizon_env(seed, rank=i, contract_path=contract_path, **env_options)
+            make_horizon_env(seed, rank=i, contract_path=contract_path, **train_env_options)
             for i in range(n_envs)
         ]
         raw_train = SubprocVecEnv(train_fns, start_method="spawn") if n_envs > 1 else DummyVecEnv(train_fns)
@@ -444,6 +565,11 @@ def train_seed(
             d12_eval_cte_mm=d12_eval["mean_cte_mm"],
             d12_eval_peak_p95_mm=d12_eval["peak_cte_p95_mm"],
             min_eval_prog_m=min_eval_prog_m,
+            total_steps=total_steps,
+            min_best_save_steps=min_best_save_steps,
+            log_std_max_start=(log_std_init if log_std_max_end is not None else None),
+            log_std_max_end=log_std_max_end,
+            log_std_min=log_std_min,
             verbose=1,
         )
 
@@ -503,6 +629,14 @@ def train_seed(
         "contract_lead_s": contract_lead_s,
         "native_solver": native_solver,
         "total_steps": total_steps,
+        "n_envs": n_envs,
+        "n_steps": n_steps,
+        "batch_size": batch_size,
+        "n_epochs": n_epochs,
+        "ent_coef": ent_coef,
+        "log_std_init": log_std_init,
+        "log_std_max_end": log_std_max_end,
+        "min_best_save_steps": min_best_save_steps,
         "wall_time_s": round(time.monotonic() - t0, 2),
         "d12_eval_cte_mm": d12_eval["mean_cte_mm"],
         "d12_eval_peak_p95_mm": d12_eval["peak_cte_p95_mm"],
@@ -515,9 +649,22 @@ def train_seed(
         "corridor_hinge_weight": corridor_hinge_weight,
         "corridor_hinge_thresh_m": corridor_hinge_thresh_m,
         "unused_yaw_rate_action_weight": unused_yaw_rate_action_weight,
+        "drop_unused_yaw_rate": drop_unused_yaw_rate,
+        "causal_reward_align": causal_reward_align,
+        "center_regime_rewards": center_regime_rewards,
+        "regime_reward_offsets": (
+            {f"{w}/{n}": v for (w, n), v in regime_offsets.items()} if regime_offsets else None
+        ),
+        "hw_dr_prob": hw_dr_prob,
+        "hw_dr_max_odom_delay_ticks": hw_dr_max_odom_delay_ticks,
+        "hw_dr_max_actuator_lag_s": hw_dr_max_actuator_lag_s,
+        "hw_dr_thrust_scale_jitter": hw_dr_thrust_scale_jitter,
         "decouple_path_tangent": decouple_path_tangent,
         "best_mean_reward": float(callback.best_mean_reward) if math.isfinite(callback.best_mean_reward) else None,
         "best_eval_cte_mm": float(callback.best_eval_cte_mm) if math.isfinite(callback.best_eval_cte_mm) else None,
+        "best_balanced_eval_cte_mm": (
+            float(callback.best_balanced_cte_mm) if math.isfinite(callback.best_balanced_cte_mm) else None
+        ),
         "eval_history": callback.eval_history,
         "best_snapshot": best_export,
         "best_cte_snapshot": best_cte_export,
@@ -537,10 +684,16 @@ def main() -> int:
     parser.add_argument("--solver-lib", help="Path to libusv_acados_backend.so")
     parser.add_argument("--total-steps", type=int, default=393_216)
     parser.add_argument("--n-envs", type=int, default=16)
+    parser.add_argument("--n-steps", type=int, default=512)
+    parser.add_argument("--batch-size", type=int, default=1024)
+    parser.add_argument("--n-epochs", type=int, default=10)
     parser.add_argument("--learning-rate", type=float, default=3.0e-4)
     parser.add_argument("--ent-coef", type=float, default=0.0015)
     parser.add_argument("--log-std-init", type=float, default=-0.8)
+    parser.add_argument("--log-std-max-end", type=float, default=None)
+    parser.add_argument("--log-std-min", type=float, default=-3.0)
     parser.add_argument("--eval-freq-steps", type=int, default=32_768)
+    parser.add_argument("--min-best-save-steps", type=int, default=0)
     parser.add_argument("--n-eval-episodes", type=int, default=27)
     parser.add_argument("--device", default="cuda")
     parser.add_argument("--out-root", type=Path, default=None)
@@ -549,6 +702,13 @@ def main() -> int:
     parser.add_argument("--corridor-hinge-weight", type=float, default=0.0)
     parser.add_argument("--corridor-hinge-thresh-m", type=float, default=0.20)
     parser.add_argument("--unused-yaw-rate-action-weight", type=float, default=0.0)
+    parser.add_argument("--drop-unused-yaw-rate", action=argparse.BooleanOptionalAction, default=False)
+    parser.add_argument("--causal-reward-align", action=argparse.BooleanOptionalAction, default=False)
+    parser.add_argument("--center-regime-rewards", action=argparse.BooleanOptionalAction, default=False)
+    parser.add_argument("--hw-dr-prob", type=float, default=0.0)
+    parser.add_argument("--hw-dr-max-odom-delay-ticks", type=int, default=1)
+    parser.add_argument("--hw-dr-max-actuator-lag-s", type=float, default=0.10)
+    parser.add_argument("--hw-dr-thrust-scale-jitter", type=float, default=0.05)
     parser.add_argument("--decouple-path-tangent", action=argparse.BooleanOptionalAction, default=True)
     args = parser.parse_args()
     train_seed(
@@ -558,10 +718,16 @@ def main() -> int:
         solver_lib=args.solver_lib,
         total_steps=args.total_steps,
         n_envs=args.n_envs,
+        n_steps=args.n_steps,
+        batch_size=args.batch_size,
+        n_epochs=args.n_epochs,
         learning_rate=args.learning_rate,
         ent_coef=args.ent_coef,
         log_std_init=args.log_std_init,
+        log_std_max_end=args.log_std_max_end,
+        log_std_min=args.log_std_min,
         eval_freq_steps=args.eval_freq_steps,
+        min_best_save_steps=args.min_best_save_steps,
         n_eval_episodes=args.n_eval_episodes,
         device=args.device,
         out_root=args.out_root,
@@ -570,6 +736,13 @@ def main() -> int:
         corridor_hinge_weight=args.corridor_hinge_weight,
         corridor_hinge_thresh_m=args.corridor_hinge_thresh_m,
         unused_yaw_rate_action_weight=args.unused_yaw_rate_action_weight,
+        drop_unused_yaw_rate=args.drop_unused_yaw_rate,
+        causal_reward_align=args.causal_reward_align,
+        center_regime_rewards=args.center_regime_rewards,
+        hw_dr_prob=args.hw_dr_prob,
+        hw_dr_max_odom_delay_ticks=args.hw_dr_max_odom_delay_ticks,
+        hw_dr_max_actuator_lag_s=args.hw_dr_max_actuator_lag_s,
+        hw_dr_thrust_scale_jitter=args.hw_dr_thrust_scale_jitter,
         decouple_path_tangent=args.decouple_path_tangent,
     )
     return 0

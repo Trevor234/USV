@@ -1052,3 +1052,233 @@ def test_cpp_horizon_policy_parity_and_z2_symmetry(tmp_path, yaw_rate_mode, dt):
         py_out = _add_dob_residual(None, np.asarray(r_in, dtype=np.float64), dob_py, 0.42, 0.2, 0.98 ** k)
         max_eso_diff = max(max_eso_diff, float(np.max(np.abs(np.asarray(c_out) - py_out))))
     assert max_eso_diff <= 1e-12
+
+
+def test_drop_unused_yaw_rate_3d_train_4d_export_and_cpp_cli_parity(tmp_path):
+    from horizon_ppo_v9 import ACTION_V9_3D_DIM, ACTION_V9_3D_PARITY
+
+    with pytest.raises(ValueError, match="drop_unused_yaw_rate"):
+        HorizonFusionEnv(
+            contract_path=CONTRACT, gp_snapshot=GP_POOLED,
+            horizon_config=replace(DEFAULT_HORIZON_V9_CONFIG, yaw_rate_consistency_mode="legacy"),
+            drop_unused_yaw_rate=True,
+        )
+
+    cfg_2a = replace(DEFAULT_HORIZON_V9_CONFIG, yaw_rate_consistency_mode="derived_from_psi")
+    env = DummyVecEnv([
+        lambda: HorizonFusionEnv(
+            contract_path=CONTRACT, gp_snapshot=GP_POOLED,
+            maneuver_seconds=10.0, wrench_levels=("W0",), noise_levels=("N0",),
+            mismatch_buckets=("nominal",), horizon_config=cfg_2a,
+            drop_unused_yaw_rate=True,
+        )
+    ])
+    vn = SymmetricVecNormalizeV3(env, norm_obs=True, norm_reward=True, clip_obs=10.0)
+    try:
+        assert vn.action_space.shape == (ACTION_V9_3D_DIM,)
+        model = PPO(
+            EquivariantHorizonPolicy, vn, n_steps=8, batch_size=8, n_epochs=2,
+            seed=19, device="cpu",
+            policy_kwargs={"net_arch": {"pi": [32, 32], "vf": [32, 32]}, "activation_fn": torch.nn.Tanh},
+        )
+        model.learn(total_timesteps=8)
+
+        obs = vn.reset()
+        mir_obs = mirror_obs_v3_np(obs)
+        with torch.no_grad():
+            m_obs, v_obs, _ = model.policy(torch.as_tensor(obs), deterministic=True)
+            m_mir, v_mir, _ = model.policy(torch.as_tensor(mir_obs), deterministic=True)
+        torch.testing.assert_close(m_mir, m_obs * torch.tensor(ACTION_V9_3D_PARITY), atol=1e-6, rtol=1e-6)
+        torch.testing.assert_close(v_mir, v_obs, atol=1e-6, rtol=1e-6)
+
+        snap_path = tmp_path / "horizon_policy_3d_compat.json"
+        meta = export_horizon_policy_snapshot(model, vn, snap_path, horizon_config=cfg_2a)
+        assert meta["max_dead_yaw_rate"] == 0.0
+        assert meta["max_torch_diff"] < 1e-5
+        assert meta["max_z2_diff"] < 1e-12
+        assert meta["max_composed_z2_diff"] < 1e-12
+
+        snap = HorizonPolicySnapshot.from_json(snap_path)
+        assert snap.action_dim == ACTION_V9_DIM
+        assert snap.mode == "d12_residual_4d"
+
+        # Verify bit-accurate drop-in loading by the already-compiled C++ CLI binary (zero C++ changes).
+        root = Path(__file__).resolve().parents[3]
+        install = Path(os.environ.get("USV_SCHEME_A_INSTALL_BASE", root / "install/scheme_a"))
+        cli = install / "usv_research_safety_cpp/lib/usv_research_safety_cpp/p1_horizon_policy_eval_cli"
+        assert cli.is_file(), f"Missing Release CLI binary: {cli}"
+
+        xs, ys, psis, kappas, vs, rs, arcs = _sample_path()
+        path_xypsi = np.column_stack([xs, ys, psis])
+        prof_rows = np.column_stack([vs, np.zeros_like(xs), rs, np.arange(len(xs)) * 0.2])
+        state6 = np.array([1.0, 0.12, 0.08, 0.62, -0.02, 0.03], dtype=np.float64)
+        prev_u = np.array([4.0, 4.5], dtype=np.float64)
+        gp_res = np.array([0.01, -0.01, 0.005], dtype=np.float64)
+        gate = DualHypothesisGpTrustGate(HydroParams(), LOCKED_WF_ESO_CONFIG, C02_TRUST_CONFIG)
+        obs_56 = compose_observation_v3(state6, xs, ys, psis, kappas, vs, rs, arcs, 2, prev_u, gate, gp_res)
+        py_raw = snap.predict_raw_action(obs_56)
+        assert py_raw[2] == 0.0
+
+        req = {
+            "snapshot_file": str(snap_path),
+            "expected_sha256": snap.sha256,
+            "path": path_xypsi.tolist(),
+            "profile": prof_rows.tolist(),
+            "steps": [{
+                "obs_56": [float(v) for v in obs_56],
+                "state6": state6.tolist(),
+                "prev_thrust": prev_u.tolist(),
+                "trust_diag": {
+                    "force_world": [0.0, 0.0], "moment_r": 0.0, "beta_gp": float(gate.beta_gp),
+                    "score": 0.0, "last_r0": 0.0, "last_r1": 0.0, "last_d2": 0.0,
+                    "last_eps0": [0.0, 0.0, 0.0],
+                },
+                "gp_step_res": gp_res.tolist(),
+                "base_lead_s": 0.26, "offset": 2, "dt": 0.2, "cruise": 0.6,
+                "projection_mode": "polyline_time",
+            }],
+        }
+        proc = subprocess.run([str(cli)], input=json.dumps(req), text=True, capture_output=True, check=True)
+        cpp_out = json.loads(proc.stdout)
+        cpp_raw = np.asarray(cpp_out["steps"][0]["direct_raw_action"], dtype=np.float64)
+        assert cpp_raw[2] == 0.0
+        np.testing.assert_allclose(cpp_raw, py_raw, atol=1e-12, rtol=0.0)
+    finally:
+        vn.close()
+
+
+def test_causal_reward_align_bit_exact_trajectory_and_immediate_sensitivity():
+    schedule = [("nominal", "W1", "N1", 701)]
+    cfg_2a = replace(DEFAULT_HORIZON_V9_CONFIG, yaw_rate_consistency_mode="derived_from_psi")
+    common = dict(
+        contract_path=CONTRACT, gp_snapshot=GP_POOLED, maneuver_seconds=12.0,
+        eval_schedule=schedule, horizon_config=cfg_2a,
+        action_smooth_weight=0.0, drop_unused_yaw_rate=True,
+    )
+    env_legacy = HorizonFusionEnv(**common, causal_reward_align=False)
+    env_causal = HorizonFusionEnv(**common, causal_reward_align=True)
+    try:
+        actions = [
+            np.array([0.2, -0.4, 0.1], dtype=np.float32),
+            np.array([-0.1, 0.6, -0.2], dtype=np.float32),
+            np.array([0.3, -0.2, 0.0], dtype=np.float32),
+            np.array([0.0, 0.5, 0.3], dtype=np.float32),
+            np.array([-0.2, -0.3, -0.1], dtype=np.float32),
+            np.array([0.1, 0.2, 0.0], dtype=np.float32),
+        ]
+        obs_l, _ = env_legacy.reset(seed=42)
+        obs_c, _ = env_causal.reset(seed=42)
+        np.testing.assert_array_equal(obs_c, obs_l)
+
+        rew_l, rew_c = [], []
+        for a in actions:
+            obs_l, rl, _, _, info_l = env_legacy.step(a)
+            obs_c, rc, _, _, info_c = env_causal.step(a)
+            np.testing.assert_array_equal(obs_c, obs_l)
+            np.testing.assert_array_equal(info_c["queued_thrust"], info_l["queued_thrust"])
+            rew_l.append(rl)
+            rew_c.append(rc)
+        # Causal reward at tick t equals legacy reward at tick t+1 (exact 1-tick causal shift).
+        np.testing.assert_allclose(rew_c[:-1], rew_l[1:], atol=1e-12, rtol=0.0)
+
+        # Immediate causality check: changing a_0 alters reward_0 immediately only when aligned.
+        a_zero = np.zeros(3, dtype=np.float32)
+        a_push = np.array([0.5, 1.0, 0.0], dtype=np.float32)
+        for aligned, expect_diff in ((False, False), (True, True)):
+            e = env_causal if aligned else env_legacy
+            e.reset_eval_cycle()
+            e.reset(seed=42)
+            _, r0_zero, _, _, _ = e.step(a_zero)
+            e.reset_eval_cycle()
+            e.reset(seed=42)
+            _, r0_push, _, _, _ = e.step(a_push)
+            if expect_diff:
+                assert abs(r0_push - r0_zero) > 1e-4
+            else:
+                assert r0_push == pytest.approx(r0_zero, abs=1e-12)
+    finally:
+        env_legacy.close()
+        env_causal.close()
+
+
+def test_regime_reward_offsets_and_hw_dr_reproducibility():
+    schedule = [("nominal", "W0", "N0", 801), ("nominal", "W2", "N2", 802)]
+    cfg_2a = replace(DEFAULT_HORIZON_V9_CONFIG, yaw_rate_consistency_mode="derived_from_psi")
+    offsets = {("W0", "N0"): -3.5, ("W2", "N2"): -13.0}
+    env_raw = HorizonFusionEnv(
+        contract_path=CONTRACT, gp_snapshot=GP_POOLED, maneuver_seconds=10.0,
+        eval_schedule=schedule, horizon_config=cfg_2a, drop_unused_yaw_rate=True,
+        causal_reward_align=True,
+    )
+    env_cen = HorizonFusionEnv(
+        contract_path=CONTRACT, gp_snapshot=GP_POOLED, maneuver_seconds=10.0,
+        eval_schedule=schedule, horizon_config=cfg_2a, drop_unused_yaw_rate=True,
+        causal_reward_align=True, regime_reward_offsets=offsets,
+    )
+    env_hw = HorizonFusionEnv(
+        contract_path=CONTRACT, gp_snapshot=GP_POOLED, maneuver_seconds=10.0,
+        eval_schedule=schedule, horizon_config=cfg_2a, drop_unused_yaw_rate=True,
+        causal_reward_align=True, hw_dr_prob=1.0,
+    )
+    try:
+        act = np.array([0.1, -0.3, 0.0], dtype=np.float32)
+        for expected_offset in (-3.5, -13.0):
+            env_raw.reset(seed=1)
+            env_cen.reset(seed=1)
+            _, r_raw, _, _, info_raw = env_raw.step(act)
+            _, r_cen, _, _, info_cen = env_cen.step(act)
+            assert info_cen["raw_reward"] == pytest.approx(r_raw, abs=1e-12)
+            assert r_cen == pytest.approx(r_raw - expected_offset, abs=1e-12)
+
+        obs_hw, info_hw = env_hw.reset(seed=1)
+        assert info_hw["hw_dr_active"] is True
+        for _ in range(5):
+            obs_hw, r_hw, _, _, step_hw = env_hw.step(act)
+            assert np.all(np.isfinite(obs_hw)) and np.isfinite(r_hw)
+            assert step_hw["solver_ok"] is True
+    finally:
+        env_raw.close()
+        env_cen.close()
+        env_hw.close()
+
+
+def test_train_seed_v9_fix_pipeline_smoke(tmp_path):
+    from train_horizon_ppo_v9 import train_seed
+
+    summary = train_seed(
+        seed=11,
+        run_prefix="smoke_v9_fix",
+        total_steps=16,
+        n_envs=1,
+        n_steps=8,
+        batch_size=8,
+        n_epochs=1,
+        ent_coef=0.0,
+        log_std_init=-1.2,
+        log_std_max_end=-2.3,
+        eval_freq_steps=8,
+        min_best_save_steps=8,
+        n_eval_episodes=3,
+        device="cpu",
+        out_root=tmp_path,
+        yaw_rate_consistency_mode="derived_from_psi",
+        drop_unused_yaw_rate=True,
+        causal_reward_align=True,
+        center_regime_rewards=True,
+        hw_dr_prob=0.5,
+        solver_lib=DEFAULT_LIB_PATH,
+    )
+    assert summary["drop_unused_yaw_rate"] is True
+    assert summary["causal_reward_align"] is True
+    assert summary["center_regime_rewards"] is True
+    assert summary["regime_reward_offsets"] is not None
+    assert len(summary["regime_reward_offsets"]) == len(REGIMES)
+    # Final policy std should respect the annealed upper bound exp(-2.3) ~= 0.1003.
+    final_std = summary["eval_history"][-1]["policy_std"]
+    assert len(final_std) == 3
+    assert max(final_std) <= float(np.exp(-2.3)) + 1e-4
+    for key in ("best_snapshot", "final_snapshot"):
+        assert summary[key] is not None
+        assert summary[key]["max_dead_yaw_rate"] == 0.0
+        assert summary[key]["max_composed_z2_diff"] < 1e-12
+
