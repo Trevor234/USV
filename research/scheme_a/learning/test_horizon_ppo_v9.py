@@ -1236,6 +1236,13 @@ def test_regime_reward_offsets_and_hw_dr_reproducibility():
             obs_hw, r_hw, _, _, step_hw = env_hw.step(act)
             assert np.all(np.isfinite(obs_hw)) and np.isfinite(r_hw)
             assert step_hw["solver_ok"] is True
+
+        # Ensure sampled actuator lag never enters the stiff RK4 unstable zone across many seeds.
+        rk4_h = env_hw.dt / max(1, int(env_hw._base.model.rk4_substeps))
+        for s in range(25):
+            _, info_s = env_hw.reset(seed=5000 + s)
+            tau = float(info_s["hw_tau_t_s"])
+            assert tau == 0.0 or tau >= 0.8 * rk4_h - 1e-12
     finally:
         env_raw.close()
         env_cen.close()

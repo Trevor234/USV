@@ -1206,7 +1206,14 @@ class HorizonFusionEnv(gym.Env):
                     else:
                         self._hw_odom_delay_ticks = int(hw_rng.integers(0, self.hw_dr_max_odom_delay_ticks + 1))
                 if self.hw_dr_max_actuator_lag_s > 0.0:
-                    self._hw_tau_t_s = float(hw_rng.uniform(0.0, self.hw_dr_max_actuator_lag_s))
+                    rk4_h = self.dt / max(1, int(base.model.rk4_substeps))
+                    min_stable_tau = 0.8 * rk4_h  # keeps |h / tau| <= 1.25 (RK4 limit is 2.785)
+                    if self.hw_dr_max_actuator_lag_s <= min_stable_tau:
+                        self._hw_tau_t_s = 0.0
+                    elif float(hw_rng.random()) < 0.7:
+                        self._hw_tau_t_s = float(hw_rng.uniform(min_stable_tau, self.hw_dr_max_actuator_lag_s))
+                    else:
+                        self._hw_tau_t_s = 0.0
                 if self.hw_dr_thrust_scale_jitter > 0.0:
                     self._hw_thrust_scale = 1.0 + hw_rng.uniform(
                         -self.hw_dr_thrust_scale_jitter, self.hw_dr_thrust_scale_jitter, size=2,
@@ -1259,7 +1266,9 @@ class HorizonFusionEnv(gym.Env):
         if not self._hw_active:
             return forward_with_wrench(base.model, base.state, u_cmd, self._wrench, t0_s=t0_s)
         target = self._hw_thrust_scale * u_cmd
-        if self._hw_tau_t_s <= 0.0:
+        rk4_h = self.dt / max(1, int(base.model.rk4_substeps))
+        if self._hw_tau_t_s < 0.8 * rk4_h:
+            self._hw_actuator_thrust = target.copy()
             return forward_with_wrench(base.model, base.state, target, self._wrench, t0_s=t0_s)
         from eval_hardware_nonideal_sensitivity import forward_with_actuator_lag
 
