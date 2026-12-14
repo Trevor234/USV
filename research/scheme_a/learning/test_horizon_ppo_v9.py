@@ -1289,3 +1289,46 @@ def test_train_seed_v9_fix_pipeline_smoke(tmp_path):
         assert summary[key]["max_dead_yaw_rate"] == 0.0
         assert summary[key]["max_composed_z2_diff"] < 1e-12
 
+
+def test_warmstart_actor_from_obs_prior_and_smoke(tmp_path):
+    from train_horizon_ppo_v9 import train_seed
+
+    summary = train_seed(
+        seed=13,
+        run_prefix="smoke_v9_ws",
+        total_steps=16,
+        n_envs=1,
+        n_steps=8,
+        batch_size=8,
+        n_epochs=1,
+        learning_rate=3e-4,
+        clip_range=0.15,
+        gamma=0.95,
+        gae_lambda=0.92,
+        ent_coef=0.0,
+        log_std_init=-1.3,
+        log_std_max_end=-2.0,
+        eval_freq_steps=8,
+        min_best_save_steps=8,
+        n_eval_episodes=3,
+        device="cpu",
+        out_root=tmp_path,
+        yaw_rate_consistency_mode="derived_from_psi",
+        drop_unused_yaw_rate=True,
+        causal_reward_align=True,
+        center_regime_rewards=True,
+        warmstart_k_dn=-0.80,
+        warmstart_k_dpsi=-0.25,
+        warmstart_steps=150,
+        solver_lib=DEFAULT_LIB_PATH,
+    )
+    assert summary["warmstart_fit"] is not None
+    assert summary["warmstart_fit"]["final_rmse"] < 0.03
+    assert summary["warmstart_init_eval"] is not None
+    assert summary["warmstart_init_eval"]["solver_failures"] == 0
+    for key in ("best_snapshot", "final_snapshot"):
+        assert summary[key] is not None
+        assert summary[key]["max_dead_yaw_rate"] == 0.0
+        assert summary[key]["max_composed_z2_diff"] < 1e-12
+
+

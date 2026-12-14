@@ -37,10 +37,13 @@ import fusion_controller
 import horizon_ppo_v9
 from fusion_controller import YAW_RATE_CONSISTENCY_MODES
 from horizon_ppo_v9 import (
+    ACTION_V9_3D_DIM,
     ACTION_V9_DIM,
     DEFAULT_HORIZON_V9_CONFIG,
     EquivariantHorizonPolicy,
     HorizonFusionEnv,
+    RESIDUAL_DELTA_N_SCALE,
+    RESIDUAL_DELTA_PSI_SCALE,
     SymmetricVecNormalizeV3,
     export_horizon_policy_snapshot,
 )
@@ -124,6 +127,8 @@ def _evaluate_horizon_schedule(
     eval_env: SymmetricVecNormalizeV3,
     n_episodes: int,
     model=None,
+    *,
+    collect_raw_obs: bool = False,
 ) -> dict:
     """Evaluate tracking, reward, and solver failures on one schedule."""
     eval_env.training = False
@@ -132,6 +137,7 @@ def _evaluate_horizon_schedule(
     obs = eval_env.reset()
     dt_s = float(eval_env.get_attr("dt", indices=0)[0])
     act_dim = int(eval_env.action_space.shape[0])
+    raw_obs_frames: list[np.ndarray] = []
     ep_rews: list[float] = []
     ep_ctes_mm: list[float] = []
     ep_peaks_mm: list[float] = []
@@ -150,6 +156,8 @@ def _evaluate_horizon_schedule(
     cur_len = 0
     solver_failures = 0
     while len(ep_rews) < n_episodes:
+        if collect_raw_obs:
+            raw_obs_frames.append(np.asarray(eval_env.get_original_obs()[0], dtype=np.float32).copy())
         if model is None:
             actions = np.zeros((eval_env.num_envs, act_dim), dtype=np.float32)
         else:
@@ -194,7 +202,7 @@ def _evaluate_horizon_schedule(
         f"{w}/{n}": pair_step_rew_sum[(w, n)] / max(1, pair_step_counts[(w, n)])
         for (w, n) in pair_step_rew_sum
     }
-    return {
+    result = {
         "mean_reward": float(np.mean(ep_rews)),
         "std_reward": float(np.std(ep_rews)),
         "mean_step_reward": float(overall_step_rew),
@@ -208,6 +216,73 @@ def _evaluate_horizon_schedule(
         "mean_ep_length": float(np.mean(ep_lens)),
         "success_rate": float(np.mean(ep_succs)),
         "solver_failures": solver_failures,
+    }
+    if collect_raw_obs:
+        result["_raw_obs_samples"] = np.asarray(raw_obs_frames, dtype=np.float32)
+    return result
+
+
+def warmstart_actor_from_obs_prior(
+    model: PPO,
+    train_env: SymmetricVecNormalizeV3,
+    raw_obs_samples: np.ndarray,
+    *,
+    k_dn: float = -0.80,
+    k_dpsi: float = -0.25,
+    steps: int = 250,
+    lr: float = 3.0e-3,
+) -> dict:
+    """Prime obs_rms and softly fit the equivariant actor to a gentle LOS prior on 56-D obs_v3.
+
+    Uses only existing ppo-obs-v3 channels (sin(e_psi), cos(e_psi), dx_b(0.4m), dy_b(0.4m))
+    so zero observation or C++ contract changes are introduced, while placing all random seeds
+    inside the physically stable negative-e_ct basin before PPO fine-tuning.
+    """
+    raw = np.asarray(raw_obs_samples, dtype=np.float32)
+    if raw.ndim != 2 or raw.shape[0] == 0:
+        raise ValueError(f"Expected non-empty 2-D raw_obs_samples, got {raw.shape}")
+    if train_env.norm_obs:
+        train_env._update_obs(raw)
+    obs_norm = train_env.normalize_obs(raw)
+    # Approximate signed lateral error from the +0.4 m body-frame lookahead in ppo-obs-v3.
+    e_ct_hat = -(raw[:, 5] * raw[:, 9] + raw[:, 6] * raw[:, 10])
+    a0 = np.clip(float(k_dpsi) * e_ct_hat / RESIDUAL_DELTA_PSI_SCALE, -1.0, 1.0)
+    a1 = np.clip(float(k_dn) * e_ct_hat / RESIDUAL_DELTA_N_SCALE, -1.0, 1.0)
+    act_dim = int(model.action_space.shape[0])
+    if act_dim == ACTION_V9_3D_DIM:
+        targets_np = np.stack([a0, a1, np.zeros_like(a0)], axis=1).astype(np.float32)
+    else:
+        targets_np = np.stack([a0, a1, np.zeros_like(a0), np.zeros_like(a0)], axis=1).astype(np.float32)
+
+    policy = model.policy
+    device = policy.device
+    obs_t = torch.as_tensor(obs_norm, dtype=torch.float32, device=device)
+    tgt_t = torch.as_tensor(targets_np, dtype=torch.float32, device=device)
+    actor_params = list(policy.mlp_extractor.policy_net.parameters()) + list(policy.action_net.parameters())
+    opt = torch.optim.Adam(actor_params, lr=float(lr))
+
+    with torch.no_grad():
+        pred0, _ = policy._equivariant_latent(obs_t)
+        init_mse = float(torch.mean((pred0 - tgt_t) ** 2).item())
+
+    final_mse = init_mse
+    for _ in range(max(1, int(steps))):
+        opt.zero_grad()
+        pred, _ = policy._equivariant_latent(obs_t)
+        loss = torch.mean((pred - tgt_t) ** 2)
+        loss.backward()
+        opt.step()
+        final_mse = float(loss.item())
+
+    return {
+        "k_dn": float(k_dn),
+        "k_dpsi": float(k_dpsi),
+        "steps": int(steps),
+        "lr": float(lr),
+        "samples": int(raw.shape[0]),
+        "init_mse": init_mse,
+        "final_mse": final_mse,
+        "final_rmse": math.sqrt(max(0.0, final_mse)),
     }
 
 
@@ -452,6 +527,9 @@ def train_seed(
     hw_dr_max_odom_delay_ticks: int = 1,
     hw_dr_max_actuator_lag_s: float = 0.10,
     hw_dr_thrust_scale_jitter: float = 0.05,
+    warmstart_k_dn: float = 0.0,
+    warmstart_k_dpsi: float = 0.0,
+    warmstart_steps: int = 250,
     decouple_path_tangent: bool = True,
     solver_lib: str | None = None,
 ) -> dict:
@@ -501,7 +579,10 @@ def train_seed(
         flush=True,
     )
 
+    use_warmstart = abs(float(warmstart_k_dn)) > 0.0 or abs(float(warmstart_k_dpsi)) > 0.0
     regime_offsets: dict[tuple[str, str], float] | None = None
+    warmstart_fit: dict | None = None
+    warmstart_init_eval: dict | None = None
     with ExitStack() as envs:
         eval_seed = 900_000 + seed * 100
         eval_schedule = build_deterministic_eval_schedule(eval_seed, n_episodes=n_eval_episodes)
@@ -516,7 +597,10 @@ def train_seed(
         native_solver_path = eval_env.get_attr("solver", indices=0)[0].lib_path
         native_solver = {"path": str(native_solver_path), "sha256": sha256_file(native_solver_path)}
 
-        d12_eval = _evaluate_horizon_schedule(eval_env, n_eval_episodes, model=None)
+        d12_eval = _evaluate_horizon_schedule(
+            eval_env, n_eval_episodes, model=None, collect_raw_obs=use_warmstart,
+        )
+        raw_d12_obs = d12_eval.pop("_raw_obs_samples", None)
         if d12_eval["solver_failures"] > 0:
             raise RuntimeError(
                 f"D12 baseline evaluation recorded {d12_eval['solver_failures']} solver failures "
@@ -600,6 +684,28 @@ def train_seed(
             verbose=1,
         )
 
+        if use_warmstart:
+            assert raw_d12_obs is not None
+            warmstart_fit = warmstart_actor_from_obs_prior(
+                model,
+                train_env,
+                raw_d12_obs,
+                k_dn=warmstart_k_dn,
+                k_dpsi=warmstart_k_dpsi,
+                steps=warmstart_steps,
+            )
+            eval_env.obs_rms = train_env.obs_rms
+            warmstart_init_eval = _evaluate_horizon_schedule(eval_env, n_eval_episodes, model=model)
+            print(
+                f"Actor warm-start fit (k_dn={warmstart_k_dn}, k_dpsi={warmstart_k_dpsi}, "
+                f"samples={warmstart_fit['samples']}, rmse={warmstart_fit['final_rmse']:.4f}): "
+                f"init_cte={warmstart_init_eval['mean_cte_mm']:.3f}mm "
+                f"(vs D12={warmstart_init_eval['mean_cte_mm'] - d12_eval['mean_cte_mm']:+.3f}) "
+                f"init_p95={warmstart_init_eval['peak_cte_p95_mm']:.3f}mm "
+                f"init_rew={warmstart_init_eval['mean_reward']:.2f}",
+                flush=True,
+            )
+
         model.learn(total_timesteps=total_steps, callback=callback, progress_bar=False)
         model.save(final_dir / "model.zip")
         train_env.save(final_dir / "vecnormalize.pkl")
@@ -665,6 +771,11 @@ def train_seed(
         "hw_dr_max_odom_delay_ticks": hw_dr_max_odom_delay_ticks,
         "hw_dr_max_actuator_lag_s": hw_dr_max_actuator_lag_s,
         "hw_dr_thrust_scale_jitter": hw_dr_thrust_scale_jitter,
+        "warmstart_k_dn": warmstart_k_dn,
+        "warmstart_k_dpsi": warmstart_k_dpsi,
+        "warmstart_steps": warmstart_steps,
+        "warmstart_fit": warmstart_fit,
+        "warmstart_init_eval": warmstart_init_eval,
         "decouple_path_tangent": decouple_path_tangent,
         "best_mean_reward": float(callback.best_mean_reward) if math.isfinite(callback.best_mean_reward) else None,
         "best_eval_cte_mm": float(callback.best_eval_cte_mm) if math.isfinite(callback.best_eval_cte_mm) else None,
@@ -694,6 +805,7 @@ def main() -> int:
     parser.add_argument("--batch-size", type=int, default=1024)
     parser.add_argument("--n-epochs", type=int, default=10)
     parser.add_argument("--learning-rate", type=float, default=3.0e-4)
+    parser.add_argument("--clip-range", type=float, default=0.20)
     parser.add_argument("--gamma", type=float, default=0.99)
     parser.add_argument("--gae-lambda", type=float, default=0.95)
     parser.add_argument("--ent-coef", type=float, default=0.0015)
@@ -717,6 +829,9 @@ def main() -> int:
     parser.add_argument("--hw-dr-max-odom-delay-ticks", type=int, default=1)
     parser.add_argument("--hw-dr-max-actuator-lag-s", type=float, default=0.10)
     parser.add_argument("--hw-dr-thrust-scale-jitter", type=float, default=0.05)
+    parser.add_argument("--warmstart-k-dn", type=float, default=0.0)
+    parser.add_argument("--warmstart-k-dpsi", type=float, default=0.0)
+    parser.add_argument("--warmstart-steps", type=int, default=250)
     parser.add_argument("--decouple-path-tangent", action=argparse.BooleanOptionalAction, default=True)
     args = parser.parse_args()
     train_seed(
@@ -730,6 +845,7 @@ def main() -> int:
         batch_size=args.batch_size,
         n_epochs=args.n_epochs,
         learning_rate=args.learning_rate,
+        clip_range=args.clip_range,
         gamma=args.gamma,
         gae_lambda=args.gae_lambda,
         ent_coef=args.ent_coef,
@@ -753,6 +869,9 @@ def main() -> int:
         hw_dr_max_odom_delay_ticks=args.hw_dr_max_odom_delay_ticks,
         hw_dr_max_actuator_lag_s=args.hw_dr_max_actuator_lag_s,
         hw_dr_thrust_scale_jitter=args.hw_dr_thrust_scale_jitter,
+        warmstart_k_dn=args.warmstart_k_dn,
+        warmstart_k_dpsi=args.warmstart_k_dpsi,
+        warmstart_steps=args.warmstart_steps,
         decouple_path_tangent=args.decouple_path_tangent,
     )
     return 0
