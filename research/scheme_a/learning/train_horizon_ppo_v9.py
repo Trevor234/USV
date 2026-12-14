@@ -429,6 +429,8 @@ def train_seed(
     learning_rate: float = 3.0e-4,
     lr_floor_frac: float = 0.15,
     clip_range: float = 0.20,
+    gamma: float = 0.99,
+    gae_lambda: float = 0.95,
     ent_coef: float = 0.0015,
     log_std_init: float = -0.8,
     log_std_max_end: float | None = None,
@@ -488,7 +490,7 @@ def train_seed(
     print(
         f"device={resolved_device} run_prefix={run_prefix} seed={seed} "
         f"n_envs={n_envs} n_steps={n_steps} batch_size={batch_size} n_epochs={n_epochs} "
-        f"total_steps={total_steps} lr={learning_rate} "
+        f"total_steps={total_steps} lr={learning_rate} gamma={gamma} gae_lambda={gae_lambda} "
         f"ent_coef={ent_coef} log_std_init={log_std_init} log_std_max_end={log_std_max_end} "
         f"drop_unused_yaw_rate={drop_unused_yaw_rate} causal_reward_align={causal_reward_align} "
         f"center_regime_rewards={center_regime_rewards} hw_dr_prob={hw_dr_prob}",
@@ -551,7 +553,9 @@ def train_seed(
         ]
         raw_train = SubprocVecEnv(train_fns, start_method="spawn") if n_envs > 1 else DummyVecEnv(train_fns)
         envs.callback(raw_train.close)
-        train_env = SymmetricVecNormalizeV3(raw_train, norm_obs=True, norm_reward=True, clip_obs=10.0)
+        train_env = SymmetricVecNormalizeV3(
+            raw_train, norm_obs=True, norm_reward=True, clip_obs=10.0, gamma=gamma,
+        )
 
         callback = SyncVecNormalizeHorizonEvalCallback(
             eval_env,
@@ -580,8 +584,8 @@ def train_seed(
             n_steps=n_steps,
             batch_size=batch_size,
             n_epochs=n_epochs,
-            gamma=0.99,
-            gae_lambda=0.95,
+            gamma=gamma,
+            gae_lambda=gae_lambda,
             clip_range=clip_range,
             ent_coef=ent_coef,
             vf_coef=0.5,
@@ -633,6 +637,8 @@ def train_seed(
         "n_steps": n_steps,
         "batch_size": batch_size,
         "n_epochs": n_epochs,
+        "gamma": gamma,
+        "gae_lambda": gae_lambda,
         "ent_coef": ent_coef,
         "log_std_init": log_std_init,
         "log_std_max_end": log_std_max_end,
@@ -688,6 +694,8 @@ def main() -> int:
     parser.add_argument("--batch-size", type=int, default=1024)
     parser.add_argument("--n-epochs", type=int, default=10)
     parser.add_argument("--learning-rate", type=float, default=3.0e-4)
+    parser.add_argument("--gamma", type=float, default=0.99)
+    parser.add_argument("--gae-lambda", type=float, default=0.95)
     parser.add_argument("--ent-coef", type=float, default=0.0015)
     parser.add_argument("--log-std-init", type=float, default=-0.8)
     parser.add_argument("--log-std-max-end", type=float, default=None)
@@ -722,6 +730,8 @@ def main() -> int:
         batch_size=args.batch_size,
         n_epochs=args.n_epochs,
         learning_rate=args.learning_rate,
+        gamma=args.gamma,
+        gae_lambda=args.gae_lambda,
         ent_coef=args.ent_coef,
         log_std_init=args.log_std_init,
         log_std_max_end=args.log_std_max_end,
