@@ -202,7 +202,7 @@ def evaluate_route_b_panel_parallel(
                     "rho_mean": agg_s["rho_mean"],
                 }
 
-    pareto_score = 0.5 * (by_hw["ideal"]["raw_reward"] + by_hw["combined_hw"]["raw_reward"])
+    pareto_score = float(np.mean([by_hw[h]["raw_reward"] for h in hw_names]))
     return {
         "pareto_score": float(pareto_score),
         "by_hw": by_hw,
@@ -217,13 +217,14 @@ def estimate_bucket_reward_stats(
     *,
     mode: str,
     weight_box: WeightBoxConfig,
+    hw_names: tuple[str, ...] = ("ideal", "combined_hw"),
 ) -> tuple[dict[tuple[str, str, bool], float], dict[tuple[str, str, bool], float]]:
-    """Compute per-(wrench, noise, hw) step-reward mean & std under W_safe anchor in parallel."""
+    """Compute per-(wrench, noise, hw) step-reward mean & std under interior anchor in parallel."""
     act_dim = int(ACTION_PARITY_BY_MODE[mode].size)
     anchor_act = np.zeros(act_dim, dtype=np.float32)
     anchor_act[:4] = weight_box.init_weight_action().astype(np.float32)
     res = evaluate_route_b_panel_parallel(
-        eval_vec, model=None, const_action=anchor_act, hw_names=("ideal", "combined_hw"),
+        eval_vec, model=None, const_action=anchor_act, hw_names=hw_names,
     )
     buckets = res["_bucket_step_rewards"]
     offsets: dict[tuple[str, str, bool], float] = {}
@@ -260,6 +261,7 @@ class RouteBTrainCallback(BaseCallback):
         log_std_start: float,
         log_std_end: float,
         seed: int,
+        eval_hw_names: tuple[str, ...] = ("ideal", "combined_hw"),
     ) -> None:
         super().__init__(verbose=0)
         self.train_vec = train_vec
@@ -272,6 +274,7 @@ class RouteBTrainCallback(BaseCallback):
         self.log_std_start = float(log_std_start)
         self.log_std_end = float(log_std_end)
         self.seed = int(seed)
+        self.eval_hw_names = tuple(eval_hw_names)
         self.best_score = -float("inf")
         self.history: list[dict[str, Any]] = []
         self._next_eval = self.eval_freq
@@ -290,7 +293,7 @@ class RouteBTrainCallback(BaseCallback):
         self.eval_vec.obs_rms.var = self.train_vec.obs_rms.var.copy()
         self.eval_vec.obs_rms.count = float(self.train_vec.obs_rms.count)
 
-        res = evaluate_route_b_panel_parallel(self.eval_vec, self.model)
+        res = evaluate_route_b_panel_parallel(self.eval_vec, self.model, hw_names=self.eval_hw_names)
         res.pop("_bucket_step_rewards", None)
         res["step"] = int(self.num_timesteps)
         res["log_std"] = [float(x) for x in self.model.policy.log_std.detach().cpu().tolist()]
@@ -310,7 +313,8 @@ class RouteBTrainCallback(BaseCallback):
             f"Rd(R0/HW_R3/HW_R5)={r0['rd_mean']:.2f}/{r3_hw['rd_mean']:.2f}/{r5_hw['rd_mean']:.2f}",
             flush=True,
         )
-        if res["pareto_score"] > self.best_score and (hi["solver_failures"] + hw["solver_failures"] == 0):
+        total_fails = sum(int(v["solver_failures"]) for v in res["by_hw"].values())
+        if res["pareto_score"] > self.best_score and total_fails == 0:
             self.best_score = res["pareto_score"]
             best_dir = self.out_dir / "best_pareto"
             best_dir.mkdir(parents=True, exist_ok=True)
@@ -335,6 +339,7 @@ class RouteBTrainCallback(BaseCallback):
 
 def main() -> None:
     parser = argparse.ArgumentParser()
+    parser.add_argument("--preset", choices=("v10", "v10_1"), default="v10")
     parser.add_argument("--mode", choices=ROUTE_B_MODES, default=MODE_PURE_4D)
     parser.add_argument("--seed", type=int, default=101)
     parser.add_argument("--total-steps", type=int, default=184_320)
@@ -352,15 +357,46 @@ def main() -> None:
     parser.add_argument("--out-dir", type=Path, default=None)
     args = parser.parse_args()
 
-    out_dir = args.out_dir or (DEFAULT_OUT_ROOT / f"{args.mode}_s{args.seed}")
+    out_dir = args.out_dir or (DEFAULT_OUT_ROOT / f"{args.mode}_{args.preset}_s{args.seed}")
     out_dir.mkdir(parents=True, exist_ok=True)
     torch.set_num_threads(1)
     torch.manual_seed(args.seed)
     np.random.seed(args.seed)
 
-    weight_box = WeightBoxConfig()
+    if args.preset == "v10_1":
+        # v10.1: High-stiffness interior anchor (550/12.5/1.45/0.945), tightened Pareto box inside
+        # C++ protocol bounds [50,800]x[5,100]x[0.20,3.00], full WO-6 HW DR envelope, rebalanced
+        # CTE + corridor-tail + smoothness reward, and 3-condition (ideal/lag_200ms/combined_hw) selection.
+        weight_box = WeightBoxConfig(
+            q_ct_min=280.0, q_ct_max=720.0,
+            q_psi_min=8.0, q_psi_max=32.0,
+            rd_min=0.55, rd_max=1.85,
+            rho_eso_min=0.88, rho_eso_max=0.99,
+            init_q_ct=550.0, init_q_psi=12.5, init_rd=1.45, init_rho_eso=0.945,
+            max_delta_action=0.45,
+        )
+        reward_kw = dict(
+            cte_weight=300.0,
+            corridor_thresh_m=0.22,
+            corridor_hinge_weight=260.0,
+            tv_weight=0.022,
+            jerk_weight=0.030,
+            energy_weight=0.0012,
+        )
+        hw_dr_kw = dict(
+            hw_dr_max_odom_delay_ticks=1,
+            hw_dr_max_actuator_lag_s=0.20,
+            hw_dr_thrust_scale_jitter=0.10,
+        )
+        eval_hw_names: tuple[str, ...] = ("ideal", "lag_200ms", "combined_hw")
+    else:
+        weight_box = WeightBoxConfig()
+        reward_kw = {}
+        hw_dr_kw = {}
+        eval_hw_names = ("ideal", "combined_hw")
+
     t0 = time.perf_counter()
-    print(f"=== Route B Training: mode={args.mode}, seed={args.seed}, total_steps={args.total_steps}, n_envs={args.n_envs} ===", flush=True)
+    print(f"=== Route B Training: preset={args.preset}, mode={args.mode}, seed={args.seed}, total_steps={args.total_steps}, n_envs={args.n_envs} ===", flush=True)
 
     eval_env_kwargs = dict(
         mode=args.mode,
@@ -368,6 +404,7 @@ def main() -> None:
         hw_dr_prob=0.0,
         regime_reward_offsets=None,
         regime_reward_scales=None,
+        **reward_kw,
     )
 
     with ExitStack() as stack:
@@ -386,8 +423,10 @@ def main() -> None:
         stack.callback(raw_eval.close)
         eval_vec = SymmetricVecNormalizeV4(raw_eval, norm_obs=True, norm_reward=False, clip_obs=10.0, training=False)
 
-        print("Estimating per-(wrench, noise, hw) reward mean & std under W_safe anchor (parallel)...", flush=True)
-        offsets, scales = estimate_bucket_reward_stats(eval_vec, mode=args.mode, weight_box=weight_box)
+        print("Estimating per-(wrench, noise, hw) reward mean & std under interior anchor (parallel)...", flush=True)
+        offsets, scales = estimate_bucket_reward_stats(
+            eval_vec, mode=args.mode, weight_box=weight_box, hw_names=eval_hw_names,
+        )
         print("Offsets:", {f"{k[0]}_{k[1]}_hw{int(k[2])}": round(v, 4) for k, v in sorted(offsets.items())}, flush=True)
         print("Scales :", {f"{k[0]}_{k[1]}_hw{int(k[2])}": round(v, 4) for k, v in sorted(scales.items())}, flush=True)
 
@@ -397,6 +436,8 @@ def main() -> None:
             hw_dr_prob=args.hw_dr_prob,
             regime_reward_offsets=offsets,
             regime_reward_scales=scales,
+            **reward_kw,
+            **hw_dr_kw,
         )
         raw_train = SubprocVecEnv(
             [make_route_b_env(args.seed * 100, rank=i, **train_env_kwargs) for i in range(args.n_envs)]
@@ -433,11 +474,11 @@ def main() -> None:
             verbose=0,
         )
 
-        # Warm up obs_rms slightly via reset and evaluate step-0 W_safe anchor!
+        # Warm up obs_rms slightly via reset and evaluate step-0 interior anchor!
         eval_vec.obs_rms.mean = train_vec.obs_rms.mean.copy()
         eval_vec.obs_rms.var = train_vec.obs_rms.var.copy()
         eval_vec.obs_rms.count = float(train_vec.obs_rms.count)
-        step0_eval = evaluate_route_b_panel_parallel(eval_vec, model)
+        step0_eval = evaluate_route_b_panel_parallel(eval_vec, model, hw_names=eval_hw_names)
         step0_eval.pop("_bucket_step_rewards", None)
         print(
             f"[step=      0] score={step0_eval['pareto_score']:7.2f} | "
@@ -458,6 +499,7 @@ def main() -> None:
             log_std_start=args.log_std_init,
             log_std_end=args.log_std_end,
             seed=args.seed,
+            eval_hw_names=eval_hw_names,
         )
         model.learn(total_timesteps=args.total_steps, callback=cb, progress_bar=False)
 

@@ -194,17 +194,21 @@ class WeightBoxConfig:
         half = 0.5 * (hi - lo)
         return float(mid + a_c * half)
 
-    def init_weight_action(self) -> np.ndarray:
-        """Normalized 4-D weight action corresponding to the safe interior anchor."""
+    def encode_weights(self, q_ct: float, q_psi: float, rd: float, rho_eso: float) -> np.ndarray:
+        """Encode physical (Q_ct, Q_psi, Rd, rho_eso) into normalized [-1, 1]^4 weight action."""
         return np.array(
             [
-                self._log_encode(self.init_q_ct, self.q_ct_min, self.q_ct_max),
-                self._log_encode(self.init_q_psi, self.q_psi_min, self.q_psi_max),
-                self._log_encode(self.init_rd, self.rd_min, self.rd_max),
-                self._lin_encode(self.init_rho_eso, self.rho_eso_min, self.rho_eso_max),
+                self._log_encode(q_ct, self.q_ct_min, self.q_ct_max),
+                self._log_encode(q_psi, self.q_psi_min, self.q_psi_max),
+                self._log_encode(rd, self.rd_min, self.rd_max),
+                self._lin_encode(rho_eso, self.rho_eso_min, self.rho_eso_max),
             ],
             dtype=np.float64,
         )
+
+    def init_weight_action(self) -> np.ndarray:
+        """Normalized 4-D weight action corresponding to the safe interior anchor."""
+        return self.encode_weights(self.init_q_ct, self.init_q_psi, self.init_rd, self.init_rho_eso)
 
     def decode_weights(self, a_w: np.ndarray) -> tuple[float, float, float, float]:
         """Decode normalized 4-D action into (Q_ct, Q_psi, Rd, rho_eso) inside safety box."""

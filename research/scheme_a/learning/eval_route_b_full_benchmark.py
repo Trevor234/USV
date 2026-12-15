@@ -90,6 +90,8 @@ STATIC_WEIGHT_ARMS: dict[str, tuple[float, float, float, float]] = {
     "d12_2a": (85.0, 60.0, 0.75, 0.98),
     "static_w_safe": (450.0, 15.0, 1.50, 0.98),
     "static_b_mean": (500.0, 15.0, 1.50, 0.965),
+    "static_v10_1_anchor": (550.0, 12.5, 1.45, 0.945),
+    "static_hw_stiff": (600.0, 12.0, 1.45, 0.94),
     "static_w_aggr": (600.0, 15.0, 0.75, 0.98),
 }
 
@@ -546,20 +548,44 @@ def _summarize_suite(rows: list[dict], arms: list[str], primary_seeds: list[str]
         }
 
     eval_arms = [*arms, *(["routeb_mean3"] if all(s in by_arm for s in primary_seeds) else [])]
-    for arm in eval_arms:
-        if arm != ref_arm and ref_arm in by_arm:
-            summary["paired_vs_d12"][arm] = _paired(arm, ref_arm)
-        if arm != "static_w_safe" and "static_w_safe" in by_arm:
-            summary["paired_vs_static_safe"][arm] = _paired(arm, "static_w_safe")
-        if arm != "static_b_mean" and "static_b_mean" in by_arm:
-            summary["paired_vs_static_bmean"][arm] = _paired(arm, "static_b_mean")
+    for target_key, target_arm in (
+        ("paired_vs_d12", ref_arm),
+        ("paired_vs_static_safe", "static_w_safe"),
+        ("paired_vs_static_bmean", "static_b_mean"),
+        ("paired_vs_static_v10_1_anchor", "static_v10_1_anchor"),
+        ("paired_vs_static_hw_stiff", "static_hw_stiff"),
+    ):
+        summary[target_key] = {}
+        if target_arm not in by_arm:
+            continue
+        for arm in eval_arms:
+            if arm != target_arm:
+                summary[target_key][arm] = _paired(arm, target_arm)
     return summary
+
+
+def _load_reusable_rows(reuse_dir: Path | None, filename: str, reuse_arms: set[str]) -> list[dict]:
+    if reuse_dir is None:
+        return []
+    path = reuse_dir / filename
+    if not path.is_file():
+        return []
+    out = []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if not line.strip():
+            continue
+        row = json.loads(line)
+        if row.get("arm") in reuse_arms:
+            out.append(row)
+    return out
 
 
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--workers", type=int, default=14)
     parser.add_argument("--ckpt", choices=("best_pareto", "final"), default="best_pareto")
+    parser.add_argument("--model-prefix", type=str, default="route_b_pure_4d")
+    parser.add_argument("--reuse-baselines-dir", type=Path, default=None)
     parser.add_argument("--out-dir", type=Path, default=DEFAULT_OUT)
     parser.add_argument("--suites", nargs="+", default=["heldout648", "unseen108", "wo6_hw", "e1_switch", "e2_crossing"])
     args = parser.parse_args()
@@ -575,13 +601,14 @@ def main() -> None:
         arm_specs["v9_fix_ws_s101"] = {"kind": "v9_snapshot", "path": str(V9_FIX_S101_SNAPSHOT)}
     primary_seeds: list[str] = []
     for seed in (101, 202, 42):
-        p = ROUTE_B_MODEL_ROOT / f"route_b_pure_4d_s{seed}" / args.ckpt / "route_b_policy.json"
+        p = ROUTE_B_MODEL_ROOT / f"{args.model_prefix}_s{seed}" / args.ckpt / "route_b_policy.json"
         if not p.is_file():
             raise FileNotFoundError(f"Missing Route B snapshot: {p}")
         arm_name = f"routeb_s{seed}"
         arm_specs[arm_name] = {"kind": "route_b_snapshot", "path": str(p)}
         primary_seeds.append(arm_name)
     arms = list(arm_specs.keys())
+    reusable_baseline_arms = {"d12_2a", "static_w_safe", "static_b_mean", "static_w_aggr", "v9_fix_ws_s101"}
 
     ctx = multiprocessing.get_context("spawn")
     t_all = time.perf_counter()
@@ -594,6 +621,7 @@ def main() -> None:
     else:
         report = {}
     report["ckpt"] = args.ckpt
+    report["model_prefix"] = args.model_prefix
     report["arms"] = arm_specs
 
     def _checkpoint() -> None:
@@ -603,15 +631,19 @@ def main() -> None:
     # --- 1) 648 Held-out final_test ---
     if "heldout648" in args.suites:
         t0 = time.perf_counter()
+        cached = _load_reusable_rows(args.reuse_baselines_dir, "heldout648_rows.jsonl", reusable_baseline_arms)
+        cached_arms = {r["arm"] for r in cached}
+        run_arms = [a for a in arms if a not in cached_arms]
         base_eps = b.heldout_base_episodes()
         eps = b.expand_seed_episodes(base_eps)
         tasks = [
             {"arm": arm, "episode": ep, "profile": prof, "regime": reg, "hw_condition": "ideal"}
-            for arm, ep, prof, reg in product(arms, eps, b.PROFILES, b.REGIMES)
+            for arm, ep, prof, reg in product(run_arms, eps, b.PROFILES, b.REGIMES)
         ]
-        print(f"[648 Held-out] Running {len(tasks)} episodes across {len(arms)} arms on {args.workers} workers...", flush=True)
+        print(f"[648 Held-out] Running {len(tasks)} eps ({len(run_arms)} new arms; reusing {len(cached_arms)} baseline arms) on {args.workers} workers...", flush=True)
         with ProcessPoolExecutor(max_workers=args.workers, mp_context=ctx) as pool:
-            rows = list(pool.map(partial(_run_heldout_or_hw_worker, arm_specs=arm_specs, hydro=hydro), tasks))
+            new_rows = list(pool.map(partial(_run_heldout_or_hw_worker, arm_specs=arm_specs, hydro=hydro), tasks))
+        rows = cached + new_rows
         (args.out_dir / "heldout648_rows.jsonl").write_text(
             "\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8",
         )
@@ -642,15 +674,19 @@ def main() -> None:
     # --- 2) 108 Unseen high-curvature acceptance ---
     if "unseen108" in args.suites:
         t0 = time.perf_counter()
+        cached = _load_reusable_rows(args.reuse_baselines_dir, "unseen108_rows.jsonl", reusable_baseline_arms)
+        cached_arms = {r["arm"] for r in cached}
+        run_arms = [a for a in arms if a not in cached_arms]
         scenarios = list(product(range(len(unseen.ROUTES)), unseen.DISTURBANCES, unseen.PLANT_SCALES))
         tasks = [
             {"arm": arm, "route_idx": ridx, "regime": reg, "profile": prof, "seed": seed}
             for seed, (ridx, reg, prof) in enumerate(scenarios, unseen.SEED_BASE)
-            for arm in arms
+            for arm in run_arms
         ]
-        print(f"\n[108 Unseen] Running {len(tasks)} episodes across {len(arms)} arms on {args.workers} workers...", flush=True)
+        print(f"\n[108 Unseen] Running {len(tasks)} eps ({len(run_arms)} new arms; reusing {len(cached_arms)} baseline arms) on {args.workers} workers...", flush=True)
         with ProcessPoolExecutor(max_workers=args.workers, mp_context=ctx) as pool:
-            rows = list(pool.map(partial(_run_unseen_worker, arm_specs=arm_specs, hydro=hydro), tasks))
+            new_rows = list(pool.map(partial(_run_unseen_worker, arm_specs=arm_specs, hydro=hydro), tasks))
+        rows = cached + new_rows
         (args.out_dir / "unseen108_rows.jsonl").write_text(
             "\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8",
         )
@@ -676,15 +712,19 @@ def main() -> None:
     # --- 3) WO-6 Hardware non-ideal stress (all 7 conditions) ---
     if "wo6_hw" in args.suites:
         t0 = time.perf_counter()
+        cached = _load_reusable_rows(args.reuse_baselines_dir, "wo6_hw_rows.jsonl", reusable_baseline_arms)
+        cached_arms = {r["arm"] for r in cached}
+        run_arms = [a for a in arms if a not in cached_arms]
         base_eps = b.heldout_base_episodes()
         hw_conds = list(wo6.CONDITIONS.keys())
         tasks = [
             {"arm": arm, "episode": ep, "profile": prof, "regime": reg, "hw_condition": hw_name}
-            for hw_name, arm, ep, prof, reg in product(hw_conds, arms, base_eps, wo6.PROFILES, wo6.REGIMES)
+            for hw_name, arm, ep, prof, reg in product(hw_conds, run_arms, base_eps, wo6.PROFILES, wo6.REGIMES)
         ]
-        print(f"\n[WO-6 HW Stress] Running {len(tasks)} episodes (7 HW conds x {len(arms)} arms) on {args.workers} workers...", flush=True)
+        print(f"\n[WO-6 HW Stress] Running {len(tasks)} eps (7 HW x {len(run_arms)} new arms; reusing {len(cached_arms)} baseline arms) on {args.workers} workers...", flush=True)
         with ProcessPoolExecutor(max_workers=args.workers, mp_context=ctx) as pool:
-            rows = list(pool.map(partial(_run_heldout_or_hw_worker, arm_specs=arm_specs, hydro=hydro), tasks))
+            new_rows = list(pool.map(partial(_run_heldout_or_hw_worker, arm_specs=arm_specs, hydro=hydro), tasks))
+        rows = cached + new_rows
         (args.out_dir / "wo6_hw_rows.jsonl").write_text(
             "\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8",
         )
@@ -694,7 +734,7 @@ def main() -> None:
             sub_rows = [r for r in rows if r["hw_condition"] == hw_name]
             swo6[hw_name] = _summarize_suite(sub_rows, arms, primary_seeds)
             print(f"\n  [{hw_name}]", flush=True)
-            for arm in ("d12_2a", "v9_fix_ws_s101", "static_w_safe", "static_b_mean", "static_w_aggr", "routeb_mean3", *primary_seeds):
+            for arm in ("d12_2a", "v9_fix_ws_s101", "static_w_safe", "static_b_mean", "static_v10_1_anchor", "static_hw_stiff", "static_w_aggr", "routeb_mean3", *primary_seeds):
                 if arm not in swo6[hw_name]["arms"]:
                     continue
                 st = swo6[hw_name]["arms"][arm]
@@ -712,17 +752,21 @@ def main() -> None:
     # --- 4) E1 Online plant switching (72 cases / arm) ---
     if "e1_switch" in args.suites:
         t0 = time.perf_counter()
+        cached = _load_reusable_rows(args.reuse_baselines_dir, "e1_switch_rows.jsonl", reusable_baseline_arms)
+        cached_arms = {r["arm"] for r in cached}
+        run_arms = [a for a in arms if a not in cached_arms]
         base_eps = b.heldout_base_episodes()
         tasks = [
             {
                 "arm": arm, "episode": ep, "profile": src, "target": tgt,
                 "threshold": thr, "regime": reg,
             }
-            for arm, (src, tgt, thr), reg, ep in product(arms, b.E1_DIRECTIONS, b.E1_REGIMES, base_eps)
+            for arm, (src, tgt, thr), reg, ep in product(run_arms, b.E1_DIRECTIONS, b.E1_REGIMES, base_eps)
         ]
-        print(f"\n[E1 Online Switching] Running {len(tasks)} episodes across {len(arms)} arms on {args.workers} workers...", flush=True)
+        print(f"\n[E1 Online Switching] Running {len(tasks)} eps ({len(run_arms)} new arms; reusing {len(cached_arms)} baseline arms) on {args.workers} workers...", flush=True)
         with ProcessPoolExecutor(max_workers=args.workers, mp_context=ctx) as pool:
-            rows = list(pool.map(partial(_run_e1_switch_worker, arm_specs=arm_specs, hydro=hydro), tasks))
+            new_rows = list(pool.map(partial(_run_e1_switch_worker, arm_specs=arm_specs, hydro=hydro), tasks))
+        rows = cached + new_rows
         (args.out_dir / "e1_switch_rows.jsonl").write_text(
             "\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8",
         )

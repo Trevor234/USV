@@ -324,6 +324,10 @@ def verify_and_collect(
     if not jobs:
         raise ValueError(f"No submitted jobs in {run}")
 
+    from route_b_weight_ppo import RouteBPolicySnapshot
+
+    snap = RouteBPolicySnapshot.from_json(policies[case.arm])
+    wb = snap.weight_box
     q_cts, q_psis, rds, rhos = [], [], [], []
     for j in jobs:
         if j.get("horizon_ppo_enabled") is not True:
@@ -340,8 +344,11 @@ def verify_and_collect(
         q_psi = float(j["cost_q_psi"])
         rd = float(j["cost_rd"])
         rho = float(j["eso_horizon_decay"])
-        if not (75.0 - 1e-6 <= q_ct <= 650.0 + 1e-6 and 12.0 - 1e-6 <= q_psi <= 60.0 + 1e-6
-                and 0.30 - 1e-6 <= rd <= 2.20 + 1e-6 and 0.85 - 1e-6 <= rho <= 1.00 + 1e-6):
+        # Verify both snapshot box bounds and C++ protocol hard bounds [50,800]x[5,100]x[0.20,3.00]x[0.85,1.00].
+        if not (max(50.0, wb.q_ct_min) - 1e-6 <= q_ct <= min(800.0, wb.q_ct_max) + 1e-6
+                and max(5.0, wb.q_psi_min) - 1e-6 <= q_psi <= min(100.0, wb.q_psi_max) + 1e-6
+                and max(0.20, wb.rd_min) - 1e-6 <= rd <= min(3.00, wb.rd_max) + 1e-6
+                and max(0.85, wb.rho_eso_min) - 1e-6 <= rho <= min(1.00, wb.rho_eso_max) + 1e-6):
             raise ValueError(f"Cost weights out of certified Route B box: {(q_ct, q_psi, rd, rho)}")
         q_cts.append(q_ct)
         q_psis.append(q_psi)
@@ -570,7 +577,9 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--mode", choices=("smoke", "full"), default="smoke")
     parser.add_argument("--ckpt", choices=("best_pareto", "final"), default="best_pareto")
+    parser.add_argument("--model-prefix", type=str, default="route_b_pure_4d")
     parser.add_argument("--include-static-safe", action="store_true")
+    parser.add_argument("--anchor-arm-name", type=str, default="static_w_safe")
     parser.add_argument("--parallel", type=int, choices=(1, 2, 3, 4), default=4)
     parser.add_argument("--out", type=Path, default=None)
     args = parser.parse_args()
@@ -584,19 +593,19 @@ def main() -> int:
     plants = audit.prepare_plants(out / "plant_models", contract["hydro"])
     policies: dict[str, Path] = {}
     if args.mode == "smoke":
-        s101 = MODEL_ROOT / "route_b_pure_4d_s101" / args.ckpt / "route_b_policy.json"
+        s101 = MODEL_ROOT / f"{args.model_prefix}_s101" / args.ckpt / "route_b_policy.json"
         policies["routeb_s101"] = s101
         ep0 = next(ep for ep in heldout_base_episodes() if ep["episode_name"] == "ep_50_test_heldout_combination_left_turn")
         cases = [RouteBCase(ep0, "manifest", "routeb_s101", Path(ep0["plant_model_file"]), None, DECISIONS)]
     else:
         for seed in PRIMARY_SEEDS:
-            p = MODEL_ROOT / f"route_b_pure_4d_s{seed}" / args.ckpt / "route_b_policy.json"
+            p = MODEL_ROOT / f"{args.model_prefix}_s{seed}" / args.ckpt / "route_b_policy.json"
             if not p.is_file():
                 raise FileNotFoundError(f"Missing policy: {p}")
             policies[f"routeb_s{seed}"] = p
         if args.include_static_safe:
-            policies["static_w_safe"] = build_static_w_safe_snapshot(
-                policies["routeb_s101"], out / "static_w_safe_policy.json",
+            policies[args.anchor_arm_name] = build_static_w_safe_snapshot(
+                policies["routeb_s101"], out / f"{args.anchor_arm_name}_policy.json",
             )
         hairpin_files = prepare_hairpin_files(out)
         hairpin_ep = {"episode_name": HAIRPIN_ROUTE.name, "dataset_source": "wo_05b_unseen_acceptance"}
