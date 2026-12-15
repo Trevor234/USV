@@ -131,22 +131,21 @@ def symmetrize_obs_v4_rms(rms: RunningMeanStd) -> None:
 class WeightBoxConfig:
     """Gate-0 calibrated positive-definite safety box and slew-rate limit for Route B."""
 
-    q_ct_min: float = 85.0
-    q_ct_max: float = 600.0
-    q_psi_min: float = 15.0
+    q_ct_min: float = 75.0
+    q_ct_max: float = 650.0
+    q_psi_min: float = 12.0
     q_psi_max: float = 60.0
-    rd_min: float = 0.35
-    rd_max: float = 1.80
-    rho_eso_min: float = 0.88
+    rd_min: float = 0.30
+    rd_max: float = 2.20
+    rho_eso_min: float = 0.85
     rho_eso_max: float = 1.00
-    # Safe interior initialization anchor near Gate-0 W_safe (450 / 15 / 1.50),
-    # kept slightly interior so gradients are non-saturated at step 0.
-    init_q_ct: float = 380.0
-    init_q_psi: float = 18.0
-    init_rd: float = 1.25
+    # Strictly interior initialization anchor matching Gate-0 W_safe (450 / 15 / 1.50).
+    init_q_ct: float = 450.0
+    init_q_psi: float = 15.0
+    init_rd: float = 1.50
     init_rho_eso: float = 0.98
-    # Maximum per-tick change in normalized weight action a_w in [-1, 1]^4.
-    max_delta_action: float = 0.30
+    # Maximum per-tick change in normalized weight action a_w in [-1, 1]^4 (smooth ~3-tick swing).
+    max_delta_action: float = 0.45
     # Optional hybrid residual scales (used only when mode == route_b_hybrid_6d).
     hybrid_delta_psi_scale: float = 0.15
     hybrid_delta_n_scale: float = 0.20
@@ -709,6 +708,7 @@ class RouteBFusionEnv(gym.Env):
         surge_lag_weight: float = 6.0,
         progress_weight: float = 12.0,
         regime_reward_offsets: dict[tuple[str, str, bool], float] | None = None,
+        regime_reward_scales: dict[tuple[str, str, bool], float] | None = None,
     ) -> None:
         super().__init__()
         if mode not in ROUTE_B_MODES:
@@ -761,6 +761,7 @@ class RouteBFusionEnv(gym.Env):
         self.surge_lag_weight = float(surge_lag_weight)
         self.progress_weight = float(progress_weight)
         self._regime_reward_offsets = dict(regime_reward_offsets or {})
+        self._regime_reward_scales = dict(regime_reward_scales or {})
 
         self.observation_space = spaces.Box(
             low=-np.inf, high=np.inf, shape=(OBS_V4_DIM,), dtype=np.float32,
@@ -1027,6 +1028,9 @@ class RouteBFusionEnv(gym.Env):
         bucket_key = (inner._wrench_level, inner._noise_level, bool(inner._hw_active))
         if bucket_key in self._regime_reward_offsets:
             reward -= float(self._regime_reward_offsets[bucket_key])
+        if bucket_key in self._regime_reward_scales:
+            scale_b = max(1e-3, float(self._regime_reward_scales[bucket_key]))
+            reward = float(np.clip(reward / scale_b, -15.0, 15.0))
 
         base.prev_thrust = u_applied.copy()
         self._u_prev2 = self._u_prev1.copy()
