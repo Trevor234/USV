@@ -43,6 +43,15 @@ namespace
 
 constexpr int kLegacyPGlobal = 30;
 constexpr int kPGlobal = 31;
+constexpr int kHydroLen = 19;
+constexpr int kQLen = 6;
+constexpr int kRLen = 2;
+constexpr int kRdLen = 2;
+constexpr int kQOffset = kHydroLen;
+constexpr int kROffset = kQOffset + kQLen;
+constexpr int kRdOffset = kROffset + kRLen;
+constexpr int kQfOffset = kRdOffset + kRdLen;
+constexpr double kRdSymTol = 1e-12;
 constexpr int kN = 20;
 constexpr int kCols = kN + 1;
 constexpr double kDt = 0.2;
@@ -58,6 +67,8 @@ using PredictionU = Eigen::Matrix<double, 2, kN, Eigen::RowMajor>;
 struct FusionHandle
 {
   usv_acados::AcadosBackend backend;
+  Eigen::VectorXd base_p_global;
+  Eigen::VectorXd active_p_global;
   Eigen::MatrixXd reference;
   Eigen::MatrixXd residuals;
   PredictionX prediction_x;
@@ -68,6 +79,8 @@ struct FusionHandle
     const Eigen::VectorXd & p_global, double lower, double upper,
     double max_delta)
   : backend(usv_acados::Model::Dynamic, make_problem(p_global, lower, upper, max_delta)),
+    base_p_global(p_global),
+    active_p_global(p_global),
     reference(Eigen::MatrixXd::Zero(6, kCols)),
     residuals(Eigen::MatrixXd::Zero(3, kCols))
   {
@@ -294,6 +307,111 @@ int p1_fusion_relinearize_candidate(void * handle)
   } catch (...) {
     return fail("p1_fusion_relinearize_candidate: unknown exception");
   }
+}
+
+int p1_fusion_update_cost_weights(
+  void * handle, const double Q6[6], const double R2[2], const double Rd2[2],
+  double Qf_scale)
+{
+  g_last_error.clear();
+  auto * self = static_cast<FusionHandle *>(handle);
+  if (self == nullptr) {
+    return fail("p1_fusion_update_cost_weights: handle is NULL");
+  }
+  if (Q6 == nullptr || R2 == nullptr || Rd2 == nullptr) {
+    return fail("p1_fusion_update_cost_weights: NULL weight pointer");
+  }
+  if (!std::isfinite(Qf_scale) || !(Qf_scale > 0.0)) {
+    return fail("p1_fusion_update_cost_weights: Qf_scale must be finite and > 0");
+  }
+  for (int i = 0; i < kQLen; ++i) {
+    if (!std::isfinite(Q6[i]) || !(Q6[i] > 0.0)) {
+      return fail("p1_fusion_update_cost_weights: Q must be finite and > 0");
+    }
+  }
+  for (int i = 0; i < kRLen; ++i) {
+    if (!std::isfinite(R2[i]) || !(R2[i] > 0.0)) {
+      return fail("p1_fusion_update_cost_weights: R must be finite and > 0");
+    }
+  }
+  for (int i = 0; i < kRdLen; ++i) {
+    if (!std::isfinite(Rd2[i]) || !(Rd2[i] > 0.0)) {
+      return fail("p1_fusion_update_cost_weights: Rd must be finite and > 0");
+    }
+  }
+  if (std::abs(Rd2[0] - Rd2[1]) > kRdSymTol) {
+    return fail("p1_fusion_update_cost_weights: Rd must be port-starboard symmetric");
+  }
+  try {
+    Eigen::VectorXd next = self->base_p_global;
+    for (int i = 0; i < kQLen; ++i) {
+      next[kQOffset + i] = Q6[i];
+    }
+    for (int i = 0; i < kRLen; ++i) {
+      next[kROffset + i] = R2[i];
+    }
+    for (int i = 0; i < kRdLen; ++i) {
+      next[kRdOffset + i] = Rd2[i];
+    }
+    next[kQfOffset] = Qf_scale;
+    self->prediction_valid = false;
+    const int rc = self->backend.update_p_global(next);
+    if (rc != 0) {
+      return fail("p1_fusion_update_cost_weights: update_p_global rc=" + std::to_string(rc));
+    }
+    self->active_p_global = next;
+    return 0;
+  } catch (const std::exception & exc) {
+    return fail(std::string("p1_fusion_update_cost_weights: ") + exc.what());
+  } catch (...) {
+    return fail("p1_fusion_update_cost_weights: unknown exception");
+  }
+}
+
+int p1_fusion_reset_cost_weights(void * handle)
+{
+  g_last_error.clear();
+  auto * self = static_cast<FusionHandle *>(handle);
+  if (self == nullptr) {
+    return fail("p1_fusion_reset_cost_weights: handle is NULL");
+  }
+  try {
+    self->prediction_valid = false;
+    const int rc = self->backend.update_p_global(self->base_p_global);
+    if (rc != 0) {
+      return fail("p1_fusion_reset_cost_weights: update_p_global rc=" + std::to_string(rc));
+    }
+    self->active_p_global = self->base_p_global;
+    return 0;
+  } catch (const std::exception & exc) {
+    return fail(std::string("p1_fusion_reset_cost_weights: ") + exc.what());
+  } catch (...) {
+    return fail("p1_fusion_reset_cost_weights: unknown exception");
+  }
+}
+
+int p1_fusion_get_cost_weights(
+  const FusionHandle * handle, double out_Q6[6], double out_R2[2], double out_Rd2[2],
+  double * out_Qf_scale)
+{
+  g_last_error.clear();
+  if (handle == nullptr) {
+    return fail("p1_fusion_get_cost_weights: handle is NULL");
+  }
+  if (out_Q6 == nullptr || out_R2 == nullptr || out_Rd2 == nullptr || out_Qf_scale == nullptr) {
+    return fail("p1_fusion_get_cost_weights: NULL output pointer");
+  }
+  for (int i = 0; i < kQLen; ++i) {
+    out_Q6[i] = handle->active_p_global[kQOffset + i];
+  }
+  for (int i = 0; i < kRLen; ++i) {
+    out_R2[i] = handle->active_p_global[kROffset + i];
+  }
+  for (int i = 0; i < kRdLen; ++i) {
+    out_Rd2[i] = handle->active_p_global[kRdOffset + i];
+  }
+  *out_Qf_scale = handle->active_p_global[kQfOffset];
+  return 0;
 }
 
 void p1_fusion_reset_warmstart(void * handle)

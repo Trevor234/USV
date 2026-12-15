@@ -724,3 +724,132 @@ TEST(AcadosInstanceIsolation, StageResidualAndFirstStepPreferenceSemantics)
   EXPECT_LE(du0_l, 16.0 + 1e-4);
   EXPECT_LE(du0_r, 16.0 + 1e-4);
 }
+
+TEST(FusionCapi, UpdateCostWeightsMatchesFreshSolverPreservesWarmstartAndEnforcesZ2)
+{
+  const auto base_problem = DynamicProblem();
+  void * mod_raw = nullptr;
+  ASSERT_EQ(
+    p1_fusion_create_v2(
+      base_problem.p_global.data(), static_cast<int>(base_problem.p_global.size()),
+      -25.0, 25.0, 16.0, &mod_raw),
+    0);
+  const std::unique_ptr<void, decltype(& p1_fusion_destroy)> mod(mod_raw, p1_fusion_destroy);
+
+  const std::array<double, 6> new_q = {30.0, 320.0, 22.0, 25.0, 1.0, 8.0};
+  const std::array<double, 2> new_r = {0.08, 0.20};
+  const std::array<double, 2> new_rd = {0.55, 0.55};
+  const double new_qf = 8.0;
+
+  auto fresh_problem = base_problem;
+  for (int i = 0; i < 6; ++i) {
+    fresh_problem.p_global(19 + i) = new_q[static_cast<std::size_t>(i)];
+  }
+  for (int i = 0; i < 2; ++i) {
+    fresh_problem.p_global(25 + i) = new_r[static_cast<std::size_t>(i)];
+    fresh_problem.p_global(27 + i) = new_rd[static_cast<std::size_t>(i)];
+  }
+  fresh_problem.p_global(29) = new_qf;
+  void * fresh_raw = nullptr;
+  ASSERT_EQ(
+    p1_fusion_create_v2(
+      fresh_problem.p_global.data(), static_cast<int>(fresh_problem.p_global.size()),
+      -25.0, 25.0, 16.0, &fresh_raw),
+    0);
+  const std::unique_ptr<void, decltype(& p1_fusion_destroy)> fresh(fresh_raw, p1_fusion_destroy);
+
+  // Reject invalid / asymmetric weights without mutating active state.
+  const std::array<double, 2> asym_rd = {0.55, 0.75};
+  const std::array<double, 6> neg_q = {30.0, -5.0, 22.0, 25.0, 1.0, 8.0};
+  EXPECT_NE(
+    p1_fusion_update_cost_weights(mod.get(), new_q.data(), new_r.data(), asym_rd.data(), new_qf),
+    0);
+  EXPECT_NE(
+    p1_fusion_update_cost_weights(mod.get(), neg_q.data(), new_r.data(), new_rd.data(), new_qf),
+    0);
+  EXPECT_NE(
+    p1_fusion_update_cost_weights(
+      mod.get(), new_q.data(), new_r.data(), new_rd.data(),
+      std::numeric_limits<double>::quiet_NaN()),
+    0);
+
+  // Valid update matches fresh-created solver bit-for-bit on cold start.
+  ASSERT_EQ(
+    p1_fusion_update_cost_weights(mod.get(), new_q.data(), new_r.data(), new_rd.data(), new_qf),
+    0) << p1_fusion_last_error();
+
+  std::array<double, 6> got_q{};
+  std::array<double, 2> got_r{}, got_rd{};
+  double got_qf = 0.0;
+  ASSERT_EQ(
+    p1_fusion_get_cost_weights(
+      static_cast<FusionHandle *>(mod.get()), got_q.data(), got_r.data(), got_rd.data(), &got_qf),
+    0);
+  EXPECT_DOUBLE_EQ(got_q[1], 320.0);
+  EXPECT_DOUBLE_EQ(got_q[2], 22.0);
+  EXPECT_DOUBLE_EQ(got_rd[0], 0.55);
+  EXPECT_DOUBLE_EQ(got_qf, 8.0);
+
+  Eigen::VectorXd state(6);
+  state << 0.05, 0.28, -0.14, 0.55, 0.06, -0.08;
+  const Eigen::Matrix<double, 6, 21, Eigen::RowMajor> ref = StraightReference(6, 20, 0.2, 0.6);
+  const Eigen::Matrix<double, 3, 21, Eigen::RowMajor> res =
+    Eigen::Matrix<double, 3, 21, Eigen::RowMajor>::Zero();
+  const Eigen::Vector2d q_zero(0.0, 0.0);
+  Eigen::Vector2d u_mod, u_fresh;
+  ASSERT_EQ(
+    p1_fusion_solve_v2(
+      mod.get(), state.data(), ref.data(), ref.row(2).data(), res.data(),
+      q_zero.data(), 0.0, u_mod.data(), nullptr),
+    0) << p1_fusion_last_error();
+  ASSERT_EQ(
+    p1_fusion_solve_v2(
+      fresh.get(), state.data(), ref.data(), ref.row(2).data(), res.data(),
+      q_zero.data(), 0.0, u_fresh.data(), nullptr),
+    0) << p1_fusion_last_error();
+  EXPECT_LT((u_mod - u_fresh).cwiseAbs().maxCoeff(), 1e-12);
+
+  // Accept candidate to populate warmstart, then update weights again and confirm warmstart stays.
+  p1_fusion_accept(mod.get(), u_mod.data());
+  EXPECT_EQ(p1_fusion_has_warmstart(mod.get()), 1);
+  const std::array<double, 6> next_q = {30.0, 180.0, 40.0, 25.0, 1.0, 8.0};
+  const std::array<double, 2> next_rd = {0.95, 0.95};
+  ASSERT_EQ(
+    p1_fusion_update_cost_weights(mod.get(), next_q.data(), new_r.data(), next_rd.data(), new_qf),
+    0);
+  EXPECT_EQ(p1_fusion_has_warmstart(mod.get()), 1);
+
+  // Verify exact Z2 port-starboard symmetry under updated weights on cold start.
+  p1_fusion_reset_warmstart(mod.get());
+  p1_fusion_reset_warmstart(fresh.get());
+  ASSERT_EQ(
+    p1_fusion_update_cost_weights(fresh.get(), next_q.data(), new_r.data(), next_rd.data(), new_qf),
+    0);
+  Eigen::VectorXd state_mir = state;
+  state_mir(1) = -state(1);
+  state_mir(2) = -state(2);
+  state_mir(4) = -state(4);
+  state_mir(5) = -state(5);
+  Eigen::Vector2d u_orig, u_mir;
+  ASSERT_EQ(
+    p1_fusion_solve_v2(
+      mod.get(), state.data(), ref.data(), ref.row(2).data(), res.data(),
+      q_zero.data(), 0.0, u_orig.data(), nullptr),
+    0);
+  ASSERT_EQ(
+    p1_fusion_solve_v2(
+      fresh.get(), state_mir.data(), ref.data(), ref.row(2).data(), res.data(),
+      q_zero.data(), 0.0, u_mir.data(), nullptr),
+    0);
+  EXPECT_LT(std::abs(u_mir(0) - u_orig(1)), 1e-12);
+  EXPECT_LT(std::abs(u_mir(1) - u_orig(0)), 1e-12);
+
+  // Reset restores baseline weights.
+  ASSERT_EQ(p1_fusion_reset_cost_weights(mod.get()), 0);
+  ASSERT_EQ(
+    p1_fusion_get_cost_weights(
+      static_cast<FusionHandle *>(mod.get()), got_q.data(), got_r.data(), got_rd.data(), &got_qf),
+    0);
+  EXPECT_DOUBLE_EQ(got_q[1], base_problem.p_global(20));
+  EXPECT_DOUBLE_EQ(got_rd[0], base_problem.p_global(27));
+}

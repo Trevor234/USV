@@ -80,8 +80,13 @@ class FusionSolver:
         self._lib = _load_lib(lib_path)
         self.lib_path = Path(self._lib._name).resolve()
         self.supports_solve_v2 = hasattr(self._lib, "p1_fusion_solve_v2")
+        self.supports_weight_update = hasattr(self._lib, "p1_fusion_update_cost_weights")
         if require_solve_v2 and not self.supports_solve_v2:
             raise FusionSolverAbiError(f"{self.lib_path} lacks p1_fusion_solve_v2")
+        self.base_Q = arr[19:25].copy()
+        self.base_R = arr[25:27].copy()
+        self.base_Rd = arr[27:29].copy()
+        self.base_Qf_scale = float(arr[29])
         self._handle = ctypes.c_void_p()
         rc = self._lib.p1_fusion_create_v2(
             arr.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
@@ -218,6 +223,73 @@ class FusionSolver:
         if rc != 0:
             raise FusionSolverError(self._last_error(f"p1_fusion_relinearize_candidate rc={rc}"))
 
+    def update_cost_weights(
+        self,
+        Q=None,
+        R=None,
+        Rd=None,
+        Qf_scale: float | None = None,
+    ) -> None:
+        """Update NMPC cost weights in p_global[19..29] while preserving hydro & warmstart."""
+        if self._closed:
+            raise FusionSolverError("solver 已关闭")
+        if not self.supports_weight_update:
+            raise FusionSolverAbiError(f"{self.lib_path} lacks p1_fusion_update_cost_weights")
+        q_arr = np.ascontiguousarray(
+            self.base_Q if Q is None else np.asarray(Q, dtype=np.float64).reshape(-1)
+        )
+        r_arr = np.ascontiguousarray(
+            self.base_R if R is None else np.asarray(R, dtype=np.float64).reshape(-1)
+        )
+        rd_arr = np.ascontiguousarray(
+            self.base_Rd if Rd is None else np.asarray(Rd, dtype=np.float64).reshape(-1)
+        )
+        qf = self.base_Qf_scale if Qf_scale is None else float(Qf_scale)
+        if q_arr.size != 6 or r_arr.size != 2 or rd_arr.size != 2:
+            raise ValueError(
+                f"Invalid weight dims: Q={q_arr.size}, R={r_arr.size}, Rd={rd_arr.size}"
+            )
+        rc = self._lib.p1_fusion_update_cost_weights(
+            self._handle,
+            q_arr.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            r_arr.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            rd_arr.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            ctypes.c_double(qf),
+        )
+        if rc != 0:
+            raise FusionSolverError(self._last_error(f"p1_fusion_update_cost_weights rc={rc}"))
+
+    def reset_cost_weights(self) -> None:
+        """Restore baseline cost weights provided at solver creation."""
+        if self._closed:
+            raise FusionSolverError("solver 已关闭")
+        if not self.supports_weight_update:
+            raise FusionSolverAbiError(f"{self.lib_path} lacks p1_fusion_reset_cost_weights")
+        rc = self._lib.p1_fusion_reset_cost_weights(self._handle)
+        if rc != 0:
+            raise FusionSolverError(self._last_error(f"p1_fusion_reset_cost_weights rc={rc}"))
+
+    def get_cost_weights(self) -> tuple[np.ndarray, np.ndarray, np.ndarray, float]:
+        """Read back currently active (Q6, R2, Rd2, Qf_scale) from native solver."""
+        if self._closed:
+            raise FusionSolverError("solver 已关闭")
+        if not self.supports_weight_update:
+            raise FusionSolverAbiError(f"{self.lib_path} lacks p1_fusion_get_cost_weights")
+        out_q = np.empty(6, dtype=np.float64)
+        out_r = np.empty(2, dtype=np.float64)
+        out_rd = np.empty(2, dtype=np.float64)
+        out_qf = ctypes.c_double(0.0)
+        rc = self._lib.p1_fusion_get_cost_weights(
+            self._handle,
+            out_q.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            out_r.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            out_rd.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            ctypes.byref(out_qf),
+        )
+        if rc != 0:
+            raise FusionSolverError(self._last_error(f"p1_fusion_get_cost_weights rc={rc}"))
+        return out_q, out_r, out_rd, float(out_qf.value)
+
     def set_anchor(self, anchor) -> None:
         """设定上一拍实际下发控制（生产顺序：reset → set_anchor → solve）。"""
         a = np.ascontiguousarray(np.asarray(anchor, dtype=np.float64).reshape(-1))
@@ -326,6 +398,30 @@ def _load_lib(lib_path: str | None) -> ctypes.CDLL:
     if relinearize is not None:
         relinearize.restype = ctypes.c_int
         relinearize.argtypes = [ctypes.c_void_p]
+    update_weights = getattr(lib, "p1_fusion_update_cost_weights", None)
+    if update_weights is not None:
+        update_weights.restype = ctypes.c_int
+        update_weights.argtypes = [
+            ctypes.c_void_p,
+            ctypes.POINTER(ctypes.c_double),
+            ctypes.POINTER(ctypes.c_double),
+            ctypes.POINTER(ctypes.c_double),
+            ctypes.c_double,
+        ]
+    reset_weights = getattr(lib, "p1_fusion_reset_cost_weights", None)
+    if reset_weights is not None:
+        reset_weights.restype = ctypes.c_int
+        reset_weights.argtypes = [ctypes.c_void_p]
+    get_weights = getattr(lib, "p1_fusion_get_cost_weights", None)
+    if get_weights is not None:
+        get_weights.restype = ctypes.c_int
+        get_weights.argtypes = [
+            ctypes.c_void_p,
+            ctypes.POINTER(ctypes.c_double),
+            ctypes.POINTER(ctypes.c_double),
+            ctypes.POINTER(ctypes.c_double),
+            ctypes.POINTER(ctypes.c_double),
+        ]
     lib.p1_fusion_set_anchor.restype = None
     lib.p1_fusion_set_anchor.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_double)]
     lib.p1_fusion_accept.restype = None

@@ -92,6 +92,22 @@ void p1_fusion_accept(void * handle, const double anchor[2]);
 /* Warm-start the same tick from the last successful candidate. */
 int p1_fusion_relinearize_candidate(void * handle);
 
+/// Update only cost weights in p_global[19..29] (Q6, R2, Rd2, Qf_scale).
+/// Hydrodynamics p_global[0..18] and drag_ff_gain p_global[30] remain immutable.
+/// Requires finite positive weights and symmetric Rd2[0] == Rd2[1] for Z2 equivariance.
+/// Preserves warm-start trajectory and anchor; returns 0 on success.
+int p1_fusion_update_cost_weights(
+  void * handle, const double Q6[6], const double R2[2], const double Rd2[2],
+  double Qf_scale);
+
+/// Restore p_global[19..29] cost weights to the baseline values provided at creation.
+int p1_fusion_reset_cost_weights(void * handle);
+
+/// Read back the active cost weights (Q6, R2, Rd2, Qf_scale). Returns 0 on success.
+int p1_fusion_get_cost_weights(
+  const FusionHandle * handle, double out_Q6[6], double out_R2[2], double out_Rd2[2],
+  double * out_Qf_scale);
+
 /// 受检整体重置（清 warm/anchor/候选）。
 void p1_fusion_reset_warmstart(void * handle);
 
