@@ -127,20 +127,29 @@ int main()
     out["action_dim"] = snap.action_dim();
 
     int running_prog = 0;
+    p1_horizon::ObsV4HistoryBuffer v4_hist(p1_horizon::kHistoryWindowTicks);
+    p1_horizon::WeightModulationState v4_wstate(snap.weight_box());
+    if (snap.is_route_b()) v4_wstate.reset();
     Json steps_out = Json::array();
     if (input.contains("steps"))
     {
       for (const auto & st : input.at("steps"))
       {
         Json rec;
-        Eigen::Matrix<double, p1_horizon::kObsV3Dim, 1> obs;
+        Eigen::VectorXd obs = Eigen::VectorXd::Zero(snap.obs_dim());
         int prog_idx = st.value("prog_idx", -1);
         double kappa_ahead = st.value("kappa_ahead", 0.0);
 
-        if (st.contains("obs_56") && !st.at("obs_56").is_null())
+        if (st.contains("obs_72") && !st.at("obs_72").is_null())
+        {
+          obs = vec_from_json<p1_horizon::kObsV4Dim>(st.at("obs_72"), "obs_72");
+          const auto direct_raw = snap.predict_raw_action_dyn(obs);
+          rec["direct_raw_action"] = dyn_vec_to_json(direct_raw);
+        }
+        else if (st.contains("obs_56") && !st.at("obs_56").is_null())
         {
           obs = vec_from_json<p1_horizon::kObsV3Dim>(st.at("obs_56"), "obs_56");
-          const auto direct_raw = snap.predict_raw_action(obs);
+          const auto direct_raw = snap.predict_raw_action_dyn(obs);
           rec["direct_raw_action"] = dyn_vec_to_json(direct_raw);
         }
 
@@ -161,14 +170,28 @@ int main()
           }
           if (!cache.empty())
           {
-            obs = p1_horizon::compose_observation_v3(state6, cache, prog_idx, prev_u, diag, gp_res);
-            rec["obs_56"] = vec_to_json<p1_horizon::kObsV3Dim>(obs);
+            if (snap.is_route_b())
+            {
+              const auto obs72 = p1_horizon::compose_observation_v4(
+                  state6, cache, prog_idx, prev_u, diag, gp_res, v4_hist, v4_wstate.eff_a());
+              obs = obs72;
+              rec["obs_72"] = vec_to_json<p1_horizon::kObsV4Dim>(obs72);
+            }
+            else
+            {
+              const auto obs56 = p1_horizon::compose_observation_v3(
+                  state6, cache, prog_idx, prev_u, diag, gp_res);
+              obs = obs56;
+              rec["obs_56"] = vec_to_json<p1_horizon::kObsV3Dim>(obs56);
+            }
           }
           rec["prog_idx"] = prog_idx;
           rec["kappa_ahead"] = kappa_ahead;
 
-          const auto raw_act = snap.predict_raw_action(obs);
-          const auto act = snap.raw_to_horizon_action(raw_act, state6, diag, kappa_ahead);
+          const auto raw_act = snap.predict_raw_action_dyn(obs);
+          const auto act = snap.is_route_b()
+              ? snap.step_route_b_action(raw_act, state6, diag, kappa_ahead, v4_wstate)
+              : snap.raw_to_horizon_action(raw_act, state6, diag, kappa_ahead);
           const double dt = st.value("dt", 0.2);
           const int offset = st.value("offset", 2);
           const double base_lead_s = st.value("base_lead_s", 0.26);
@@ -186,6 +209,10 @@ int main()
               {"stage_kappa_gain", act.stage_kappa_gain},
               {"effective_lead_s", eff_lead},
               {"effective_rho_eso", eff_rho},
+              {"has_cost_weights", act.has_cost_weights},
+              {"q_ct", act.q_ct},
+              {"q_psi", act.q_psi},
+              {"rd", act.rd},
           };
 
           if (!ref_input.path.empty())
@@ -251,13 +278,19 @@ int main()
       const int offset = s0.value("offset", 2);
       const double base_lead_s = s0.value("base_lead_s", 0.26);
       const double cruise = s0.value("cruise", 0.6);
-      const auto obs0 = p1_horizon::compose_observation_v3(state6, cache, 0, prev_u, diag, gp_res);
+      p1_horizon::ObsV4HistoryBuffer bench_hist(p1_horizon::kHistoryWindowTicks);
+      p1_horizon::WeightModulationState bench_wstate(snap.weight_box());
+      if (snap.is_route_b()) bench_wstate.reset();
+      const Eigen::VectorXd obs0 = snap.is_route_b()
+          ? Eigen::VectorXd(p1_horizon::compose_observation_v4(
+                state6, cache, 0, prev_u, diag, gp_res, bench_hist, bench_wstate.eff_a()))
+          : Eigen::VectorXd(p1_horizon::compose_observation_v3(state6, cache, 0, prev_u, diag, gp_res));
 
       // Warmup
       double checksum = 0.0;
       for (int i = 0; i < 100; ++i)
       {
-        const auto a = snap.predict_raw_action(obs0);
+        const auto a = snap.predict_raw_action_dyn(obs0);
         checksum += a[0];
       }
 
@@ -266,7 +299,7 @@ int main()
       for (int i = 0; i < bench_iters; ++i)
       {
         const auto t0 = std::chrono::steady_clock::now();
-        const auto a = snap.predict_raw_action(obs0);
+        const auto a = snap.predict_raw_action_dyn(obs0);
         const auto t1 = std::chrono::steady_clock::now();
         checksum += a[0];
         mlp_us.push_back(std::chrono::duration<double, std::micro>(t1 - t0).count());
@@ -278,10 +311,23 @@ int main()
       {
         const auto t0 = std::chrono::steady_clock::now();
         const int prog = p1_horizon::advance_progress(cache, state6[0], state6[1], 0);
-        const auto obs = p1_horizon::compose_observation_v3(state6, cache, prog, prev_u, diag, gp_res);
-        const auto raw = snap.predict_raw_action(obs);
-        const auto act = snap.raw_to_horizon_action(
-            raw, state6, diag, cache.kappa_ahead[static_cast<std::size_t>(prog)]);
+        Eigen::VectorXd obs;
+        p1_horizon::HorizonShapingAction act;
+        if (snap.is_route_b())
+        {
+          obs = p1_horizon::compose_observation_v4(
+              state6, cache, prog, prev_u, diag, gp_res, bench_hist, bench_wstate.eff_a());
+          const auto raw = snap.predict_raw_action_dyn(obs);
+          act = snap.step_route_b_action(
+              raw, state6, diag, cache.kappa_ahead[static_cast<std::size_t>(prog)], bench_wstate);
+        }
+        else
+        {
+          obs = p1_horizon::compose_observation_v3(state6, cache, prog, prev_u, diag, gp_res);
+          const auto raw = snap.predict_raw_action_dyn(obs);
+          act = snap.raw_to_horizon_action(
+              raw, state6, diag, cache.kappa_ahead[static_cast<std::size_t>(prog)]);
+        }
         usv_mpc::ReferenceOptions ref_opts;
         ref_opts.projection_mode = "polyline_time";
         ref_opts.lead_s = act.effective_lead_s(base_lead_s, offset, dt, cfg);
@@ -289,7 +335,7 @@ int main()
             state6, ref_input, 20, dt, offset, cruise, ref_opts, nullptr);
         p1_horizon::shape_and_unwrap_reference(ref_mat, state6[2], act, cfg, true, dt);
         const auto t1 = std::chrono::steady_clock::now();
-        checksum += ref_mat(2, 0);
+        checksum += ref_mat(2, 0) + (act.has_cost_weights ? act.q_ct * 1e-6 : 0.0);
         pipe_us.push_back(std::chrono::duration<double, std::micro>(t1 - t0).count());
       }
 

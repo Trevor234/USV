@@ -55,7 +55,9 @@ P1_H(mass);P1_H(Iz);P1_H(xg);P1_H(d_thruster);P1_H(Xu_dot);P1_H(Yv_dot);P1_H(Yr_
 return p;}
 inline Json job_json(const Job & j){return {{"schema",j.schema_version},{"run_id",j.run_id},{"boot_id",j.boot_id},{"contract_hash",j.contract_hash},{"nominal_hash",j.nominal_hash},{"worker_instance",j.worker_instance},{"job_id",j.job_id},{"target_tick",j.target_tick},{"task_generation",j.task_generation},{"model_generation",j.model_generation},{"config_generation",j.config_generation},{"schedule_generation",j.schedule_generation},{"clock_epoch",j.clock_epoch},{"tick_origin_ns",j.tick_origin_steady_ns},{"freeze_ns",j.freeze_steady_ns},{"deadline_ns",j.deadline_steady_ns},{"target_ns",j.target_steady_ns},{"target_sim_ns",j.target_sim_ns},{"odom_stamp_ns",j.odom_stamp_ns},{"imu_stamp_ns",j.imu_stamp_ns},{"odom_receive_ns",j.odom_receive_ns},{"imu_receive_ns",j.imu_receive_ns},{"odom_sequence",j.odom_sequence},{"imu_sequence",j.imu_sequence},{"r_from_imu",j.r_from_imu},{"N",j.horizon_steps},{"dt",j.prediction_dt},{"frozen_state",j.frozen_state},{"target_state",j.target_state},{"reference",j.reference},{"anchor_n",j.anchor_n},{"anchor_sequence",j.anchor_sequence},{"anchor_publish_ns",j.anchor_publish_ns},{"anchor_known",j.anchor_known},{"reset_warmstart",j.reset_warmstart},{"frozen_clock_sim_ns",j.frozen_clock_sim_ns},{"frozen_clock_receive_ns",j.frozen_clock_receive_ns},{"assumed_rtf",j.assumed_rtf},{"anchor_source",j.anchor_source},{"anchor_producer",j.anchor_producer},{"anchor_run_id",j.anchor_run_id},{"history_sim_ns",j.history_sim_ns},{"history_channel",j.history_channel},{"history_n",j.history_n},{"gp_snapshot_id",j.gp_snapshot_id},{"gp_snapshot_sha256",j.gp_snapshot_sha256},{"gp_generation",j.gp_generation},{"stage_residuals",j.stage_residuals},{"stage_residuals_digest",j.stage_residuals_digest},{"ppo_proposal_used",j.ppo_proposal_used},{"ppo_policy_sha256",j.ppo_policy_sha256},{"ppo_obs_seq",j.ppo_obs_seq},{"ppo_q_pi",j.ppo_q_pi},{"ppo_lambda_pi",j.ppo_lambda_pi},{"ppo_reject_reason",j.ppo_reject_reason},{"reference_path_tangent", j.reference_path_tangent},
   {"dob_enabled", j.dob_enabled}, {"dob_wrench_world", j.dob_wrench_world},
-  {"gp_residual_scale", j.gp_residual_scale}, {"eso_horizon_decay", j.eso_horizon_decay}};}
+  {"gp_residual_scale", j.gp_residual_scale}, {"eso_horizon_decay", j.eso_horizon_decay},
+  {"cost_weights_override", j.cost_weights_override}, {"cost_q_ct", j.cost_q_ct},
+  {"cost_q_psi", j.cost_q_psi}, {"cost_rd", j.cost_rd}};}
 
 // ---- 方案 A 执行封签：Job -> 事务身份/网格/轴的唯一映射 ----
 // 这些转换集中在一处，Regulator 与 Worker 必须得到同一结果；任何一处自己
@@ -93,6 +95,11 @@ if(!finite_array(j.dob_wrench_world) ||
    !std::isfinite(j.gp_residual_scale) || j.gp_residual_scale < 0.0 || j.gp_residual_scale > 1.0 ||
    !std::isfinite(j.eso_horizon_decay) || j.eso_horizon_decay <= 0.0 || j.eso_horizon_decay > 1.0)
   return "invalid_gp_residual_basis";
+if(j.cost_weights_override && (
+   !std::isfinite(j.cost_q_ct) || j.cost_q_ct < 50.0 || j.cost_q_ct > 800.0 ||
+   !std::isfinite(j.cost_q_psi) || j.cost_q_psi < 5.0 || j.cost_q_psi > 100.0 ||
+   !std::isfinite(j.cost_rd) || j.cost_rd < 0.20 || j.cost_rd > 3.00))
+  return "invalid_cost_weights_override";
 if(j.gp_generation==0||j.gp_snapshot_id.empty()||j.gp_snapshot_sha256.size()!=64||j.stage_residuals_digest.size()!=64||j.stage_residuals[60]!=0.0||j.stage_residuals[61]!=0.0||j.stage_residuals[62]!=0.0||(!j.ppo_proposal_used&&j.ppo_lambda_pi!=0.0))return "gp_or_ppo_contract";
 for(int i=0;i<2;++i)if(!j.anchor_known[i]||j.anchor_n[i]<-25||j.anchor_n[i]>25||j.anchor_publish_ns[i]<=0||j.anchor_publish_ns[i]>j.freeze_steady_ns)return "unknown_or_invalid_anchor";
 if(j.history_sim_ns.size()>256||j.history_channel.size()!=j.history_sim_ns.size()||j.history_n.size()!=j.history_sim_ns.size()||!finite_array(j.history_n)||j.assumed_rtf!=1.0||j.frozen_clock_receive_ns>j.freeze_steady_ns)return "history_shape_or_time";

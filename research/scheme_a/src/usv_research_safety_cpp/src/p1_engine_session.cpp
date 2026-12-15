@@ -172,6 +172,7 @@ EngineSession::EngineSession(std::unique_ptr<usv_acados::AcadosBackend> backend,
   if (!g1) throw std::runtime_error("engine session requires registered generation 1");
   boot_.content = g1->content;
   boot_.baseline = frozen_baseline_from_backend();
+  active_committed_content_ = boot_.content;
 
   // 唯一的 capsule 生命周期令牌：构造源与事务共享它，源在会话销毁后立即过期。
   auto lifetime = std::make_shared<const std::uint64_t>(reinterpret_cast<std::uintptr_t>(this));
@@ -194,7 +195,13 @@ EngineSession::EngineSession(std::unique_ptr<usv_acados::AcadosBackend> backend,
 
   model_txn::TransactionApi api;
   api.set_global = [this](const model_reference::Content & c) {
-    return set_global(api_route_, c);
+    auto res = set_global(api_route_, c);
+    if (res.ok)
+    {
+      active_committed_content_ = c;
+      cost_weights_overridden_ = false;
+    }
+    return res;
   };
   api.reset = [this](int qp) { return reset_native(api_route_, qp); };
   api.sync_cpp_state = [this](const model_reference::Content & c) {
@@ -251,6 +258,39 @@ TransactionResult EngineSession::apply(
   }
   prepared_valid_ = false;
   return to_result(txn_->apply(prepared_.handle, stop, expired, now_ns));
+}
+
+int EngineSession::apply_bounded_cost_weights(double q_ct, double q_psi, double rd)
+{
+  if (!std::isfinite(q_ct) || q_ct < 50.0 || q_ct > 800.0 ||
+      !std::isfinite(q_psi) || q_psi < 5.0 || q_psi > 100.0 ||
+      !std::isfinite(rd) || rd < 0.20 || rd > 3.00)
+  {
+    return -1;
+  }
+  model_reference::Content next = active_committed_content_;
+  next[usv_nmpc::kPGOFF_Q + 1] = q_ct;
+  next[usv_nmpc::kPGOFF_Q + 2] = q_psi;
+  next[usv_nmpc::kPGOFF_Rd + 0] = rd;
+  next[usv_nmpc::kPGOFF_Rd + 1] = rd;
+  Eigen::VectorXd values(static_cast<int>(next.size()));
+  for (std::size_t i = 0; i < next.size(); ++i) values[static_cast<int>(i)] = next[i];
+  const int rc = backend_->update_p_global(values);
+  if (rc == 0) cost_weights_overridden_ = true;
+  return rc;
+}
+
+int EngineSession::reset_cost_weights_to_committed()
+{
+  if (!cost_weights_overridden_) return 0;
+  Eigen::VectorXd values(static_cast<int>(active_committed_content_.size()));
+  for (std::size_t i = 0; i < active_committed_content_.size(); ++i)
+  {
+    values[static_cast<int>(i)] = active_committed_content_[i];
+  }
+  const int rc = backend_->update_p_global(values);
+  if (rc == 0) cost_weights_overridden_ = false;
+  return rc;
 }
 
 TransactionResult EngineSession::entry_refusal(

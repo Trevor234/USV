@@ -7,6 +7,7 @@
 #pragma once
 
 #include <array>
+#include <deque>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -22,6 +23,9 @@ namespace p1_horizon
 {
 
 inline constexpr int kObsV3Dim = 56;
+inline constexpr int kObsV4ExtraDim = 16;
+inline constexpr int kObsV4Dim = kObsV3Dim + kObsV4ExtraDim;
+inline constexpr int kHistoryWindowTicks = 4;
 inline constexpr int kLookaheadDim = 8;
 inline constexpr std::array<double, kLookaheadDim> kDefaultLookaheadM = {
     0.4, 0.8, 1.4, 2.2, 3.2, 4.4, 5.8, 7.5};
@@ -58,6 +62,10 @@ struct HorizonShapingAction
   double delta_n_m = 0.0;
   double delta_r_radps = 0.0;
   double stage_kappa_gain = 0.0;
+  bool has_cost_weights = false;
+  double q_ct = 85.0;
+  double q_psi = 60.0;
+  double rd = 0.75;
 
   double effective_lead_s(
       double base_lead_s,
@@ -66,6 +74,85 @@ struct HorizonShapingAction
       const HorizonShapingConfig & cfg) const noexcept;
 
   double effective_rho_eso(const HorizonShapingConfig & cfg) const noexcept;
+};
+
+struct WeightBoxConfig
+{
+  double q_ct_min = 75.0;
+  double q_ct_max = 650.0;
+  double q_psi_min = 12.0;
+  double q_psi_max = 60.0;
+  double rd_min = 0.30;
+  double rd_max = 2.20;
+  double rho_eso_min = 0.85;
+  double rho_eso_max = 1.00;
+  double init_q_ct = 450.0;
+  double init_q_psi = 15.0;
+  double init_rd = 1.50;
+  double init_rho_eso = 0.98;
+  double max_delta_action = 0.45;
+  double hybrid_delta_psi_scale = 0.15;
+  double hybrid_delta_n_scale = 0.20;
+  double d12_k_crab = 0.05;
+  double d12_k_kappa = 0.50;
+  double d12_psi_max_rad = 0.25;
+  double d12_lead_s = 0.20;
+  double frozen_lead_s = 0.26;
+
+  Eigen::Vector4d init_weight_action() const noexcept;
+  void decode_weights(
+      const Eigen::Vector4d & a_w,
+      double & q_ct,
+      double & q_psi,
+      double & rd,
+      double & rho_eso) const noexcept;
+};
+
+class WeightModulationState
+{
+public:
+  explicit WeightModulationState(const WeightBoxConfig & box = WeightBoxConfig{});
+
+  Eigen::Vector4d reset();
+  const Eigen::Vector4d & eff_a() const noexcept { return eff_a_; }
+
+  HorizonShapingAction step(
+      const Eigen::VectorXd & raw_action,
+      const std::string & mode,
+      double base_delta_psi);
+
+private:
+  WeightBoxConfig box_{};
+  Eigen::Vector4d eff_a_ = Eigen::Vector4d::Zero();
+};
+
+class ObsV4HistoryBuffer
+{
+public:
+  explicit ObsV4HistoryBuffer(int window = kHistoryWindowTicks);
+
+  void reset();
+  void push(
+      const Eigen::Vector2d & u_applied,
+      double v_meas,
+      double r_meas,
+      double e_ct,
+      double w_bu,
+      double w_bv);
+
+  Eigen::Matrix<double, kObsV4ExtraDim, 1> compute_extra_16(
+      double e_ct,
+      double e_lag,
+      const Eigen::Vector4d & eff_weight_action,
+      double kappa_now,
+      double kappa_ahead) const;
+
+private:
+  int window_ = kHistoryWindowTicks;
+  std::deque<Eigen::Vector2d> u_hist_;
+  std::deque<Eigen::Vector2d> vr_hist_;
+  std::deque<double> ect_hist_;
+  std::deque<Eigen::Vector2d> wb_hist_;
 };
 
 struct TrustDiagnostics
@@ -121,6 +208,24 @@ Eigen::Matrix<double, kObsV3Dim, 1> compose_observation_v3(
     const Eigen::Vector3d & gp_step_res,
     const std::array<double, kLookaheadDim> & lookahead = kDefaultLookaheadM);
 
+/// Compute signed cross-track error e_ct and along-track lag e_lag at prog_idx.
+std::pair<double, double> compute_path_geometry_errors(
+    const usv_mpc::Vector6d & state6,
+    const ReferenceCache & cache,
+    int prog_idx) noexcept;
+
+/// Assemble 72-D ppo-obs-v4 vector (56-D v3 + 16-D history/weight extension, float32-rounded).
+Eigen::Matrix<double, kObsV4Dim, 1> compose_observation_v4(
+    const usv_mpc::Vector6d & state6,
+    const ReferenceCache & cache,
+    int prog_idx,
+    const Eigen::Vector2d & prev_thrust,
+    const TrustDiagnostics & diag,
+    const Eigen::Vector3d & gp_step_res,
+    ObsV4HistoryBuffer & hist,
+    const Eigen::Vector4d & eff_weight_action,
+    const std::array<double, kLookaheadDim> & lookahead = kDefaultLookaheadM);
+
 /// Apply bounded horizon shaping to a (6 x N+1) reference matrix and unwrap yaw continuously.
 void shape_and_unwrap_reference(
     Eigen::MatrixXd & ref,
@@ -143,8 +248,11 @@ public:
       const std::string & path,
       const std::string & expected_sha256 = "");
 
-  /// Compute deterministic clipped [-1, 1]^{3 or 4} action with exact Z2 reflection averaging.
+  /// Compute deterministic clipped [-1, 1]^{3 or 4} action with exact Z2 reflection averaging (v3 56-D).
   Eigen::VectorXd predict_raw_action(const Eigen::Matrix<double, kObsV3Dim, 1> & obs_raw) const;
+
+  /// Dynamic-dimension deterministic clipped [-1, 1]^d action (supports both 56-D v3 and 72-D v4).
+  Eigen::VectorXd predict_raw_action_dyn(const Eigen::VectorXd & obs_raw) const;
 
   HorizonShapingAction raw_to_horizon_action(
       const Eigen::VectorXd & raw_act,
@@ -152,14 +260,23 @@ public:
       const TrustDiagnostics & diag,
       double kappa_ahead) const;
 
+  HorizonShapingAction step_route_b_action(
+      const Eigen::VectorXd & raw_act,
+      const usv_mpc::Vector6d & state6,
+      const TrustDiagnostics & diag,
+      double kappa_ahead,
+      WeightModulationState & state) const;
+
   const std::string & sha256() const noexcept { return sha256_; }
   const std::string & mode() const noexcept { return mode_; }
+  bool is_route_b() const noexcept { return is_route_b_; }
+  const WeightBoxConfig & weight_box() const noexcept { return weight_box_; }
   int obs_dim() const noexcept { return obs_dim_; }
   int action_dim() const noexcept { return action_dim_; }
   HorizonShapingConfig horizon_config() const;
 
 private:
-  Eigen::VectorXd mlp_forward(const Eigen::Matrix<double, kObsV3Dim, 1> & obs_norm_masked) const;
+  Eigen::VectorXd mlp_forward(const Eigen::VectorXd & obs_norm_masked) const;
   double analytic_base_delta_psi(
       const usv_mpc::Vector6d & state6,
       const TrustDiagnostics & diag,
@@ -168,15 +285,16 @@ private:
 
   std::string sha256_;
   std::string mode_ = "d12_residual_4d";
+  bool is_route_b_ = false;
+  WeightBoxConfig weight_box_{};
   int obs_dim_ = kObsV3Dim;
   int action_dim_ = 4;
   double clip_obs_ = 10.0;
   double epsilon_ = 1e-8;
-  Eigen::Matrix<double, kObsV3Dim, 1> obs_mean_ = Eigen::Matrix<double, kObsV3Dim, 1>::Zero();
-  Eigen::Matrix<double, kObsV3Dim, 1> obs_var_ = Eigen::Matrix<double, kObsV3Dim, 1>::Ones();
-  Eigen::Matrix<double, kObsV3Dim, 1> se2_mask_ = Eigen::Matrix<double, kObsV3Dim, 1>::Ones();
-  Eigen::Matrix<double, kObsV3Dim, kObsV3Dim> z2_perm_mat_ =
-      Eigen::Matrix<double, kObsV3Dim, kObsV3Dim>::Identity();
+  Eigen::VectorXd obs_mean_ = Eigen::VectorXd::Zero(kObsV3Dim);
+  Eigen::VectorXd obs_var_ = Eigen::VectorXd::Ones(kObsV3Dim);
+  Eigen::VectorXd se2_mask_ = Eigen::VectorXd::Ones(kObsV3Dim);
+  Eigen::MatrixXd z2_perm_mat_ = Eigen::MatrixXd::Identity(kObsV3Dim, kObsV3Dim);
   Eigen::VectorXd action_parity_;
   std::vector<Layer> layers_;
 

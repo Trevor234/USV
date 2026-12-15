@@ -433,23 +433,38 @@ HorizonPolicySnapshot HorizonPolicySnapshot::from_json_file(
   {
     throw std::runtime_error(std::string("invalid horizon policy JSON: ") + err.what());
   }
-  if (doc.value("obs_contract_version", std::string()) != "ppo-obs-v3")
-  {
-    throw std::runtime_error("horizon_policy obs_contract_version must be ppo-obs-v3");
-  }
-  const int obs_dim = doc.at("obs_dim").get<int>();
-  const int act_dim = doc.at("action_dim").get<int>();
-  if (obs_dim != kObsV3Dim || (act_dim != 3 && act_dim != 4))
-  {
-    throw std::runtime_error("horizon_policy dimensions do not match ppo-obs-v3 / v9 contract");
-  }
   if (doc.value("activation", std::string()) != "tanh")
   {
     throw std::runtime_error("horizon_policy activation must be tanh");
   }
 
+  const std::string obs_ver = doc.value("obs_contract_version", std::string());
+  const std::string schema_ver = doc.value("schema_version", std::string());
+  const bool is_route_b = (obs_ver == "ppo-obs-v4" || schema_ver == "p1-horizon-policy-v3");
+  const int obs_dim = doc.at("obs_dim").get<int>();
+  const int act_dim = doc.at("action_dim").get<int>();
+  if (is_route_b)
+  {
+    if (obs_ver != "ppo-obs-v4" || obs_dim != kObsV4Dim || (act_dim != 4 && act_dim != 6))
+    {
+      throw std::runtime_error("horizon_policy dimensions do not match ppo-obs-v4 / Route B contract");
+    }
+  }
+  else
+  {
+    if (obs_ver != "ppo-obs-v3")
+    {
+      throw std::runtime_error("horizon_policy obs_contract_version must be ppo-obs-v3");
+    }
+    if (obs_dim != kObsV3Dim || (act_dim != 3 && act_dim != 4))
+    {
+      throw std::runtime_error("horizon_policy dimensions do not match ppo-obs-v3 / v9 contract");
+    }
+  }
+
   HorizonPolicySnapshot snap;
   snap.sha256_ = actual_sha;
+  snap.is_route_b_ = is_route_b;
   snap.obs_dim_ = obs_dim;
   snap.action_dim_ = act_dim;
   snap.clip_obs_ = doc.at("clip_obs").get<double>();
@@ -460,16 +475,17 @@ HorizonPolicySnapshot HorizonPolicySnapshot::from_json_file(
     throw std::runtime_error("horizon_policy clip_obs and epsilon must be positive finite values");
   }
 
-  read_finite_vector(doc.at("obs_mean"), kObsV3Dim, snap.obs_mean_.data(), "obs_mean");
-  read_finite_vector(doc.at("obs_var"), kObsV3Dim, snap.obs_var_.data(), "obs_var");
+  snap.obs_mean_.resize(obs_dim);
+  snap.obs_var_.resize(obs_dim);
+  snap.se2_mask_.resize(obs_dim);
+  read_finite_vector(doc.at("obs_mean"), obs_dim, snap.obs_mean_.data(), "obs_mean");
+  read_finite_vector(doc.at("obs_var"), obs_dim, snap.obs_var_.data(), "obs_var");
   if ((snap.obs_var_.array() < 0.0).any())
   {
     throw std::runtime_error("horizon_policy obs_var must be nonnegative");
   }
-  read_finite_vector(doc.at("se2_mask"), kObsV3Dim, snap.se2_mask_.data(), "se2_mask");
-  Eigen::MatrixXd z2_dyn;
-  read_finite_matrix(doc.at("z2_perm_mat"), kObsV3Dim, kObsV3Dim, z2_dyn, "z2_perm_mat");
-  snap.z2_perm_mat_ = z2_dyn;
+  read_finite_vector(doc.at("se2_mask"), obs_dim, snap.se2_mask_.data(), "se2_mask");
+  read_finite_matrix(doc.at("z2_perm_mat"), obs_dim, obs_dim, snap.z2_perm_mat_, "z2_perm_mat");
 
   snap.action_parity_.resize(act_dim);
   read_finite_vector(doc.at("action_parity"), act_dim, snap.action_parity_.data(), "action_parity");
@@ -479,7 +495,7 @@ HorizonPolicySnapshot HorizonPolicySnapshot::from_json_file(
   {
     throw std::runtime_error("horizon_policy actor_layers must be a non-empty array");
   }
-  int expected_in = kObsV3Dim;
+  int expected_in = obs_dim;
   snap.layers_.reserve(layers.size());
   for (std::size_t li = 0; li < layers.size(); ++li)
   {
@@ -501,6 +517,58 @@ HorizonPolicySnapshot HorizonPolicySnapshot::from_json_file(
   if (expected_in != act_dim)
   {
     throw std::runtime_error("horizon_policy final layer output dimension does not match action_dim");
+  }
+
+  if (is_route_b)
+  {
+    snap.mode_ = doc.at("mode").get<std::string>();
+    if (snap.mode_ != "route_b_pure_4d" && snap.mode_ != "route_b_hybrid_6d")
+    {
+      throw std::runtime_error("invalid Route B mode: " + snap.mode_);
+    }
+    snap.yaw_rate_consistency_mode_ = doc.value("yaw_rate_consistency_mode", std::string("derived_from_psi"));
+    if (!valid_yaw_rate_consistency_mode(snap.yaw_rate_consistency_mode_))
+    {
+      throw std::runtime_error("invalid yaw_rate_consistency_mode in Route B snapshot");
+    }
+    const auto & wb = doc.at("weight_box");
+    auto & box = snap.weight_box_;
+    box.q_ct_min = wb.at("q_ct_min").get<double>();
+    box.q_ct_max = wb.at("q_ct_max").get<double>();
+    box.q_psi_min = wb.at("q_psi_min").get<double>();
+    box.q_psi_max = wb.at("q_psi_max").get<double>();
+    box.rd_min = wb.at("rd_min").get<double>();
+    box.rd_max = wb.at("rd_max").get<double>();
+    box.rho_eso_min = wb.at("rho_eso_min").get<double>();
+    box.rho_eso_max = wb.at("rho_eso_max").get<double>();
+    box.init_q_ct = wb.at("init_q_ct").get<double>();
+    box.init_q_psi = wb.at("init_q_psi").get<double>();
+    box.init_rd = wb.at("init_rd").get<double>();
+    box.init_rho_eso = wb.at("init_rho_eso").get<double>();
+    box.max_delta_action = wb.at("max_delta_action").get<double>();
+    box.hybrid_delta_psi_scale = wb.value("hybrid_delta_psi_scale", box.hybrid_delta_psi_scale);
+    box.hybrid_delta_n_scale = wb.value("hybrid_delta_n_scale", box.hybrid_delta_n_scale);
+    box.d12_k_crab = wb.value("d12_k_crab", box.d12_k_crab);
+    box.d12_k_kappa = wb.value("d12_k_kappa", box.d12_k_kappa);
+    box.d12_psi_max_rad = wb.value("d12_psi_max_rad", box.d12_psi_max_rad);
+    box.d12_lead_s = wb.value("d12_lead_s", box.d12_lead_s);
+    box.frozen_lead_s = wb.value("frozen_lead_s", box.frozen_lead_s);
+    if (!(box.q_ct_min > 0.0 && box.q_ct_min < box.q_ct_max) ||
+        !(box.q_psi_min > 0.0 && box.q_psi_min < box.q_psi_max) ||
+        !(box.rd_min > 0.0 && box.rd_min < box.rd_max) ||
+        !(box.rho_eso_min >= 0.5 && box.rho_eso_min < box.rho_eso_max && box.rho_eso_max <= 1.0) ||
+        !(box.max_delta_action > 0.0 && box.max_delta_action <= 2.0))
+    {
+      throw std::runtime_error("invalid Route B weight_box bounds");
+    }
+    snap.d12_k_crab_ = box.d12_k_crab;
+    snap.d12_k_kappa_ = box.d12_k_kappa;
+    snap.d12_psi_max_rad_ = box.d12_psi_max_rad;
+    snap.d12_lead_s_ = box.d12_lead_s;
+    snap.frozen_lead_s_ = box.frozen_lead_s;
+    snap.min_rho_eso_ = box.rho_eso_min;
+    snap.max_rho_eso_ = box.rho_eso_max;
+    return snap;
   }
 
   const auto mapping = doc.value("action_mapping", nlohmann::json::object());
@@ -579,7 +647,7 @@ HorizonShapingConfig HorizonPolicySnapshot::horizon_config() const
 }
 
 Eigen::VectorXd HorizonPolicySnapshot::mlp_forward(
-    const Eigen::Matrix<double, kObsV3Dim, 1> & obs_norm_masked) const
+    const Eigen::VectorXd & obs_norm_masked) const
 {
   Eigen::VectorXd x = obs_norm_masked;
   const std::size_t n_layers = layers_.size();
@@ -593,16 +661,41 @@ Eigen::VectorXd HorizonPolicySnapshot::mlp_forward(
 Eigen::VectorXd HorizonPolicySnapshot::predict_raw_action(
     const Eigen::Matrix<double, kObsV3Dim, 1> & obs_raw) const
 {
-  const Eigen::Matrix<double, kObsV3Dim, 1> norm =
+  return predict_raw_action_dyn(Eigen::VectorXd(obs_raw));
+}
+
+Eigen::VectorXd HorizonPolicySnapshot::predict_raw_action_dyn(
+    const Eigen::VectorXd & obs_raw) const
+{
+  if (obs_raw.size() != obs_dim_)
+  {
+    throw std::invalid_argument("horizon_policy obs_raw dimension mismatch");
+  }
+  const Eigen::VectorXd norm =
       ((obs_raw - obs_mean_).array() / (obs_var_.array() + epsilon_).sqrt())
           .cwiseMax(-clip_obs_)
           .cwiseMin(clip_obs_)
           .matrix();
-  const Eigen::Matrix<double, kObsV3Dim, 1> obs_c = norm.cwiseProduct(se2_mask_);
-  const Eigen::Matrix<double, kObsV3Dim, 1> obs_m = z2_perm_mat_.transpose() * obs_c;
+  const Eigen::VectorXd obs_c = norm.cwiseProduct(se2_mask_);
+  const Eigen::VectorXd obs_m = z2_perm_mat_.transpose() * obs_c;
   const Eigen::VectorXd mean_c = mlp_forward(obs_c);
   const Eigen::VectorXd mean_m = mlp_forward(obs_m);
   return (0.5 * (mean_c + mean_m.cwiseProduct(action_parity_))).cwiseMax(-1.0).cwiseMin(1.0);
+}
+
+HorizonShapingAction HorizonPolicySnapshot::step_route_b_action(
+    const Eigen::VectorXd & raw_act,
+    const usv_mpc::Vector6d & state6,
+    const TrustDiagnostics & diag,
+    double kappa_ahead,
+    WeightModulationState & state) const
+{
+  if (!is_route_b_)
+  {
+    throw std::logic_error("step_route_b_action called on non-Route-B snapshot");
+  }
+  const double base_delta_psi = analytic_base_delta_psi(state6, diag, kappa_ahead, true);
+  return state.step(raw_act, mode_, base_delta_psi);
 }
 
 double HorizonPolicySnapshot::analytic_base_delta_psi(
@@ -671,6 +764,309 @@ HorizonShapingAction HorizonPolicySnapshot::raw_to_horizon_action(
   out.delta_psi_rad = delta_psi_scale_ * a0;
   out.rho_eso = 0.96 + 0.04 * a1;
   out.delta_lead_s = 0.12 * a2;
+  return out;
+}
+
+namespace
+{
+double log_encode(double val, double lo, double hi) noexcept
+{
+  const double mid = 0.5 * (std::log(lo) + std::log(hi));
+  const double half = 0.5 * (std::log(hi) - std::log(lo));
+  return std::clamp((std::log(val) - mid) / half, -1.0, 1.0);
+}
+
+double log_decode(double a, double lo, double hi) noexcept
+{
+  const double ac = std::clamp(a, -1.0, 1.0);
+  const double mid = 0.5 * (std::log(lo) + std::log(hi));
+  const double half = 0.5 * (std::log(hi) - std::log(lo));
+  return std::exp(mid + ac * half);
+}
+
+double lin_encode(double val, double lo, double hi) noexcept
+{
+  const double mid = 0.5 * (lo + hi);
+  const double half = 0.5 * (hi - lo);
+  return std::clamp((val - mid) / half, -1.0, 1.0);
+}
+
+double lin_decode(double a, double lo, double hi) noexcept
+{
+  const double ac = std::clamp(a, -1.0, 1.0);
+  const double mid = 0.5 * (lo + hi);
+  const double half = 0.5 * (hi - lo);
+  return mid + ac * half;
+}
+
+double f32_clip20(double v) noexcept
+{
+  const float fv = static_cast<float>(v);
+  const float clamped = std::max(-20.0f, std::min(20.0f, fv));
+  return static_cast<double>(clamped);
+}
+}  // namespace
+
+Eigen::Vector4d WeightBoxConfig::init_weight_action() const noexcept
+{
+  return Eigen::Vector4d(
+      log_encode(init_q_ct, q_ct_min, q_ct_max),
+      log_encode(init_q_psi, q_psi_min, q_psi_max),
+      log_encode(init_rd, rd_min, rd_max),
+      lin_encode(init_rho_eso, rho_eso_min, rho_eso_max));
+}
+
+void WeightBoxConfig::decode_weights(
+    const Eigen::Vector4d & a_w,
+    double & q_ct,
+    double & q_psi,
+    double & rd,
+    double & rho_eso) const noexcept
+{
+  q_ct = log_decode(a_w[0], q_ct_min, q_ct_max);
+  q_psi = log_decode(a_w[1], q_psi_min, q_psi_max);
+  rd = log_decode(a_w[2], rd_min, rd_max);
+  rho_eso = lin_decode(a_w[3], rho_eso_min, rho_eso_max);
+}
+
+WeightModulationState::WeightModulationState(const WeightBoxConfig & box)
+    : box_(box), eff_a_(box.init_weight_action())
+{
+}
+
+Eigen::Vector4d WeightModulationState::reset()
+{
+  eff_a_ = box_.init_weight_action();
+  return eff_a_;
+}
+
+HorizonShapingAction WeightModulationState::step(
+    const Eigen::VectorXd & raw_action,
+    const std::string & mode,
+    double base_delta_psi)
+{
+  if (raw_action.size() < 4)
+  {
+    throw std::invalid_argument("Route B weight action requires at least 4 elements");
+  }
+  Eigen::Vector4d target_w;
+  for (int i = 0; i < 4; ++i) target_w[i] = std::clamp(raw_action[i], -1.0, 1.0);
+  for (int i = 0; i < 4; ++i)
+  {
+    const double delta = std::clamp(target_w[i] - eff_a_[i], -box_.max_delta_action, box_.max_delta_action);
+    eff_a_[i] = std::clamp(eff_a_[i] + delta, -1.0, 1.0);
+  }
+  double q_ct = 85.0, q_psi = 60.0, rd = 0.75, rho_eso = 0.98;
+  box_.decode_weights(eff_a_, q_ct, q_psi, rd, rho_eso);
+
+  double delta_psi = std::clamp(base_delta_psi, -0.35, 0.35);
+  double delta_n = 0.0;
+  if (mode == "route_b_hybrid_6d" && raw_action.size() >= 6)
+  {
+    const double a4 = std::clamp(raw_action[4], -1.0, 1.0);
+    const double a5 = std::clamp(raw_action[5], -1.0, 1.0);
+    delta_psi = std::clamp(delta_psi + box_.hybrid_delta_psi_scale * a4, -0.35, 0.35);
+    delta_n = std::clamp(box_.hybrid_delta_n_scale * a5, -0.25, 0.25);
+  }
+  HorizonShapingAction out;
+  out.delta_psi_rad = delta_psi;
+  out.delta_beta_gp = 0.0;
+  out.rho_eso = rho_eso;
+  out.delta_lead_s = box_.d12_lead_s - box_.frozen_lead_s;
+  out.delta_n_m = delta_n;
+  out.delta_r_radps = 0.0;
+  out.stage_kappa_gain = 0.0;
+  out.has_cost_weights = true;
+  out.q_ct = q_ct;
+  out.q_psi = q_psi;
+  out.rd = rd;
+  return out;
+}
+
+ObsV4HistoryBuffer::ObsV4HistoryBuffer(int window)
+    : window_(std::max(1, window))
+{
+}
+
+void ObsV4HistoryBuffer::reset()
+{
+  u_hist_.clear();
+  vr_hist_.clear();
+  ect_hist_.clear();
+  wb_hist_.clear();
+}
+
+void ObsV4HistoryBuffer::push(
+    const Eigen::Vector2d & u_applied,
+    double v_meas,
+    double r_meas,
+    double e_ct,
+    double w_bu,
+    double w_bv)
+{
+  u_hist_.push_back(u_applied);
+  while (static_cast<int>(u_hist_.size()) > window_ + 2) u_hist_.pop_front();
+  vr_hist_.push_back(Eigen::Vector2d(v_meas, r_meas));
+  while (static_cast<int>(vr_hist_.size()) > window_ + 1) vr_hist_.pop_front();
+  ect_hist_.push_back(e_ct);
+  while (static_cast<int>(ect_hist_.size()) > window_ + 1) ect_hist_.pop_front();
+  wb_hist_.push_back(Eigen::Vector2d(w_bu, w_bv));
+  while (static_cast<int>(wb_hist_.size()) > window_ + 1) wb_hist_.pop_front();
+}
+
+Eigen::Matrix<double, kObsV4ExtraDim, 1> ObsV4HistoryBuffer::compute_extra_16(
+    double e_ct,
+    double e_lag,
+    const Eigen::Vector4d & eff_weight_action,
+    double kappa_now,
+    double kappa_ahead) const
+{
+  double tv_rms = 0.0;
+  double jerk_rms = 0.0;
+  double flip_rate = 0.0;
+  std::vector<Eigen::Vector2d> du;
+  if (u_hist_.size() >= 2)
+  {
+    const std::size_t n_diff = u_hist_.size() - 1;
+    const std::size_t start = (n_diff > static_cast<std::size_t>(window_))
+        ? (n_diff - static_cast<std::size_t>(window_)) : 0;
+    double sq_sum = 0.0;
+    for (std::size_t i = start; i < n_diff; ++i)
+    {
+      const Eigen::Vector2d d = u_hist_[i + 1] - u_hist_[i];
+      du.push_back(d);
+      sq_sum += d[0] * d[0] + d[1] * d[1];
+    }
+    tv_rms = std::sqrt(sq_sum / static_cast<double>(2 * du.size()));
+  }
+  if (du.size() >= 2)
+  {
+    double j_sq = 0.0;
+    int flips = 0;
+    const std::size_t m = du.size() - 1;
+    for (std::size_t i = 0; i < m; ++i)
+    {
+      const Eigen::Vector2d dd = du[i + 1] - du[i];
+      j_sq += dd[0] * dd[0] + dd[1] * dd[1];
+      if (du[i][0] * du[i + 1][0] < -1e-4) ++flips;
+      if (du[i][1] * du[i + 1][1] < -1e-4) ++flips;
+    }
+    jerk_rms = std::sqrt(j_sq / static_cast<double>(2 * m));
+    flip_rate = static_cast<double>(flips) / static_cast<double>(2 * m);
+  }
+
+  double vr_jitter = 0.0;
+  if (vr_hist_.size() >= 2)
+  {
+    const std::size_t n_diff = vr_hist_.size() - 1;
+    const std::size_t start = (n_diff > static_cast<std::size_t>(window_))
+        ? (n_diff - static_cast<std::size_t>(window_)) : 0;
+    double sq_sum = 0.0;
+    std::size_t cnt = 0;
+    for (std::size_t i = start; i < n_diff; ++i)
+    {
+      const Eigen::Vector2d d = vr_hist_[i + 1] - vr_hist_[i];
+      const double dr_scaled = 2.0 * d[1];
+      sq_sum += d[0] * d[0] + dr_scaled * dr_scaled;
+      ++cnt;
+    }
+    vr_jitter = std::sqrt(sq_sum / static_cast<double>(2 * cnt));
+  }
+
+  double ect_abs_mean = std::abs(e_ct);
+  if (!ect_hist_.empty())
+  {
+    const std::size_t start = (ect_hist_.size() > static_cast<std::size_t>(window_))
+        ? (ect_hist_.size() - static_cast<std::size_t>(window_)) : 0;
+    double sum = 0.0;
+    for (std::size_t i = start; i < ect_hist_.size(); ++i) sum += std::abs(ect_hist_[i]);
+    ect_abs_mean = sum / static_cast<double>(ect_hist_.size() - start);
+  }
+  const double delta_ect = (ect_hist_.size() >= 2)
+      ? (ect_hist_.back() - ect_hist_[ect_hist_.size() - 2]) : 0.0;
+
+  double wb_mag = 0.0;
+  if (!wb_hist_.empty())
+  {
+    const std::size_t start = (wb_hist_.size() > static_cast<std::size_t>(window_))
+        ? (wb_hist_.size() - static_cast<std::size_t>(window_)) : 0;
+    double sum = 0.0;
+    for (std::size_t i = start; i < wb_hist_.size(); ++i) sum += wb_hist_[i].norm();
+    wb_mag = sum / static_cast<double>(wb_hist_.size() - start);
+  }
+  double delta_w_bu = 0.0;
+  double delta_w_bv = 0.0;
+  if (wb_hist_.size() >= 2)
+  {
+    const Eigen::Vector2d dw = wb_hist_.back() - wb_hist_[wb_hist_.size() - 2];
+    delta_w_bu = dw[0];
+    delta_w_bv = dw[1];
+  }
+
+  Eigen::Matrix<double, kObsV4ExtraDim, 1> extra;
+  extra[0] = f32_clip20(e_ct / 0.25);
+  extra[1] = f32_clip20(e_lag / 0.50);
+  extra[2] = f32_clip20(eff_weight_action[0]);
+  extra[3] = f32_clip20(eff_weight_action[1]);
+  extra[4] = f32_clip20(eff_weight_action[2]);
+  extra[5] = f32_clip20(eff_weight_action[3]);
+  extra[6] = f32_clip20(tv_rms / 5.0);
+  extra[7] = f32_clip20(jerk_rms / 5.0);
+  extra[8] = f32_clip20(flip_rate);
+  extra[9] = f32_clip20(vr_jitter / 0.25);
+  extra[10] = f32_clip20(ect_abs_mean / 0.25);
+  extra[11] = f32_clip20(delta_ect / 0.10);
+  extra[12] = f32_clip20(wb_mag / 10.0);
+  extra[13] = f32_clip20(delta_w_bu / 5.0);
+  extra[14] = f32_clip20(delta_w_bv / 5.0);
+  extra[15] = f32_clip20(std::abs(kappa_ahead - kappa_now) / 0.25);
+  return extra;
+}
+
+std::pair<double, double> compute_path_geometry_errors(
+    const usv_mpc::Vector6d & state6,
+    const ReferenceCache & cache,
+    int prog_idx) noexcept
+{
+  if (cache.empty()) return {0.0, 0.0};
+  const int n = static_cast<int>(cache.size());
+  const std::size_t idx = static_cast<std::size_t>(std::clamp(prog_idx, 0, n - 1));
+  const double dx = state6[0] - cache.xs[idx];
+  const double dy = state6[1] - cache.ys[idx];
+  const double c_p = std::cos(cache.psis[idx]);
+  const double s_p = std::sin(cache.psis[idx]);
+  const double e_lag = c_p * dx + s_p * dy;
+  const double e_ct = -s_p * dx + c_p * dy;
+  return {e_ct, e_lag};
+}
+
+Eigen::Matrix<double, kObsV4Dim, 1> compose_observation_v4(
+    const usv_mpc::Vector6d & state6,
+    const ReferenceCache & cache,
+    int prog_idx,
+    const Eigen::Vector2d & prev_thrust,
+    const TrustDiagnostics & diag,
+    const Eigen::Vector3d & gp_step_res,
+    ObsV4HistoryBuffer & hist,
+    const Eigen::Vector4d & eff_weight_action,
+    const std::array<double, kLookaheadDim> & lookahead)
+{
+  const auto obs_v3 = compose_observation_v3(
+      state6, cache, prog_idx, prev_thrust, diag, gp_step_res, lookahead);
+  const auto [e_ct, e_lag] = compute_path_geometry_errors(state6, cache, prog_idx);
+  const double psi = state6[2];
+  const double c_psi = std::cos(psi);
+  const double s_psi = std::sin(psi);
+  const double w_bu = c_psi * diag.force_world[0] + s_psi * diag.force_world[1];
+  const double w_bv = -s_psi * diag.force_world[0] + c_psi * diag.force_world[1];
+  hist.push(prev_thrust, state6[4], state6[5], e_ct, w_bu, w_bv);
+  const std::size_t idx = static_cast<std::size_t>(
+      std::clamp(prog_idx, 0, static_cast<int>(cache.size()) - 1));
+  const auto extra16 = hist.compute_extra_16(
+      e_ct, e_lag, eff_weight_action, cache.kappas[idx], cache.kappa_ahead[idx]);
+  Eigen::Matrix<double, kObsV4Dim, 1> out;
+  out.head<kObsV3Dim>() = obs_v3;
+  out.tail<kObsV4ExtraDim>() = extra16;
   return out;
 }
 

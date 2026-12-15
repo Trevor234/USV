@@ -63,3 +63,8 @@ bool dob_enabled
 float64[3] dob_wrench_world
 float64 gp_residual_scale
 float64 eso_horizon_decay
+# Route B (v10) bounded positive-definite NMPC cost-weight modulation (hydro p_global[0..18] immutable)
+bool cost_weights_override
+float64 cost_q_ct
+float64 cost_q_psi
+float64 cost_rd

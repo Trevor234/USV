@@ -113,10 +113,19 @@ public:
   };
   const BootstrapFacts & bootstrap_facts() const { return boot_; }
 
+  /// Route B (v10): overlay bounded positive-definite cost weights (Q_ct, Q_psi, Rd)
+  /// onto the currently committed generation's content without touching hydro p_global[0..18]
+  /// or clearing the solver warm-start chain.
+  int apply_bounded_cost_weights(double q_ct, double q_psi, double rd);
+  int reset_cost_weights_to_committed();
+  bool cost_weights_overridden() const noexcept { return cost_weights_overridden_; }
+
 private:
   std::unique_ptr<usv_acados::AcadosBackend> backend_;
   std::unique_ptr<model_txn::RegisteredModelTransaction> txn_;
   BootstrapFacts boot_{};
+  model_reference::Content active_committed_content_{};
+  bool cost_weights_overridden_ = false;
   model_txn::PreparedOutcome prepared_{};
   bool prepared_valid_ = false;
   /// 与 ConstructorSource 共享的 capsule 生命周期令牌。

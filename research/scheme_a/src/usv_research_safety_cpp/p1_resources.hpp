@@ -109,6 +109,8 @@ constexpr void append_job(CdrSize & s, const std::array<size_t, 9> & strings,
   s.scalar(8, 3);               // dob_wrench_world
   s.scalar(8);                  // gp_residual_scale
   s.scalar(8);                  // eso_horizon_decay
+  s.scalar(1);                  // cost_weights_override
+  s.scalar(8, 3);               // cost_q_ct, cost_q_psi, cost_rd
 }
 
 constexpr void append_candidate(CdrSize & s, size_t worker, size_t reason,
@@ -178,8 +180,8 @@ constexpr size_t max_candidate_cdr_bytes(size_t history_capacity = resource_hist
   resource_detail::append_candidate(s, 64, 256, 16, 64);
   return s.body + 4;
 }
-static_assert(max_job_cdr_bytes() == 7580, "SolveJob CDR layout changed");
-static_assert(max_candidate_cdr_bytes() == 9924, "SolveCandidate CDR layout changed");
+static_assert(max_job_cdr_bytes() == 7612, "SolveJob CDR layout changed");
+static_assert(max_candidate_cdr_bytes() == 9956, "SolveCandidate CDR layout changed");
 static_assert(max_job_cdr_bytes() < resource_job_byte_hard_cap);
 static_assert(max_candidate_cdr_bytes() < resource_candidate_byte_hard_cap);
 
@@ -200,8 +202,8 @@ inline ResourceLimits resource_limits_from_contract(const nlohmann::json & c) {
     if (it == c.end() || !it->is_string() || it->get_ref<const std::string &>() != expected.second)
       throw std::runtime_error(std::string("unsupported resource policy: ") + expected.first);
   }
-  constexpr std::array<std::pair<size_t, size_t>, 3> supported_cdr_sizes{{
-    {7361, 9708}, {7532, 9876}, {max_job_cdr_bytes(), max_candidate_cdr_bytes()}}};
+  constexpr std::array<std::pair<size_t, size_t>, 4> supported_cdr_sizes{{
+    {7361, 9708}, {7532, 9876}, {7580, 9924}, {max_job_cdr_bytes(), max_candidate_cdr_bytes()}}};
   const auto job_bytes = integer_bound(
     c, "job_cdr_max_bytes", supported_cdr_sizes.front().first, max_job_cdr_bytes());
   const auto layout = std::find_if(supported_cdr_sizes.begin(), supported_cdr_sizes.end(),

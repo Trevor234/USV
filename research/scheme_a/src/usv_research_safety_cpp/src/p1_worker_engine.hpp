@@ -70,6 +70,16 @@ struct EngineOutcome
   bool terminal = false;
 };
 
+/// Optional bounded per-tick NMPC cost-weight modulation (Route B / v10).
+/// Hydrodynamics p_global[0..18] and drag_ff_gain remain strictly owned by EngineSession transaction.
+struct CostWeightOverride
+{
+  bool enabled = false;
+  double q_ct = 85.0;
+  double q_psi = 60.0;
+  double rd = 0.75;
+};
+
 class WorkerEngine
 {
 public:
@@ -112,7 +122,8 @@ public:
       const model_txn::RegisteredModelTransaction::StopPredicate & stop,
       const model_txn::RegisteredModelTransaction::ExpiryPredicate & expired,
       EngineOutcome * outcome,
-      const double * path_tangent = nullptr);
+      const double * path_tangent = nullptr,
+      const CostWeightOverride & cost_weights = CostWeightOverride{});
 
   void relinearize_candidate();
 

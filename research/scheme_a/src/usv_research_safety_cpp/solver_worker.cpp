@@ -716,12 +716,17 @@ private:
         p1::EngineOutcome outcome;
         const auto stop = [this] { return stopping_.load() || fatal_.load(); };
         const auto expired = [&item] { return p1::monotonic_ns() > item.job.deadline_steady_ns; };
+        const p1::CostWeightOverride cost_weights{
+            item.job.cost_weights_override,
+            item.job.cost_q_ct,
+            item.job.cost_q_psi,
+            item.job.cost_rd};
         auto answer = engine.solve(
             p1::axes_of(item.job), grid_, item.job.job_id, item.job.target_tick,
             item.job.deadline_steady_ns, x, reference,
             {item.job.anchor_n[0], item.job.anchor_n[1]}, stage_residuals,
             q_pi, lambda_pi, p1::identity_of(item.job),
-            stop, expired, &outcome, item.job.reference_path_tangent.data());
+            stop, expired, &outcome, item.job.reference_path_tangent.data(), cost_weights);
         result.solve_end_ns = p1::monotonic_ns();
 
         std::optional<p1_dob::WorldFrameDob> job_dob;

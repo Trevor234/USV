@@ -21,10 +21,10 @@ static Job maximum(){Job j;j.schema_version=std::string(64,'a');j.run_id=std::st
 template<class M>static size_t serialized(const M & m){rclcpp::Serialization<M> serializer;rclcpp::SerializedMessage raw;serializer.serialize_message(&m,&raw);return raw.get_rcl_serialized_message().buffer_length;}
 TEST(Resources, InstalledSerializationAtFullJobAndCandidateBoundary){auto j=maximum();
   EXPECT_EQ(serialized(j),p1::max_job_cdr_bytes());
-  EXPECT_EQ(serialized(j),7580u);
+  EXPECT_EQ(serialized(j),7612u);
   EXPECT_LT(serialized(j),p1::resource_job_byte_hard_cap);Candidate c;c.job=j;c.worker_instance=std::string(64,'w');c.reason=std::string(256,'r');c.backend=std::string(16,'b');c.applied_gp_snapshot_sha256=std::string(64,'s');
   EXPECT_EQ(serialized(c),p1::max_candidate_cdr_bytes());
-  EXPECT_EQ(serialized(c),9924u);
+  EXPECT_EQ(serialized(c),9956u);
   EXPECT_LT(serialized(c),p1::resource_candidate_byte_hard_cap);
   EXPECT_TRUE(p1::check_candidate_resources(c,p1::ResourceLimits{}));}
 TEST(Resources, ActualSizeMatchesSerializationAcrossPaddingAndHistory){for(size_t n:{0,1,2,255,256}){auto j=maximum();j.run_id=std::string(n%129,'a');j.anchor_source=std::string(n%33,'a');j.gp_snapshot_id=std::string(n%65,'g');j.history_sim_ns.resize(n);j.history_channel.resize(n);j.history_n.resize(n);

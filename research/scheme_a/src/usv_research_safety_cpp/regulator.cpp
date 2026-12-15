@@ -894,6 +894,9 @@ expected_worker_pid_=declare_parameter<int64_t>("worker_pid",0);
     p1_horizon::ReferenceCache horizon_ref_cache;
     uint64_t horizon_cache_task=0;
     int horizon_prog_idx=0;
+    p1_horizon::ObsV4HistoryBuffer horizon_obs_v4_hist(p1_horizon::kHistoryWindowTicks);
+    p1_horizon::WeightModulationState horizon_weight_state(
+        horizon_policy_ ? horizon_policy_->weight_box() : p1_horizon::WeightBoxConfig{});
     auto horizon_cfg=horizon_policy_ ? horizon_policy_->horizon_config() : p1_horizon::HorizonShapingConfig{};
     if(!horizon_yaw_rate_consistency_mode_.empty()){
       horizon_cfg.yaw_rate_consistency_mode=horizon_yaw_rate_consistency_mode_;
@@ -930,9 +933,13 @@ expected_worker_pid_=declare_parameter<int64_t>("worker_pid",0);
       horizon_ref_cache=p1_horizon::ReferenceCache::build(*s.ref, c_.at("cruise_speed").get<double>());
       horizon_cache_task=s.version.task;
       horizon_prog_idx=0;
+      horizon_obs_v4_hist.reset();
+      horizon_weight_state.reset();
     }
     bool horizon_active=false;
     int candidate_horizon_prog=horizon_prog_idx;
+    p1_horizon::ObsV4HistoryBuffer candidate_v4_hist=horizon_obs_v4_hist;
+    p1_horizon::WeightModulationState candidate_weight_state=horizon_weight_state;
     Eigen::VectorXd horizon_raw_act;
     p1_horizon::HorizonShapingAction horizon_act{};
     double horizon_policy_ms=0.0;
@@ -943,18 +950,29 @@ expected_worker_pid_=declare_parameter<int64_t>("worker_pid",0);
       if(horizon_ppo_enabled_ && horizon_policy_ && !horizon_ref_cache.empty() && s.gp_trust_diag.has_value()){
         candidate_horizon_prog=p1_horizon::advance_progress(
             horizon_ref_cache, s.state[0], s.state[1], horizon_prog_idx);
+        candidate_v4_hist=horizon_obs_v4_hist;
+        candidate_weight_state=horizon_weight_state;
         const auto gp_sel=gp_registry_.resolve(p.tick+1);
         usv_mpc::Vector6d x_gp=s.state;
         if(s.gp_h1_filtered_vel) x_gp.tail<3>()=*s.gp_h1_filtered_vel;
         const Eigen::Vector2d prev_u(s.anchor.n[0], s.anchor.n[1]);
         const Eigen::Vector3d gp_res0=gp_velocity_residual(gp_sel?gp_sel.entry:nullptr, x_gp, prev_u);
-        const auto obs_56=p1_horizon::compose_observation_v3(
-            s.state, horizon_ref_cache, candidate_horizon_prog, prev_u, *s.gp_trust_diag, gp_res0);
-        const int64_t t_h0=p1::monotonic_ns();
-        horizon_raw_act=horizon_policy_->predict_raw_action(obs_56);
         const double kap_ahead=horizon_ref_cache.kappa_ahead[static_cast<std::size_t>(candidate_horizon_prog)];
-        horizon_act=horizon_policy_->raw_to_horizon_action(
-            horizon_raw_act, s.state, *s.gp_trust_diag, kap_ahead);
+        const int64_t t_h0=p1::monotonic_ns();
+        if(horizon_policy_->is_route_b()){
+          const auto obs_72=p1_horizon::compose_observation_v4(
+              s.state, horizon_ref_cache, candidate_horizon_prog, prev_u,
+              *s.gp_trust_diag, gp_res0, candidate_v4_hist, candidate_weight_state.eff_a());
+          horizon_raw_act=horizon_policy_->predict_raw_action_dyn(obs_72);
+          horizon_act=horizon_policy_->step_route_b_action(
+              horizon_raw_act, s.state, *s.gp_trust_diag, kap_ahead, candidate_weight_state);
+        }else{
+          const auto obs_56=p1_horizon::compose_observation_v3(
+              s.state, horizon_ref_cache, candidate_horizon_prog, prev_u, *s.gp_trust_diag, gp_res0);
+          horizon_raw_act=horizon_policy_->predict_raw_action(obs_56);
+          horizon_act=horizon_policy_->raw_to_horizon_action(
+              horizon_raw_act, s.state, *s.gp_trust_diag, kap_ahead);
+        }
         const int64_t t_h1=p1::monotonic_ns();
         horizon_policy_ms=(t_h1-t_h0)/1e6;
         auto eff_ref_options=reference_options;
@@ -1002,7 +1020,6 @@ expected_worker_pid_=declare_parameter<int64_t>("worker_pid",0);
       ref=build_reference();
       if(!ref.allFinite()||!finite_path_tangent())continue;
     }
-    if(horizon_active) horizon_prog_idx=candidate_horizon_prog;
     const int64_t prep_t2=p1::monotonic_ns();
     p1::Job j;j.schema_version="p1-solve-job-v1";j.run_id=run_;j.boot_id=boot_;j.contract_hash=hash_;j.nominal_hash=nominal_;const auto selection=registry_.resolve(grid_,grid_,p.tick+1,model_options_);
     if(!selection){sink_->add({{"type","job_not_submitted"},{"target_tick",p.tick+1},{"reason","model_plan_resolve:"+selection.reason},{"processed_ns",p1::monotonic_ns()}});continue;}
@@ -1033,6 +1050,10 @@ expected_worker_pid_=declare_parameter<int64_t>("worker_pid",0);
       }
       j.gp_residual_scale = eff_gp_beta;
       j.eso_horizon_decay = eff_eso_decay;
+      j.cost_weights_override = horizon_active && horizon_act.has_cost_weights;
+      j.cost_q_ct = j.cost_weights_override ? horizon_act.q_ct : 0.0;
+      j.cost_q_psi = j.cost_weights_override ? horizon_act.q_psi : 0.0;
+      j.cost_rd = j.cost_weights_override ? horizon_act.rd : 0.0;
       if(!bind_gp_and_ppo(j,j.target_tick,target_sim,p1::monotonic_ns(),s.state,ref,
           {s.anchor.n[0],s.anchor.n[1]},true,latest_prop,
           has_prev?&prev_x:nullptr,has_prev?&prev_u:nullptr,rollout_shift,&gp_block,&prep_timing,
@@ -1067,6 +1088,13 @@ expected_worker_pid_=declare_parameter<int64_t>("worker_pid",0);
       reference_task=s.version.task;
       reference_progress=std::max(reference_options.search_start_index,meta.nearest_index);
     }
+    if(horizon_active){
+      horizon_prog_idx=candidate_horizon_prog;
+      if(horizon_policy_ && horizon_policy_->is_route_b()){
+        horizon_obs_v4_hist=std::move(candidate_v4_hist);
+        horizon_weight_state=candidate_weight_state;
+      }
+    }
     if(horizon_ppo_enabled_ && horizon_policy_){
       logged_job["horizon_ppo_enabled"]=horizon_active;
       logged_job["horizon_policy_sha256"]=horizon_policy_->sha256();
@@ -1083,7 +1111,11 @@ expected_worker_pid_=declare_parameter<int64_t>("worker_pid",0);
           {"delta_lead_s", horizon_act.delta_lead_s},
           {"delta_n_m", horizon_act.delta_n_m},
           {"delta_r_radps", horizon_act.delta_r_radps},
-          {"stage_kappa_gain", horizon_act.stage_kappa_gain}
+          {"stage_kappa_gain", horizon_act.stage_kappa_gain},
+          {"has_cost_weights", horizon_act.has_cost_weights},
+          {"q_ct", horizon_act.q_ct},
+          {"q_psi", horizon_act.q_psi},
+          {"rd", horizon_act.rd}
         };
       }
     }

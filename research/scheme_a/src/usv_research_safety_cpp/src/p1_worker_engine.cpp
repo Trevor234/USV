@@ -244,7 +244,8 @@ std::pair<Eigen::Vector2d, usv_mpc::SolveInfo> WorkerEngine::solve(
     const model_txn::RegisteredModelTransaction::StopPredicate & stop,
     const model_txn::RegisteredModelTransaction::ExpiryPredicate & expired,
     EngineOutcome * outcome,
-    const double * path_tangent)
+    const double * path_tangent,
+    const CostWeightOverride & cost_weights)
 {
   usv_mpc::SolveInfo info;
   info.success = false;
@@ -326,6 +327,35 @@ std::pair<Eigen::Vector2d, usv_mpc::SolveInfo> WorkerEngine::solve(
   // 事务的 apply/sync/clear 已经跑完：此时才把本 Job 冻结的实执行锚点写回，
   // 再进入准备与真实 solve。clear_cpp_state() 的清零语义保持不变。
   session_->backend().set_anchor(frozen_anchor_);
+
+  // Route B (v10): overlay bounded positive-definite cost weights onto committed generation content.
+  if (cost_weights.enabled)
+  {
+    const int w_rc = session_->apply_bounded_cost_weights(
+        cost_weights.q_ct, cost_weights.q_psi, cost_weights.rd);
+    if (w_rc != 0)
+    {
+      std::snprintf(answer.second.error, sizeof(answer.second.error),
+                    "apply_bounded_cost_weights_failed:%d", w_rc);
+      out->reason = answer.second.error;
+      out->execution = EngineDisposition::TerminalFault;
+      out->terminal = true;
+      return answer;
+    }
+  }
+  else if (session_->cost_weights_overridden())
+  {
+    const int r_rc = session_->reset_cost_weights_to_committed();
+    if (r_rc != 0)
+    {
+      std::snprintf(answer.second.error, sizeof(answer.second.error),
+                    "reset_cost_weights_failed:%d", r_rc);
+      out->reason = answer.second.error;
+      out->execution = EngineDisposition::TerminalFault;
+      out->terminal = true;
+      return answer;
+    }
+  }
 
 #ifdef USV_RESEARCH_TEST_SEAMS
   if (test_preparation_delay_ns_ > 0)
