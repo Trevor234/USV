@@ -76,6 +76,9 @@ class HorizonShapingAction:
     delta_n_m: float = 0.0
     delta_r_radps: float = 0.0
     stage_kappa_gain: float = 0.0
+    q_ct: float | None = None
+    q_psi: float | None = None
+    rd: float | None = None
 
     def __post_init__(self) -> None:
         if not all(
@@ -93,6 +96,9 @@ class HorizonShapingAction:
             )
         ):
             raise ValueError("horizon action components must be finite")
+        for name, val in (("q_ct", self.q_ct), ("q_psi", self.q_psi), ("rd", self.rd)):
+            if val is not None and (not math.isfinite(val) or val <= 0.0):
+                raise ValueError(f"horizon action {name} must be finite and > 0, got {val!r}")
 
 
 @dataclass(frozen=True)
@@ -157,6 +163,9 @@ def mirror_horizon_action_z2(action: HorizonShapingAction) -> HorizonShapingActi
         -action.delta_n_m,
         -action.delta_r_radps,
         action.stage_kappa_gain,
+        action.q_ct,
+        action.q_psi,
+        action.rd,
     )
 
 
@@ -1231,6 +1240,28 @@ class FusionController:
         gate_weight = (1.0 if smooth_gate is None else
                        compute_smooth_gate_weight(state6, ref, stage0_std_rms, smooth_gate))
         effective_lambda_pi = lambda_pi * gate_weight
+        has_weight_override = (
+            horizon_action is not None
+            and (
+                horizon_action.q_ct is not None
+                or horizon_action.q_psi is not None
+                or horizon_action.rd is not None
+            )
+        )
+        if has_weight_override:
+            q_arr = self.solver.base_Q.copy()
+            rd_arr = self.solver.base_Rd.copy()
+            if horizon_action.q_ct is not None:
+                q_arr[1] = float(horizon_action.q_ct)
+            if horizon_action.q_psi is not None:
+                q_arr[2] = float(horizon_action.q_psi)
+            if horizon_action.rd is not None:
+                rd_arr[:] = float(horizon_action.rd)
+            self.solver.update_cost_weights(Q=q_arr, Rd=rd_arr)
+            self._weights_overridden = True
+        elif getattr(self, "_weights_overridden", False):
+            self.solver.reset_cost_weights()
+            self._weights_overridden = False
         u0, solve_ms = self.solver.solve(state6, ref, resid, q_pi, effective_lambda_pi, **solve_kwargs)
         pred_x, pred_u = self.solver.get_prediction()
         rti_passes = 1
