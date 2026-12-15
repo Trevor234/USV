@@ -609,6 +609,14 @@ class RouteBPolicySnapshot:
         mean = 0.5 * (mean_c + mean_m * self.action_parity)
         return np.clip(mean, -1.0, 1.0)
 
+    def horizon_config(self) -> HorizonShapingConfig:
+        """Return HorizonShapingConfig compatible with FusionController and verify_fusion_clone."""
+        return replace(
+            DEFAULT_HORIZON_V9_CONFIG,
+            yaw_rate_consistency_mode=self.yaw_rate_consistency_mode,
+            min_rho_eso=self.weight_box.rho_eso_min,
+        )
+
 
 def export_route_b_policy_snapshot(
     model,

@@ -152,6 +152,7 @@ def _horizon_action_from_job(evidence_job: dict) -> HorizonShapingAction | None:
     act = evidence_job.get("horizon_action")
     if not isinstance(act, dict):
         raise ValueError("horizon_ppo_enabled is True but horizon_action is missing")
+    has_w = bool(act.get("has_cost_weights", False))
     return HorizonShapingAction(
         delta_psi_rad=float(act["delta_psi_rad"]),
         delta_beta_gp=float(act["delta_beta_gp"]),
@@ -160,6 +161,9 @@ def _horizon_action_from_job(evidence_job: dict) -> HorizonShapingAction | None:
         delta_n_m=float(act.get("delta_n_m", 0.0)),
         delta_r_radps=float(act.get("delta_r_radps", 0.0)),
         stage_kappa_gain=float(act.get("stage_kappa_gain", 0.0)),
+        q_ct=float(act["q_ct"]) if has_w else None,
+        q_psi=float(act["q_psi"]) if has_w else None,
+        rd=float(act["rd"]) if has_w else None,
     )
 
 
@@ -191,6 +195,12 @@ def gate_reference(cands: list[dict], path_rows: np.ndarray, prof_rows: np.ndarr
     horizon_samples = 0
     horizon_action_worst = 0.0
     kappa_ahead_arr = _curvature_preview(path_rows) if horizon_snapshot is not None else None
+    route_b_state = None
+    route_b_task_gen = None
+    if horizon_snapshot is not None and hasattr(horizon_snapshot, "weight_box"):
+        from route_b_weight_ppo import WeightModulationState
+        route_b_state = WeightModulationState(horizon_snapshot.weight_box)
+        route_b_state.reset()
     for rec in cands:
         job = rec["job"]
         tick = int(job["target_tick"])
@@ -233,25 +243,49 @@ def gate_reference(cands: list[dict], path_rows: np.ndarray, prof_rows: np.ndarr
                         state6 = np.asarray(job["target_state"], dtype=np.float64)
                         w_bv = -math.sin(float(state6[2])) * float(dob_w[0]) + math.cos(float(state6[2])) * float(dob_w[1])
                         kap = float(kappa_ahead_arr[prog_idx])
-                        if horizon_snapshot.mode in ("d12_residual_4d", "d12_residual"):
-                            raw_base = (horizon_snapshot.d12_k_crab * w_bv
-                                        + horizon_snapshot.d12_k_kappa * kap)
+                        if route_b_state is not None:
+                            tgen = job.get("task_generation")
+                            if route_b_task_gen is not None and tgen != route_b_task_gen:
+                                route_b_state.reset()
+                            route_b_task_gen = tgen
+                            wb = horizon_snapshot.weight_box
+                            raw_base = wb.d12_k_crab * w_bv + wb.d12_k_kappa * kap
+                            base_psi = max(-wb.d12_psi_max_rad, min(wb.d12_psi_max_rad, raw_base))
+                            _, expected_h = route_b_state.step(
+                                raw_act, mode=horizon_snapshot.mode, base_delta_psi=base_psi,
+                            )
+                            act_diff = max(
+                                abs(h_act.delta_psi_rad - expected_h.delta_psi_rad),
+                                abs(h_act.delta_beta_gp - expected_h.delta_beta_gp),
+                                abs(h_act.rho_eso - expected_h.rho_eso),
+                                abs(h_act.delta_lead_s - expected_h.delta_lead_s),
+                                abs(h_act.delta_n_m - expected_h.delta_n_m),
+                                abs(h_act.delta_r_radps - expected_h.delta_r_radps),
+                                abs(h_act.stage_kappa_gain - expected_h.stage_kappa_gain),
+                                abs((h_act.q_ct or 0.0) - (expected_h.q_ct or 0.0)),
+                                abs((h_act.q_psi or 0.0) - (expected_h.q_psi or 0.0)),
+                                abs((h_act.rd or 0.0) - (expected_h.rd or 0.0)),
+                            )
                         else:
-                            raw_base = horizon_snapshot.d12_k_crab * w_bv
-                        base_psi = max(-horizon_snapshot.d12_psi_max_rad,
-                                       min(horizon_snapshot.d12_psi_max_rad, raw_base))
-                        expected_h = horizon_snapshot.raw_to_horizon_action(
-                            raw_act, base_delta_psi=base_psi,
-                        )
-                        act_diff = max(
-                            abs(h_act.delta_psi_rad - expected_h.delta_psi_rad),
-                            abs(h_act.delta_beta_gp - expected_h.delta_beta_gp),
-                            abs(h_act.rho_eso - expected_h.rho_eso),
-                            abs(h_act.delta_lead_s - expected_h.delta_lead_s),
-                            abs(h_act.delta_n_m - expected_h.delta_n_m),
-                            abs(h_act.delta_r_radps - expected_h.delta_r_radps),
-                            abs(h_act.stage_kappa_gain - expected_h.stage_kappa_gain),
-                        )
+                            if horizon_snapshot.mode in ("d12_residual_4d", "d12_residual"):
+                                raw_base = (horizon_snapshot.d12_k_crab * w_bv
+                                            + horizon_snapshot.d12_k_kappa * kap)
+                            else:
+                                raw_base = horizon_snapshot.d12_k_crab * w_bv
+                            base_psi = max(-horizon_snapshot.d12_psi_max_rad,
+                                           min(horizon_snapshot.d12_psi_max_rad, raw_base))
+                            expected_h = horizon_snapshot.raw_to_horizon_action(
+                                raw_act, base_delta_psi=base_psi,
+                            )
+                            act_diff = max(
+                                abs(h_act.delta_psi_rad - expected_h.delta_psi_rad),
+                                abs(h_act.delta_beta_gp - expected_h.delta_beta_gp),
+                                abs(h_act.rho_eso - expected_h.rho_eso),
+                                abs(h_act.delta_lead_s - expected_h.delta_lead_s),
+                                abs(h_act.delta_n_m - expected_h.delta_n_m),
+                                abs(h_act.delta_r_radps - expected_h.delta_r_radps),
+                                abs(h_act.stage_kappa_gain - expected_h.stage_kappa_gain),
+                            )
                         if not math.isfinite(act_diff):
                             act_diff = math.inf
                         if act_diff > horizon_action_worst:
@@ -585,6 +619,14 @@ def gate_solve(
         prev_gen = gen
         anchor = np.asarray(job["anchor_n"], dtype=np.float64)
         solver.set_anchor(anchor)
+        if bool(job.get("cost_weights_override", False)):
+            q_arr = solver.base_Q.copy()
+            q_arr[1] = float(job["cost_q_ct"])
+            q_arr[2] = float(job["cost_q_psi"])
+            rd_val = float(job["cost_rd"])
+            solver.update_cost_weights(Q=q_arr, Rd=[rd_val, rd_val])
+        elif getattr(solver, "supports_weight_update", False):
+            solver.reset_cost_weights()
         q = np.asarray(job.get("ppo_q_pi") or [0.0, 0.0], dtype=np.float64)
         lam = float(job.get("ppo_lambda_pi") or 0.0) if job.get("ppo_proposal_used") else 0.0
         try:
@@ -720,9 +762,15 @@ def main(argv: list[str] | None = None) -> int:
     horizon_snapshot = None
     horizon_config = None
     if horizon_policy_path is not None:
-        from horizon_ppo_v9 import HorizonPolicySnapshot
+        hp_doc = json.loads(Path(horizon_policy_path).read_text(encoding="utf-8"))
+        if hp_doc.get("obs_contract_version") == "ppo-obs-v4" or hp_doc.get("schema_version") == "p1-horizon-policy-v3":
+            from route_b_weight_ppo import RouteBPolicySnapshot
 
-        horizon_snapshot = HorizonPolicySnapshot.from_json(Path(horizon_policy_path))
+            horizon_snapshot = RouteBPolicySnapshot.from_json(Path(horizon_policy_path))
+        else:
+            from horizon_ppo_v9 import HorizonPolicySnapshot
+
+            horizon_snapshot = HorizonPolicySnapshot.from_json(Path(horizon_policy_path))
         horizon_config = horizon_snapshot.horizon_config()
     offset = int(contract_doc.get("reference_start_offset", 2))
     cruise = float(contract_doc.get("cruise_speed", 0.6))
