@@ -1,0 +1,7 @@
+\title{面向欠驱动无人水面艇预测路径跟踪的时域级残差学习}
+\begin{abstract}
+固定高斯过程补偿可能放大反号船体失配，学习得到的首步推力偏置也可能被约束截断，或被下一次约束求解抵消。未作因果对齐的参考整形同样可能扭曲路径坐标系下的代价、破坏艏向与偏航角速度的一致性，并在传感器延迟下失效。本文将新息门控的双假设世界坐标系扩张状态观测器、路径切向解耦的实时迭代非线性模型预测控制，以及因果对齐且经观测先验热启动的 \(SE(@two@)\) 不变、\(\mathbb{Z}_{@two@}\) 等变时域策略相结合。策略以零填充失效偏航角速度通道的方式通过 C++ Eigen 在控制进程内运行。每种控制器在 @held_cases@ 个留出工况下进行评估。本文方法汇总 @seeds@ 个独立种子的结果，横向误差均方根的均值为 @held_p@~mm，解析先验和自适应 GP--ESO 分别为 @held_a@ 和 @held_g@~mm，改善全部 @held_clusters@ 个航线簇且跨种子标准差仅 @held_seed_std@~mm。单回合峰值的 P95 降至 @held_p95@~mm，误差超过 @corridor@~m 的时长减少 @held_dur_reduction@\%。在 @unseen_cases@ 个未见高曲率工况中，本文方法和解析先验的均方根误差分别为 @unseen_p@ 和 @unseen_a@~mm，峰值 P95 和最大值分别下降 @unseen_p95_reduction@ 和 @unseen_max_reduction@~mm。ROS~@ros_generation@ Jazzy 实时软件在环试验全部通过（@ros_pass@/@ros_runs@），共计时 @ros_ticks@ 次求解，截止时限超时 @ros_miss@ 次，求解器与策略合计时延达到亚毫秒级。在 @hw_runs@ 次模拟硬件应力试验中，配对均值优势在 @hw_sig_conditions@/@hw_conditions@ 种条件下保持统计显著，包括 @period_ms@~ms 里程计延迟（\(@hw_delay_delta@\)~mm）与组合应力（\(@hw_combined_delta@\)~mm）。在完成码头辨识之前，解析先验仍是实船部署的保守回退方案。
+\end{abstract}
+\begin{keyword}
+欠驱动无人水面艇 \sep 路径跟踪 \sep 非线性模型预测控制 \sep 扩张状态观测器 \sep 等变强化学习 \sep 软件在环验证
+\end{keyword}

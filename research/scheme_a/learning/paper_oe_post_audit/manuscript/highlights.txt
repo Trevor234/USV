@@ -1,0 +1,5 @@
+- Dual-hypothesis innovation-gated world-frame ESO has a uniform ISS bound
+- NMPC decouples path tangent and heading and derives consistent yaw rates
+- Causally aligned equivariant shaping cuts error and seed spread across @seeds@ seeds
+- Unseen curves and @ros_runs@ live ROS @ros_generation@ SIL runs test generalization and timing
+- @hw_runs@ stress runs confirm gains under lag, asymmetry and @period_ms@ ms delay

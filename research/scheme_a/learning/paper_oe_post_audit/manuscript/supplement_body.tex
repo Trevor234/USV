@@ -1,0 +1,108 @@
+\section{Exact rational Schur recursion}
+\label{sec:schur}
+The sway--yaw inertia block is \(M_{vr}=\left[\begin{smallmatrix}a&b\\c&d\end{smallmatrix}\right]\), with \(a=m-Y_{\dot v}\), \(b=mx_g-Y_{\dot r}\), \(c=mx_g-N_{\dot v}\), \(d=I_z-N_{\dot r}\) and \(J=ad-bc\). The force and moment pole parameters are \(p_f=@pole_force@\) and \(p_m=@pole_moment@\). Put \(d_i=p_i^{@two@}\) and \(\ell_i=(@one@-p_i)^{@two@}\) for \(i\in\{f,m\}\). Then
+\[
+\begin{split}
+G_{vr}&=M_{vr}^{-@one@}\operatorname{diag}(\ell_f,\ell_m)M_{vr},\\
+G_{vv}&=(ad\ell_f-bc\ell_m)/J,\quad
+G_{rr}=(ad\ell_m-bc\ell_f)/J.
+\end{split}
+\]
+For \(b_v=G_{vv}-@one@-d_f\) and \(b_r=G_{rr}-@one@-d_m\), the characteristic polynomial is
+\[
+(z^{@two@}+b_v z+d_f)(z^{@two@}+b_r z+d_m)
+  +z^{@two@}\frac{abcd(\ell_f-\ell_m)^{@two@}}{J^{@two@}}.
+\]
+This follows from the determinant of \((z-@one@)(zI-D_{vr})+zG_{vr}\) for the coupled sway--yaw block. The surge block has the repeated pole \(p_f\). For a monic real polynomial \(f_m\) of degree \(m\), the Schur step tests \(c=f_m(@zero@)\) and reduces to
+\[
+ f_{m-@one@}(z)=
+ \frac{f_m(z)-c z^m f_m(@one@/z)}{z(@one@-c^{@two@})},
+ \qquad |c|<@one@.
+\]
+Table~\ref{tab:s-schur} gives the successive absolute tails using the finite decimal plant and gain inputs as exact rationals.
+
+\begin{table}[htp]
+\centering\small
+\caption{Exact rational Schur recursion for the coupled sway--yaw block.}
+\label{tab:s-schur}
+\begin{tabular}{rcr}
+\toprule
+Degree & Exact absolute tail & Decimal approximation\\
+\midrule
+@schur_rows@
+\bottomrule
+\end{tabular}
+\end{table}
+
+For the error recursion, write the actual innovation as \(e_\nu+e_w+q_i+a_i\), where \(a_i\) includes departure of nominal velocity transport from identity, the change \((K_k-K)(w-\hat w_i)\), measured velocity error and any step-discretization discrepancy. Let \(c_i\) be the difference between the applied wrench increment and \(L_wK_k^{-@one@}\epsilon_i\), including both clips. The exact remaining forcing in the common coordinates is
+\[
+ \xi_i=B a_i+\begin{bmatrix}
+ @zero@\\ (G-KL_wK_k^{-@one@})\epsilon_i-Kc_i
+ \end{bmatrix}.
+\]
+The main theorem bounds this remainder over admitted transitions. Its state-dependent term must satisfy the stated small-gain condition, while the exogenous term can account for bounded noise. The Schur certificate covers the reference matrix, with the perturbation inequality setting the scope of the observer claim.
+
+\clearpage
+\section{Observation channels and port--starboard parity}
+\label{sec:obs}
+The @obs_dim@ raw observations use the order given in Table~\ref{tab:s-parity}. Local heading error is \(e_\psi=\operatorname{wrap}(\psi-\psi_{\rm path})\) at the ordered progress index. Body-frame preview offsets rotate the vector from the vessel to the preview sample into its body axes. For each desired arc-length offset (@lookahead@~m), use the last route sample at or before that arc length, clamped to the path endpoints. The signed curvature feature is \(\kappa=r_{\rm ref}/\max(|u_{\rm ref}|,@curvature_floor@)\), with the speed floor in metres per second.
+
+The final feature block uses \(\log(@one@+\|z_i\|^{@two@})\) for each hypothesis and \(\log(@one@+\mathcal{D})\) for innovation separation. The remaining channels hold the filtered score, trust, blended wrench rotated into body axes, initial-stage GP increment and GP-off innovation. The force components are divided by @obs_force_scale@ and the yaw moment by @obs_moment_scale@. Each GP component is divided by @obs_increment_scale@ and each retained innovation by @obs_innov_scale@ in its own units. Normalize each raw feature by subtracting its frozen mean and dividing by the square root of variance plus \(@obs_eps@\). Clip at \(\pm@clip_obs@\) and apply the absolute-heading mask. Reflection parity refers to the resulting signed permutation, with the geometric parity also shown for masked features.
+
+\begin{table}[htp]
+\centering\scriptsize
+\setlength{\tabcolsep}{@two@pt}
+\caption{Complete observation vector with zero-based indices and reflection parity.}
+\label{tab:s-parity}
+\begin{tabular}{rll@{\qquad}rll}
+\toprule
+Index & Channel & Reflection & Index & Channel & Reflection\\
+\midrule
+@observation_rows@
+\bottomrule
+\end{tabular}
+\end{table}
+
+\clearpage
+\section{Decoupled reference and Release parity}
+\label{sec:map}
+Let \(C_b(x)=\min(b,\max(-b,x))\), and let \(w_{b,v}\) denote the blended body-frame sway force. The Analytic Prior is
+\[
+ b_\psi^{\rm an}=C_{@prior_heading_cap@}(@crab_gain@\,w_{b,v}+@curvature_gain@\,\kappa_{\rm ahead}),
+\]
+where the signed curvature preview uses @curvature_preview@~m ahead of the ordered route position. The raw actor output is ordered \((a_\psi,a_n,a_r,a_\ell)\) and its reflection signature is \((@action_parity@)\). Clip each output to \([-@one@,@one@]\). For projected profile time \(t_{\rm proj}\),
+\begin{align*}
+ \delta\psi &= C_{@heading_cap@}(b_\psi^{\rm an}+@heading_scale@\,a_\psi),\\
+ \delta n &= C_{@lateral_cap@}(@lateral_scale@\,a_n),\\
+ \ell &= \operatorname{clip}_{[@lead_min@,@lead_max@]}(@prior_lead@+@lead_scale@\,a_\ell),\\
+ t_j &= t_{\rm proj}+\ell+j\Delta t,\qquad
+ \rho_{\rm ESO}=@observer_decay@ .
+\end{align*}
+Interpolate position \(p_j\), the unshaped tangent \(\chi_j\), heading \(\psi_j\), and body translational velocity targets at \(t_j\), with endpoint clamping. Unwrap the command sequence from the current predicted vessel heading. The decoupled stage inputs are
+\begin{align*}
+ p'_j &= p_j+(@lateral_decay@)^j\delta n(-\sin\chi_j,\cos\chi_j)^\top,\\
+ \chi_{{\rm path},j}&=\chi_j,\qquad
+ \psi'_j=\psi_j+(@heading_decay@)^j\delta\psi,\\
+ r'_j &= \operatorname{wrap}(\psi'_{j+@one@}-\psi'_j)/\Delta t,\quad j<N,\\
+ r'_N &= r'_{N-@one@}.
+\end{align*}
+The heading column changes the heading objective and the derived yaw-rate target. The separate tangent column rotates the position error into the geometric path frame. The blended ESO increment enters the stage residual with decay \(\rho_{\rm ESO}^j\), and the GP increment enters with trust weight \(\beta_{\rm GP}\). The sum is clipped before use. The actor does not modify either weight. During training only the @active_channels@ active channels \((a_\psi,a_n,a_\ell)\) are optimized; upon export, the third output row \(a_r\) is identically zero-padded to maintain drop-in @export_channels@-channel compatibility with the frozen C++ interface while the finite-difference heading rule above supplies the derived stage yaw rate.
+
+The frozen Release fixture for the Calibration-Locked Policy used @cpp_steps@ paired C++ and Python trajectory inputs covering progress, observation, normalization, actor, ESO and reference calculations. Table~\ref{tab:s-cpp} gives the channel maxima. The independent finite-difference yaw-rate comparison had maximum absolute error \(@cpp_yaw@\)~rad/s. A repeat check ran the archived fixture and directly replayed the executable, including @mirrored_pairs@/@mirrored_pairs@ exact mirrored actor input pairs. The single-thread benchmark used @cpp_iters@ iterations per component. Actor and full horizon pipeline mean times were @cpp_actor@ and @cpp_pipeline@~ms, respectively.
+
+\begin{table}[htp]
+\centering\small
+\caption{Release C++ and Python parity for the calibration-locked policy.}
+\label{tab:s-cpp}
+\begin{tabular}{lr}
+\toprule
+Quantity & Maximum absolute difference or count\\
+\midrule
+@cpp_rows@
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Detailed benchmark data}
+The tables give per-seed and paired tracking statistics, progress, effort and corridor metrics, the full calibration and ablation comparisons, and the switching, crossing, live timing and hardware results. Where tables span multiple pages, continuation headings retain the same table number.
+\input{../tables/tab_si_all.tex}
