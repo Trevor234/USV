@@ -1,0 +1,5 @@
+- 有界正定 NMPC 代价权重调制严格保持零误差跟踪平衡点与实时求解正定性
+- 全偶 Z@two@ 等变 PPO 在认证斜率受限安全盒内自适应调节四维阶段代价权重
+- 留出与未见大曲率误差分别下降 @held_pct_vs_prior@% 与 @unseen_pct_vs_prior@%，推力总变差降 @held_tv_red@%
+- 硬件应力试验中 @hw_sig_bm@/@hw_conditions@ 工况显著优于固定整定权重并避免激进权重失稳
+- x86-64 与 ARM64 ROS @ros_generation@ 实时在环 @ros_miss@ 超时，ARM64 策略 P99 为 @orin_full_p99_lo@ us

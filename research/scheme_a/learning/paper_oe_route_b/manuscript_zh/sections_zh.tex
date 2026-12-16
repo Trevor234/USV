@@ -1,0 +1,143 @@
+\section{引言}
+欠驱动无人艇（USV）的路径跟踪需通过纵荡推力与偏航力矩共同控制平面位置，而横荡运动经由耦合水动力方程演化\citep{fossen2021}。积分视线（ILOS）制导在光滑参数化路径上补偿持续横向漂移\citep{caharija2016,lekkas2014}，向量场、有限时间与基于观测器的制导方法则进一步处理侧漂角与欠驱动约束\citep{wang2023ilos,li2024ftilos,dong2025los,yu2024sideslip}。扩张状态观测器与扰动观测器用于估计标称模型未涵盖的综合动力学偏差\citep{han2009,chen2016dob,khalil2017disturbance}，近期海洋工程控制研究将其与预测路径跟踪、事件触发艏向调节及规定时间抗扰相结合\citep{qin2023fxeso,ocean2026eso,guo2026disturbance}。鲁棒预测控制亦广泛关注参数不确定性、输入饱和与自适应状态加权问题\citep{wang2025efnmpc,feng2025ddrmpc,liu2026waypoint}。
+
+高斯过程（GP）回归可提供非线性残差预测与不确定性刻画\citep{rasmussen2006gpml,titsias2009sparsegp,hewing2020cautious}，已在赛车、四旋翼及海洋航行器预测控制中获得应用\citep{kabzan2019racing,torrente2021quadrotors,xu2023gpmc,kim2025sparsegp,ding2024gpr,ocean2024usvgp,wu2025gpmpc}。递推稀疏 GP 更新可实现在线模型适应\citep{ocean2026sparsegp}，但将固定离线预测器跨船体复用时，若新船体残差符号反转，全量 GP 补偿反而会增大观测器与优化器必须吸收的失配。
+
+强化学习已被用于海洋路径跟踪、混合船体动力学建模与经济型 NMPC 整定\citep{fan2024td3,zheng2024hybrid,gros2020nmpc}，而平面刚体运动不变性与镜像等变性可在左转与右转间共享策略结构\citep{vanderpol2020mdp,wang2022equivariant}。然而，直接施加首步推力偏置易被幅值与速率约束截断或在下一次滚动优化中被抵消，而时域参考整形虽绕开首步截断，却因未调整优化器在横向刚度、艏向约束、推力平滑与扰动持续性之间的刚性权衡，整体精度增益有限。相比之下，在经认证的正定内部安全盒内在线调制受约束 NMPC 的二次型代价权重，可使优化器自身在全预测时域内重新分配双推进器权限，同时严格保持零误差跟踪平衡点且不触碰任何水动力物理参数。
+
+本文做出四项贡献。第一，构建新息门控双假设世界坐标系扩张状态观测器（WF-ESO）与路径切向解耦的实时迭代（RTI）NMPC，并给出重置间隔内门控一致的输入到状态稳定（ISS）界。第二，设计无需重新生成求解器代码的有界正定代价权重 C 接口，在线调制 \((Q_{\rm ct},Q_\psi,R_{d,L}=R_{d,R},\rho_{\rm ESO})\)，同时保持精确左右舷对称性与零误差平衡点。第三，构建 @obs_dim@ 维 \(SE(@two@)\) 不变、\(\mathbb{Z}_{@two@}\) 偶对称近端策略优化（PPO）权重调制器，融合显式跟踪误差、抖振、噪声与曲率跳变遥测并在硬件域随机化下训练。第四，通过配对留出、未见大曲率、在线切换、自交叉引导、模拟硬件非理想应力、x86-64 实时 ROS~@ros_generation@ Jazzy 软件在环（SIL）以及嵌入式 ARM64（NVIDIA Jetson Orin）板端验证，清晰剥离工作盆地重整定与在线自适应增益，给出保守的实船部署边界。
+
+\section{船体动力学、双假设观测器与有界代价权重 NMPC}
+令 \(\eta=(p_x,p_y,\psi)^\top\) 表示世界坐标系位姿，\(\nu=(u,v,r)^\top\) 表示船体坐标系纵荡、横荡与偏航角速度。记平面旋转块矩阵为 \(R(\psi)\)，@dof@ 自由度船体模型为
+\begin{align}
+ \dot\eta &= R(\psi)\nu,\\
+ M\dot\nu &= \tau(F_L,F_R)+R^\top(\psi)w - C(\nu)\nu - D_h(\nu)\nu .
+\end{align}
+惯性矩阵 \(M=M_{\rm RB}+M_{\rm A}\) 包含附加质量与横荡--偏航耦合项，其中质量 \(m=@mass@\,\mathrm{kg}\)、偏航转动惯量 \(I_z=@inertia@~\mathrm{kg\,m^@two@}\)、重心纵向偏置 \(x_g=@cg_offset@\,\mathrm m\)。间距 \(d_T=@lever@\,\mathrm m\) 的双推进器产生广义力 \(\tau=(F_L+F_R,@zero@,d_T(F_R-F_L))^\top\)，推力受限于 \([@thrust_min@,@thrust_max@]\,\mathrm N\) 且变化率上限为 @slew@~\(\mathrm{N\,s^{-@one@}}\)。表~\ref{tab:parameters} 汇总了船体、观测器、安全盒与策略参数，图~\ref{fig:architecture} 给出闭环数据流。
+
+\paperfigure{fig1_architecture}{fig:architecture}{闭环控制架构。双假设 WF-ESO 经由新息信任门控仲裁对称化 GP 补偿；等变策略网络在经认证的斜率受限安全盒内调制正定 NMPC 代价权重，同时保持解析参考先验与船体水动力参数不变。}
+\input{../tables_zh/tab1_architecture_params_zh.tex}
+
+稀疏 GP 根据 \(z=(u,v,r,F_L,F_R)^\top\) 预测单步船体速度增量，并通过左右舷对称化投影 \(\bar g(z)=[g(z)+Jg(Tz)]/@two@\) 部署，其中 \(Tz=(u,-v,-r,F_R,F_L)^\top\) 且 \(J=\operatorname{diag}(@one@,-@one@,-@one@)\)。有序单调线段投影在折线路径上选定局部投影点，可有效消除自交叉航线处的分支歧义，区别于将进度作为决策变量的轮廓控制方法\citep{lam2010mpcc,liniger2015racing}。在 \(N=@horizon@\)、\(\Delta t=@dt@\,\mathrm s\) 的预测时域内，@stage_parameters@ 维阶段参数将原始路径切向 \(\chi_{\rm path}\) 与解析艏向指令 \(\psi_{\rm cmd}\) 解耦传入，使路径坐标系下的纵横误差
+\begin{align}
+ e_{\rm lag} &= \cos\chi_{\rm path}\,\Delta p_x + \sin\chi_{\rm path}\,\Delta p_y,\\
+ e_{\rm ct}  &= -\sin\chi_{\rm path}\,\Delta p_x + \cos\chi_{\rm path}\,\Delta p_y
+\end{align}
+始终保持正交而不受蟹行艏向偏置串扰，而艏向残差在单位圆上以 \(r_\psi=\sqrt{@two@Q_\psi}[\sin\psi-\sin\psi_{\rm cmd},\cos\psi-\cos\psi_{\rm cmd}]^\top\) 计入。本文使用 CasADi 生成模型函数并由 acados 在每拍执行单次热启动高斯--牛顿 RTI 求解\citep{andersson2019casadi,verschueren2022acados,diehl2005rti}；硬推力约束与保持指令历史直接纳入优化问题，而经验上的零求解失败仍区别于全局递推可行性证明\citep{rawlings2020mpc}。
+
+\subsection{双假设世界坐标系 ESO 与稳定性}
+并行的无 GP 分支（\(H_{@zero@}\)）与含 GP 分支（\(H_{@one@}\)）分别递推标称动力学并维护各自的世界坐标系广义力估计 \(\hat w_i\)，结构上遵循多模型自适应估计思想\citep{magill1965mmae,blom1988imm}。令 \(K_k=\Delta t_k M^{-@one@}R(\psi_k)^\top\)、速度新息为 \(\epsilon_i\)，定义 \(D=\operatorname{diag}(p_f^{@two@},p_f^{@two@},p_m^{@two@})\)、\(L_v=I-D\) 与 \(L_w=\operatorname{diag}((@one@-p_f)^{@two@},(@one@-p_f)^{@two@},(@one@-p_m)^{@two@})\)，极点为 \((p_f,p_m)=(@pole_force@,@pole_moment@)\)。新息门控采用尺度 \((@sigma_u@,@sigma_v@,@sigma_r@)\) 构造归一化残差 \(z_i=D_\sigma^{-@one@}\epsilon_i\) 及分离度 \(\mathcal{D}=\|z_{@zero@}-z_{@one@}\|^{@two@}\)：
+\begin{align}
+ \lambda_k &= \alpha_{\max}\mathcal{D}/(\mathcal{D}+b),\\
+ c_k &= \operatorname{clip}_{[-c_{\max},c_{\max}]}\frac{\|z_{@zero@}\|^{@two@}-\|z_{@one@}\|^{@two@}}{\mathcal{D}+b},\\
+ s_{k+@one@} &= (@one@-\lambda_k)s_k + \lambda_k c_k ,
+\end{align}
+其中 \((\alpha_{\max},b,c_{\max})=(@gate_rate@,@gate_floor@,@gate_clip@)\)。GP 信任权重 \(\beta_{\rm GP}\in[@zero@,@one@]\) 从 @gate_init@ 出发以速率 @gate_blend@ 向 \((s_{k+@one@}-s_\star)/s_{\rm score}\) 的逻辑斯谛映射平滑融合（\(s_\star=@gate_center@\)，\(s_{\rm score}=@gate_sigmoid@\)），同时加权观测器输出与求解器 GP 前馈。
+
+\subsection{认证的正定代价权重接口}
+策略不篡改参考位置也不注入推力偏置，而是通过已编译求解器的全局参数向量在线更新四维运行时阶段权重，无需重新生成 C 代码，且严格锁定标称水动力系数与阻力前馈：
+\begin{equation}
+ \theta_k = (Q_{{\rm ct},k},\,Q_{\psi,k},\,R_{d,k},\,\rho_{{\rm ESO},k}) \in \mathcal{B}_{\rm safe},
+ \label{eq:weightvec}
+\end{equation}
+其中 \(R_{d,L,k}=R_{d,R,k}=R_{d,k}>@zero@\) 强制左右舷推力变化率阻尼相等，\(\rho_{{\rm ESO},k}\) 控制融合后 ESO 扰动前馈在预测步 \(j=@zero@,\dots,N-@one@\) 上的几何衰减 \(\rho_{{\rm ESO},k}^j\)。纵向权重 \(Q_{\rm lag}=@q_lag@\)、速度权重、推力正则与终端缩放保持严格正定常数。C 运行时拒绝任何非有限、非正或不对称阻尼请求，并将其钳位于硬安全界 \(Q_{\rm ct}\in[@cpp_q_ct_lo@,@cpp_q_ct_hi@]\)、\(Q_\psi\in[@cpp_q_psi_lo@,@cpp_q_psi_hi@]\)、\(R_d\in[@cpp_rd_lo@,@cpp_rd_hi@]\) 与 \(\rho_{\rm ESO}\in[@cpp_rho_lo@,@cpp_rho_hi@]\) 之内。
+
+\begin{theorem}[观测器门控一致 ISS 与保平衡点代价权重调制]
+\label{thm:observer}
+在两次重置之间，设 \(A=\left[\begin{smallmatrix}D&D\\-G&I-G\end{smallmatrix}\right]\)（\(G=M^{-@one@}L_w M\)），\(P\succ@zero@\) 为 \(A^\top P A-P=-I\) 的正定解，且余项满足 \(\|\xi_{i,k}\|_P\le\mu\|e_{i,k}\|_P+\|\zeta_{i,k}\|_P\)（\(@zero@\le\mu<@one@-\|A\|_P\)）。则融合后的双假设观测器误差对所有 \(\beta_k\in[@zero@,@one@]\) 一致输入到状态稳定，且独立于 \(\theta_k\)。进一步地，对任意 \(\theta_k\in\mathcal{B}_{\rm safe}\subset(@zero@,\infty)^{@four@}\)，阶段高斯--牛顿黑塞矩阵一致正定且条件数有界，同时任意标称零误差稳态轨迹 \((e_{\rm lag},e_{\rm ct},\psi-\psi_{\rm cmd},\nu-\nu_{\rm ref},\Delta u)=@zero@\) 对所有 \(\theta_k\in\mathcal{B}_{\rm safe}\) 均为阶段目标函数的精确驻点极小值。
+\end{theorem}
+\begin{proof}
+纵荡观测器子块具有二重极点 \(p_f<@one@\)，横荡--偏航耦合四次特征多项式通过精确有理舒尔递推检验（补充材料第 S@one@ 节），各阶绝对尾项最大值为 @schur_max@ \(<@one@\)。因此 \(\|A\|_P<@one@\)，由 \(P\) 范数凸性即得门控一致 ISS 界\citep{jiang2001iss}；由于 \(\theta_k\) 不进入观测器递推，该界在动态权重调制下严格保持。各阶段二次残差由 \(\mathcal{B}_{\rm safe}\) 上下有界的严格正定对角权重加权，确保高斯--牛顿黑塞矩阵一致正定。又因所有代价项在零跟踪与零增量误差处二阶消失且 \(\theta_k\) 不偏移任何目标位姿或路径切向，零误差平衡点对任意 \(\theta_k\in\mathcal{B}_{\rm safe}\) 恒满足一阶最优性条件。
+\end{proof}
+
+\begin{proposition}[动态权重调制的左右舷镜像不变性]
+\label{prop:symmetry}
+在对称标称执行器约束、镜像初始状态与镜像施加推力下，左右舷反射保持 \(\beta_{\rm GP}\) 不变并镜像反射两分支观测器输出。若策略网络满足全偶反射宇称 \(\pi(P_o x)=\pi(x)\) 且强制 \(R_{d,L}=R_{d,R}\)，则调制权重 \(\theta_k\) 在镜像下完全不变，闭环受约束 NMPC 控制律严格满足 \(\mathbb{Z}_{@two@}\) 等变性。
+\end{proposition}
+\begin{proof}
+由于惯性阵 \(M\) 与 \(J\) 可交换、\(R(-\psi)=JR(\psi)J\) 且 \(\bar g\) 经对称化投影，两分支新息按 \(J\) 变换，从而保持范数平方、分离度 \(\mathcal{D}\)、信任权重 \(\beta_{\rm GP}\) 及镜像解析艏向先验。在左右舷反射下，当 \(R_{d,L}=R_{d,R}\) 时，\(e_{\rm ct}^{@two@}\)、\((\sin\psi-\sin\psi_{\rm cmd})^{@two@}+(\cos\psi-\cos\psi_{\rm cmd})^{@two@}\) 与 \(R_d(\Delta F_L^{@two@}+\Delta F_R^{@two@})\) 均为偶函数。全偶策略网络 \(\pi(P_o x)=+\pi(x)\) 在镜像状态上输出完全相同的 \(\theta_k\)，故阶段目标函数不变且唯一最优推力序列按左右推进器互换镜像反射。
+\end{proof}
+
+\section{离线安全盒标定与等变权重调制 PPO}
+\paperfigure{fig2_pareto_and_safety_box}{fig:calibration}{离线正定权重空间标定与留出精度--平滑前沿。（a）@grid_total@ 组正定权重网格在理想与组合硬件应力下的标定 RMSE 对比。（b）@held_cases@ 个留出工况下各固定权重基线与三个独立动态权重种子的精度--推力总变差权衡。}
+\input{../tables_zh/tab2_pareto_and_ablation_zh.tex}
+
+在训练强化学习策略前，离线扫描在无扰、含噪与组合硬件应力标定切片上评估了 @grid_total@ 组正定静态权重组合（图~\ref{fig:calibration}(a)，表~\ref{tab:ablation}）。将权重由默认解析先验 \((@q_ct_def@,@q_psi_def@,@rd_def@,@rho_def@)\) 迁入高横向刚度、适度放松艏向并提高推力变化率阻尼的工作盆地可显著改善跟踪：静态安全权重 \((@safe_q_ct@,@safe_q_psi@,@safe_rd@,@safe_rho@)\) 将标定理想 RMSE 由 @grid_prior_cte@ 降至 @grid_safe_cte@~mm，组合应力 RMSE 由 @grid_prior_comb@ 降至 @grid_safe_comb@~mm。反之，静态激进权重 \((@aggr_q_ct@,@aggr_q_psi@,@aggr_rd@,@aggr_rho@)\) 虽获得最低理想 RMSE（@grid_aggr_cte@~mm），但在组合硬件应力下急剧恶化至 @grid_aggr_comb@~mm（峰值 P95 达 @grid_aggr_comb_peak@~mm），印证了无边界权重自适应的风险。按切片选取的静态神谕可同时达到理想 @grid_oracle_ideal@~mm 与组合应力 @grid_oracle_comb@~mm，在 @grid_safe@ 组认证安全候选中揭示了明确的状态相关动态调制空间。
+
+\subsection{对数空间安全盒与斜率护栏}
+为在聚焦高刚度阻尼工作盆地的同时保留在强滞后或定位噪声下放松刚度的余量，策略认证安全盒 \(\mathcal{B}_{\rm safe}\) 设定为 \(Q_{\rm ct}\in[@q_ct_min@,@q_ct_max@]\)、\(Q_\psi\in[@q_psi_min@,@q_psi_max@]\)、\(R_d\in[@rd_min@,@rd_max@]\) 与 \(\rho_{\rm ESO}\in[@rho_min@,@rho_max@]\)，严格内嵌于 C++ 硬界之中。归一化动作 \(a_{w,k}\in[-@one@,@one@]^{@four@}\) 以内部锚点 \(\theta_{\rm init}=(@q_ct_init@,@q_psi_init@,@rd_init@,@rho_init@)\) 为初值并经单拍斜率护栏平滑更新：
+\begin{equation}
+ \tilde a_{w,k} = \operatorname{clip}_{[-@one@,@one@]}(\tilde a_{w,k-@one@} + \operatorname{clip}_{[-@delta_a_max@,@delta_a_max@]}(a_{w,k}-\tilde a_{w,k-@one@})),
+ \label{eq:slewguard}
+\end{equation}
+避免相邻 RTI 求解间出现黑塞矩阵突变。三项二次型权重在其正区间上按对数均匀映射：
+\begin{equation}
+ w_i(\tilde a_i) = \exp\!\left(\tfrac{@one@-\tilde a_i}{@two@}\ln w_{i,\min} + \tfrac{@one@+\tilde a_i}{@two@}\ln w_{i,\max}\right),
+\end{equation}
+而 \(\rho_{\rm ESO}\) 在 \([@rho_min@,@rho_max@]\) 上线性映射。冻结的解析时域先验保持侧漂增益 @crab_gain@、曲率前瞻增益 @curvature_gain@（前瞻 @curvature_preview@~m）、艏向限幅 \(\pm@prior_heading_cap@\)~rad、固定预瞄 @prior_lead@~s 与有限差分导出偏航角速度，不含任何学习参考偏置。
+
+\subsection{遥测观测与等变 PPO 训练}
+策略输入共 @obs_dim@ 维，由 @obs_base_dim@ 维运动学、有序路径预览、上拍推力与双 ESO 状态拼接 @obs_extra_dim@ 维权重调制遥测构成：当前路径误差 \((e_{\rm ct},e_{\rm lag})\)、@four@ 维当前有效权重状态 \(\tilde a_{w,k-@one@}\)，以及十项 @hist_ticks@ 拍（@hist_window_s@~s）滑动窗口特征，涵盖推力总变差、推力加加速度、推力符号翻转率、高频速度抖动、近期横向误差水平与变化率、船体系广义力范数与纵横变化率以及前方曲率跳变 \(|\kappa_{\rm ahead}-\kappa_{@zero@}|\)（补充材料第 S@two@ 节）。绝对艏向正余弦通道置零屏蔽以确保严格 \(SE(@two@)\) 不变性。利用观测符号置换 \(P_o\) 与全偶动作宇称 \(S_a=\operatorname{diag}(@action_parity@)\)，\(@widths@\) 结构的 Tanh 网络（@actor_params@ 个参数）按 \(\pi(x)=[\mu(x)+S_a\mu(P_o x)]/@two@\) 投影并钳位至 \([-@one@,@one@]^{@four@}\)。
+
+采用截断 PPO \citep{schulman2017ppo} 对 @seeds@ 个独立种子各训练 @train_steps@ 步交互，输出偏置初始化于 \(\theta_{\rm init}\)，并在完整硬件域随机化（执行器滞后最高 @lag_long@~ms、推力不对称最高 \(\pm@asym_large@\%\)）下训练。检查点依据涵盖理想、@lag_long@~ms 滞后与组合应力验证切片的多硬件帕累托评分（综合跟踪 RMSE、走廊合页、推力总变差、加加速度与作用量）统一挑选。原生 C++ Eigen 在进程内直接执行归一化、镜像投影、对数映射与斜率限幅，无需任何跨进程通信。
+
+\section{仿真基准与面向部署的工程验证}
+主精度评价指标为回合横向误差均方根（CTE RMSE）均值。本文方法行汇总全部 @seeds@ 个训练种子；配对差值先在同工况下对三种子取均值，再基于 @clusters@ 个配对航线簇进行 @bootstrap_draws@ 次自助重采样给出 @confidence@\% 置信区间\citep{efron1993bootstrap}。实时配对试验另辅以 Holm 校正的符号秩检验\citep{wilcoxon1945}。
+
+\subsection{跨船体配置静态留出基准}
+\paperfigure{fig3_heldout_benchmark}{fig:heldout}{跨 @num_controllers@ 种控制器与三种船体配置的 @held_cases@ 工况留出跟踪结果。（a）汇总与分船体平均 RMSE。（b）回合峰值 CTE 分位数（P95、P99、最大值）与超过 @corridor@~m 走廊累计时长。}
+\paperfigure{fig4_regimes_and_paired}{fig:regimes}{留出扰动分工况表现与 @clusters@ 航线簇配对对比。（a）六种扰动与噪声工况下的平均回合 RMSE。（b）本文方法相较解析先验、参考整形 RL 与各固定权重基线的 @confidence@\% 置信区间。}
+\input{../tables_zh/tab3_heldout_benchmark_zh.tex}
+
+在涵盖 @clusters@ 条航线簇、@held_profiles@ 种船体配置（同分布辨识、标称设计与反号失配）及 @held_regimes@ 种扰动或噪声工况的 @held_cases@ 个配对工况上，本文方法在 @held_total_runs@ 次回合中汇总均值为 @held_p@~mm，@held_solver_fails@ 次求解失败，且跨种子一致性极高（标准差 @held_seed_std@~mm，极差 @held_seed_range@~mm；表~\ref{tab:heldout}，图~\ref{fig:heldout}）。相较解析先验（@held_a@~mm）、自适应 GP--ESO（@held_g@~mm）与参考整形 RL（@held_ref@~mm），动态权重调制将平均 RMSE 降低 \(@held_delta_prior@\)~mm（\(-@held_pct_vs_prior@\%\)，置信区间 \(@held_ci_prior@\)~mm，@held_wins_prior@ 簇胜出），超过 @corridor@~m 走廊时长缩短 @held_dur_red@\%（由 @held_a_dur@ 降至 @held_dur@~s），@corridor@~m 走廊合规率由 @held_a_c030@\% 升至 @held_c030@\%，并同时将推力总变差降低 @held_tv_red@\%（由 @held_a_tv@ 降至 @held_tv@~N），而作用量基本持平（@held_e@ 对比 @held_a_e@，\(@held_e_pct@\%\)）。
+
+表~\ref{tab:ablation}(b) 与图~\ref{fig:regimes}(b) 清晰剥离了工作盆地重整定与在线 RL 调制的贡献。将固定权重由解析先验重整定至静态锚点 \((@q_ct_init@,@q_psi_init@,@rd_init@,@rho_init@)\) 贡献了 @held_basin_gain@~mm 降幅（@held_a@ 至 @held_anc@~mm）；在此高刚度盆地之上，在线动态权重调制进一步显著优于静态安全权重（@held_safe@~mm）、静态均值权重（@held_bm@~mm；\(@held_delta_bm@\)~mm，置信区间 \(@held_ci_bm@\)~mm，@held_wins_bm@ 簇）与自身静态锚点（@held_anc@~mm；\(@held_delta_anc@\)~mm，置信区间 \(@held_ci_anc@\)~mm，@held_wins_anc@ 簇），其实际平均运行权重为 \((@held_q_ct@,@held_q_psi@,@held_rd@,@held_rho@)\)。静态强刚度阻尼（@held_stiff@~mm）与静态激进权重（@held_aggr@~mm）在理想静水中略低，但以第~\ref{sec:hardware} 节所示的硬件应力裕度恶化为代价。前期架构消融结论——保留路径切向解耦（峰值 P95 降低 @decouple_peak_gain@~mm）、艏向导出偏航角速度、禁用低激励信任衰减及单次 RTI（条件二次迭代在最差峰值组反致恶化 @rti_worse_low@ 至 @rti_worse_high@~mm）——在统一协议栈中均完整沿用。
+
+\subsection{未见大曲率泛化基准}
+\paperfigure{fig5_unseen_generalization}{fig:unseen}{@unseen_cases@ 工况未见大曲率泛化基准。（a）四类未见大曲率航线几何及最小转弯半径。（b）分航线族平均回合 RMSE 与峰值 CTE（P95 至最大值）。}
+\input{../tables_zh/tab4_unseen_generalization_zh.tex}
+
+@unseen_cases@ 个未见大曲率工况联合了 @unseen_families@ 类新航线族（发夹掉头、变曲率 S 弯、测线割草机与连续蛇形绕障）、@unseen_hulls@ 种新船体失配与 @unseen_disturbances@ 种强扰动或退化定位工况（表~\ref{tab:unseen}，图~\ref{fig:unseen}）。本文方法将汇总 RMSE 较解析先验（@unseen_a@~mm）与参考整形 RL（@unseen_ref@~mm）降低 @unseen_pct_vs_prior@\% 至 @unseen_p@~mm（\(@unseen_delta_prior@\)~mm，置信区间 \(@unseen_ci_prior@\)~mm，@unseen_wins_prior@ 簇；种子标准差 @unseen_seed_std@~mm），峰值 P95 由 @unseen_a_p95@ 降至 @unseen_p95@~mm，最大峰值由 @unseen_a_max@ 降至 @unseen_max@~mm，超 @corridor@~m 越廊时长由 @unseen_a_dur@ 降至 @unseen_dur@~s，推力总变差由 @unseen_a_tv@ 降至 @unseen_tv@~N。在线调制在全部四类航线族上同样显著优于静态均值权重（\(@unseen_delta_bm@\)~mm，置信区间 \(@unseen_ci_bm@\)~mm，@unseen_wins_bm@ 簇）与静态锚点（\(@unseen_delta_anc@\)~mm，置信区间 \(@unseen_ci_anc@\)~mm，@unseen_wins_anc@ 簇）。数值运行完成率为 @unseen_run_ok@\% 且零求解失败；任务完成率（有序进度 \(\ge @task_threshold@\%\)）为 @unseen_task_p@\%（解析先验为 @unseen_task_a@\%）；严格走廊合规率（峰值 \(\le @corridor@\,\mathrm m\)）由 @unseen_a_c030@\% 跃升近十倍至 @unseen_c030@\%。
+
+\subsection{在线船体切换与自交叉路径引导}
+\paperfigure{fig6_switching_and_guidance}{fig:switching}{在线船体切换与自交叉引导试验。（a）@switch_runs@ 次切换回合中正向与反向切换后横向误差 RMSE。（b）单调投影下自交叉路径平均 RMSE 与最大峰值（全部 @cross_comp_p@\% 完成、无分支跳转）。}
+\input{../tables_zh/tab5_regimes_switching_guidance_zh.tex}
+
+在 @switch_runs@ 次在线船体切换试验中，船体于 @switch_time@~s 处保留观测器状态在同分布辨识与反号失配间切换（表~\ref{tab:regimes}，图~\ref{fig:switching}(a)）。本文方法将全程 RMSE 由 @switch_full_a@ 降至 @switch_full_p@~mm、切换后 RMSE 由 @switch_post_a@ 降至 @switch_post_p@~mm（正向 @switch_fwd_p@ 对比 @switch_fwd_a@~mm，反向 @switch_rev_p@ 对比 @switch_rev_a@~mm），全部 @switch_rec@ 回合恢复至 @recovery_thresh@~m 内且推力总变差由 @switch_tv_a@ 降至 @switch_tv_p@~N。在 @crossing_runs@ 次八字与测线自交叉试验中（图~\ref{fig:switching}(b)），单调投影实现 @cross_comp_p@\% 有序完成与 @cross_jumps_p@ 次分支跳转；本文方法达到 @cross_cte_p@~mm RMSE 与 @cross_max_p@~mm 最大峰值，优于解析先验（@cross_cte_a@~mm / @cross_max_a@~mm）、静态均值权重（@cross_cte_bm@~mm）及静态锚点（@cross_cte_anc@~mm）。
+
+\subsection{x86-64 与嵌入式 ARM64 实时 ROS~@ros_generation@ Jazzy 软件在环验证}
+\label{sec:live}
+\paperfigure{fig7_ros2_sil_and_orin}{fig:ros2}{x86-64 与嵌入式 ARM64 实时 ROS~@ros_generation@ Jazzy 软件在环验证。（a）x86-64 上 @ros_held_cases@ 个留出工况与发夹掉头的配对实测。（b）ARM64 发夹掉头闭环中的在线代价权重调制轨迹。（c）跨架构求解与端到端时延分布。（d）经 x86-64 克隆交叉审计的 ARM64 发夹掉头跟踪轨迹。}
+\input{../tables_zh/tab6_ros2_sil_and_orin_zh.tex}
+
+编译后的发布版 ROS~@ros_generation@ Jazzy 协议栈\citep{macenski2022ros2}在 x86-64 平台完成了 @ros_runs@ 次闭环实时试验（三种子加静态锚点覆盖 @ros_held_cases@ 个配对留出工况与标称发夹掉头），全部 @ros_pass@/@ros_runs@ 次试验通过，累计 @ros_ticks@ 次定时求解在 @ros_deadline@~ms 与 @period_ms@~ms 截止时限下 @ros_miss@ 超时（表~\ref{tab:ros2}(a)，图~\ref{fig:ros2}(a)）。将 @hist_ticks@ 拍观测历史与有效权重状态改为任务提交后原子提交，确保离线克隆复现精确一致（最大动作差 \(@ros_act_diff@\)，最大求解推力差 \(@ros_solve_diff@\)~N）。在 @ros_held_cases@ 个配对留出工况上，本文方法均值 @ros_rb@~mm（标定锁定种子~@one@ @ros_lock@~mm，种子~@two@ @ros_s2@~mm），较解析先验（@ros_prior@~mm）降低 @ros_pct_vs_prior@\%（\(@ros_delta_prior@\)~mm，置信区间 \(@ros_ci_prior@\)~mm），并大幅优于参考整形 RL（@ros_ref@~mm）、自适应 GP--ESO（@ros_adapt@~mm）与固定 GP--ESO（@ros_static@~mm）；种子~@two@ 亦显著优于静态锚点（@ros_anc@~mm；\(@ros_s2_delta_anc@\)~mm，置信区间 \(@ros_s2_ci_anc@\)~mm）。在发夹掉头上，本文方法达 @hair_rb@~mm（种子~@three@ @hair_s3@~mm、峰值 @hair_s3_peak@~mm、推力总变差 @hair_s3_tv@~N），优于解析先验（@hair_prior@~mm、峰值 @hair_prior_peak@~mm、总变差 @hair_prior_tv@~N）。x86-64 求解均值/P95/最大耗时为 @ros_solve_mean@/@ros_solve_p95@/@ros_solve_max@~ms，策略 P99 为 @ros_pol_p99_us@~\(\mu\)s，端到端 P95/最大时延为 @ros_e2e_p95@/@ros_e2e_max@~ms。
+
+为在不触碰实船推进器硬件的前提下验证嵌入式实时可移植性，本文在同一源码与锁定策略上于嵌入式 ARM64 单板计算机（NVIDIA Jetson Orin）采用严格浮点收缩约束原生编译并强制禁用全部物理输出（表~\ref{tab:ros2}(b)）。@orin_ctest_pass@/@orin_ctest_pass@ 项 ARM64 原生 C++ 单元测试全部通过（@orin_acados_tests@ 项求解器 ABI 与 @orin_safety_tests@ 项安全层测试）。全部 @seeds@ 粒种子的跨架构一致性校验与 x86-64 在 @obs_dim@ 维观测上误差为 \(@zero@\)、原始动作差 \(@orin_raw_err@\)、@mirrored_pairs@ 对 \(\mathbb{Z}_{@two@}\) 镜像误差为 \(@zero@\)，@orin_solve_cases@ 组有界权重冷启动求解推力差仅 \(@orin_solve_force_err@\)~N（ARM64 冷启动均值/P99 @orin_cold_mean_ms@/@orin_cold_p99_ms@~ms）。在 @cpp_iters@ 次微基准中，ARM64 MLP P99 耗时 @orin_mlp_p99_lo@--@orin_mlp_p99_hi@~\(\mu\)s、全管线 P99 耗时 @orin_full_p99_lo@--@orin_full_p99_hi@~\(\mu\)s（x86-64 均值/P99 为 @x86_full_mean_us@/@x86_full_p99_us@~\(\mu\)s）。@orin_sh_frames@ 帧确定性影子回放确认两次复跑位级零漂移（\(@zero@\)~N），每帧权重在线调制均生效（\(Q_{\rm ct}=@orin_sh_qct_mean@\pm@orin_sh_qct_std@\)），相对解析先验最大推力调制幅度 @orin_sh_diff_n@~N，ARM64 求解均值/P99/最大耗时 @orin_sh_solve_mean@/@orin_sh_solve_p99@/@orin_sh_solve_max@~ms。ARM64 实时 ROS~@ros_generation@ Jazzy SIL 顺利通过左转工况（@orin_ep50_cands@ 拍，CTE @orin_ep50_cte@~mm，求解 P95 @orin_ep50_solve_p95@~ms，端到端最大 @orin_ep50_e2e_max@~ms）与发夹掉头（@orin_hair_cands@ 拍，CTE @orin_hair_cte@~mm，峰值 @orin_hair_peak@~mm，推力总变差 @orin_hair_tv@~N，求解 P95/最大 @orin_hair_solve_p95@/@orin_hair_solve_max@~ms，策略 P99 @orin_hair_pol_p99_us@~\(\mu\)s，端到端 P95/最大 @orin_hair_e2e_p95@/@orin_hair_e2e_max@~ms；图~\ref{fig:ros2}(b--d)）。将 ARM64 实录回放至 x86-64 Python 克隆交叉审计，最大动作差 \(@orin_xaudit_act@\)、最大求解差 \(@orin_xaudit_solve@\)~N，全部 @orin_sealed_files@ 个发布文件通过哈希校验封存。
+
+\subsection{模拟硬件非理想性与应力边界}
+\label{sec:hardware}
+\paperfigure{fig8_hardware_stress}{fig:hardware}{模拟硬件非理想性应力矩阵（七种工况共 @hw_runs@ 次闭环试验）。（a）本文方法相对解析先验（@hw_sig_prior@/@hw_conditions@ 显著）与静态均值权重（@hw_sig_bm@/@hw_conditions@ 显著）的 @clusters@ 航线簇 @confidence@\% 置信区间。（b）组合应力下均值与中位数 RMSE 对比，隔离激进权重失稳与极端离群点敏感性。}
+\input{../tables_zh/tab7_hardware_stress_zh.tex}
+
+在覆盖 @hw_conditions@ 种硬件非理想工况的 @hw_runs@ 次闭环试验中（每控制器每工况 @hw_cases_per_cond@ 个配对工况，@hw_fail@ 次求解失败；表~\ref{tab:hardware}，图~\ref{fig:hardware}），本文方法在全部 @hw_sig_prior@/@hw_conditions@ 种设置下均显著优于解析先验：理想执行（\(@hw_ideal_dprior@\)~mm）、\(\pm@asym_small@\%\) 不对称（\(@hw_asym5_dprior@\)~mm）、\(\pm@asym_large@\%\) 不对称（\(@hw_asym10_dprior@\)~mm）、@lag_short@~ms 滞后（\(@hw_lag100_dprior@\)~mm）、@lag_long@~ms 滞后（\(@hw_lag200_dprior@\)~mm）、@period_ms@~ms 里程计延迟（\(@hw_delay_dprior@\)~mm）及组合应力（\(@hw_combined_dprior@\)~mm，置信区间 \(@hw_combined_ciprior@\)~mm）。更为严格地，在线权重调制在 @hw_sig_bm@/@hw_conditions@ 种工况下亦显著优于已整定的静态均值权重：理想（\(@hw_ideal_dbm@\)~mm，@hw_ideal_wbm@）、\(\pm@asym_small@\%\)（\(@hw_asym5_dbm@\)~mm，@hw_asym5_wbm@）、\(\pm@asym_large@\%\)（\(@hw_asym10_dbm@\)~mm，@hw_asym10_wbm@）、@lag_short@~ms 滞后（\(@hw_lag100_dbm@\)~mm，@hw_lag100_wbm@）、@lag_long@~ms 滞后（\(@hw_lag200_dbm@\)~mm，@hw_lag200_wbm@）及 @period_ms@~ms 里程计延迟（\(@hw_delay_dbm@\)~mm，@hw_delay_wbm@）。
+
+在推力不对称、执行器滞后与里程计延迟同时叠加的组合应力下，静态激进权重急剧退化至 @comb_aggr_cte@~mm，而本文方法保持 @comb_p_cte@~mm（解析先验为 @comb_a_cte@~mm）。与静态均值权重（@comb_bm_cte@~mm）相比，种子~@two@ 与种子~@three@ 具有更低的中位数速度归一化作用量（@comb_e_med_seed_two@ 与 @comb_e_med_seed_three@ 对比 @comb_e_med_bm@）及几乎一致的中位数 RMSE（图~\ref{fig:hardware}(b)）；组合应力均值的抬升（\(@hw_combined_dbm@\)~mm）源自反号失配船体在单一严酷复合直航段上的极端纵荡失速离群点，明确界定了控制器保守性边界。
+
+\startdiscussion
+\section{讨论、部署边界与结论}
+\label{sec:discussion}
+将代价权重调制与参考轨迹生成解耦，从根本上克服了受约束海洋 NMPC 中首步推力偏置与参考整形两类强化学习耦合方式的局限。首步推力偏置易受硬约束截断，参考整形相对解析先验亦仅获得有限改善（@held_ref@ 对比 @held_a@~mm）；相比之下，先标定正定权重工作盆地再在线调制 \((Q_{\rm ct},Q_\psi,R_d,\rho_{\rm ESO})\)，使留出与未见误差分别大幅降低 @held_pct_vs_prior@\% 与 @unseen_pct_vs_prior@\%，同时将推力总变差降低 @held_tv_red@\% 并严格维持零误差平衡点。透明拆解 @held_basin_gain@~mm 工作盆地重整定贡献与在线 RL 额外统计显著增益（留出较静态均值权重 \(@held_delta_bm@\)~mm、较静态锚点 \(@held_delta_anc@\)~mm；未见 \(@unseen_delta_bm@\) 与 \(@unseen_delta_anc@\)~mm；硬件应力 @hw_sig_bm@/@hw_conditions@ 胜出），清晰界定了离线标定与闭环强化学习各自的作用。
+
+速度归一化指令推力作用量代理的物理量纲为 \(\mathrm{N^{@two@}\,s\,m^{-@one@}}\)，通过对单位有序进度上的指令推力平方积分施加标称稳态阻力速度比修正得到，用于表征指令执行强度而非替代经校准电源遥测获得的实测电能 \(\int V I\,\mathrm{d}t\)。推进分配、轨迹规划、节能跟踪与避障感知分别从互补维度服务于无人艇自主航行\citep{qi2025thrust,luo2024energy,wu2025energy,gao2026energy,collado2024asv}。
+
+基于硬件应力与 ARM64 板端实测，本文提出保守的两级实船调试准则。第一，仅在完成时钟对齐、推力阶跃/斜坡辨识及禁用物理输出的影子回放，且确认里程计延迟低于单拍 @period_ms@~ms、推进器上升时间常数低于 @lag_long@~ms 的平台上启用动态权重调制。第二，当同时叠加的未建模滞后、推力不对称与定位延迟无法获得上界时，保留解析先验（或码头辨识后的静态均值权重）作为确定性回退模式，以规避严酷复合工况下的罕见纵荡失速风险。ARM64 端到端最大耗时（@orin_hair_e2e_max@~ms 对比 @period_ms@~ms 控制周期）表明嵌入式算力裕度充足，后续将推进实船湖海试与考虑饱和时延的闭环稳定性证明。
+
+\section*{数据与代码可用性}
+本研究产物包包含控制器源码、零代码生成代价权重 C 接口、冻结策略快照、带校验和的仿真与嵌入式 ARM64 验证证据以及全自动图表与双语手稿复现脚本。公开归档访问方式与发布条款待作者最终确认。
+
+\section*{作者声明}
+作者姓名、署名顺序、所属单位、通讯作者信息与 CRediT 贡献声明待作者最终确认。资助信息与利益冲突声明待作者最终确认。
+
+\section*{生成式人工智能辅助声明}
+生成式人工智能工具辅助完成了本文的英文起草、技术编辑与手稿编排。使用相关工具后，作者对内容进行了审阅与必要修订，并对发表内容承担全部责任。
+\end{multicols}

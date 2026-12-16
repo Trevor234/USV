@@ -1,0 +1,72 @@
+\section{Exact rational Schur recursion}
+\label{sec:schur}
+The coupled sway--yaw inertia block is \(M_{vr}=\left[\begin{smallmatrix}a&b\\c&d\end{smallmatrix}\right]\) with \(a=m-Y_{\dot v}\), \(b=mx_g-Y_{\dot r}\), \(c=mx_g-N_{\dot v}\), \(d=I_z-N_{\dot r}\) and \(J=ad-bc\). With observer poles \(p_f=@pole_force@\) and \(p_m=@pole_moment@\), put \(d_i=p_i^{@two@}\) and \(\ell_i=(@one@-p_i)^{@two@}\). The coupled characteristic quartic
+\[
+ (z^{@two@}+b_v z+d_f)(z^{@two@}+b_r z+d_m) + z^{@two@}\frac{abcd(\ell_f-\ell_m)^{@two@}}{J^{@two@}}
+\]
+passes the exact rational Schur recursion
+\[
+ f_{m-@one@}(z)=\frac{f_m(z)-c z^m f_m(@one@/z)}{z(@one@-c^{@two@})},\qquad |c|<@one@,
+\]
+at every degree (Table~\ref{tab:s-schur}). Because online cost-weight modulation \(\theta_k\in\mathcal{B}_{\rm safe}\) enters only the NMPC quadratic objective and never modifies observer dynamics, this stability certificate holds identically across all modulated weights.
+
+\begin{table}[htp]
+\centering\small
+\caption{Exact rational Schur recursion for the coupled sway--yaw observer block.}
+\label{tab:s-schur}
+\begin{tabular}{rcr}
+\toprule
+Degree & Exact absolute tail & Decimal approximation\\
+\midrule
+@schur_rows@
+\bottomrule
+\end{tabular}
+\end{table}
+
+\clearpage
+\section{Observation contract and port--starboard parity}
+\label{sec:obs}
+The @obs_dim@ raw policy inputs concatenate @obs_base_dim@ kinematic, ordered route-preview (@lookahead@~m), applied-thrust and dual-ESO channels with @obs_extra_dim@ dynamic weight-modulation channels (Table~\ref{tab:s-parity}): explicit path-frame errors \((e_{\rm ct},e_{\rm lag})\), the @four@ active slew-limited weight states \(\tilde a_{w,k-@one@}\), and ten @hist_ticks@-tick (@hist_window_s@~s) chattering, measurement-jitter, wave-wrench and curvature-transition indicators. Normalization subtracts the frozen symmetrized mean, divides by \(\sqrt{\sigma^{@two@}+@obs_eps@}\), clips to \(\pm@clip_obs@\) and zeroes absolute heading sine and cosine for exact \(SE(@two@)\) invariance.
+
+\begin{table}[htp]
+\centering
+\caption{Complete @obs_dim@-dimensional observation vector with zero-based indices and reflection parity.}
+\label{tab:s-parity}
+\supptable{\begin{tabular}{rll@{\qquad}rll}
+\toprule
+Index & Channel & Reflection & Index & Channel & Reflection\\
+\midrule
+@observation_rows@
+\bottomrule
+\end{tabular}}
+\end{table}
+
+\clearpage
+\section{Cross-architecture Release parity (x86-64 and embedded ARM64)}
+\label{sec:map}
+The normalized actor emits \(a_{w,k}\in[-@one@,@one@]^{@four@}\) with all-even reflection parity \((@action_parity@)\). Each control tick applies the slew limit \(|\Delta a_{w,k}|\le@delta_a_max@\) starting from the interior anchor \((@q_ct_init@,\ @q_psi_init@,\ @rd_init@,\ @rho_init@)\). The three cost weights map log-uniformly and \(\rho_{\rm ESO}\) maps linearly onto the certified box
+\[
+ \mathcal{B}_{\rm safe}
+ = [@q_ct_min@,@q_ct_max@]\times[@q_psi_min@,@q_psi_max@]\times[@rd_min@,@rd_max@]\times[@rho_min@,@rho_max@].
+\]
+Table~\ref{tab:s-cpp} summarizes deterministic cross-architecture parity across x86-64 and embedded ARM64 (NVIDIA Jetson Orin) Release binaries.
+
+\begin{table}[htp]
+\centering
+\caption{Cross-architecture Python, x86-64 C++ and embedded ARM64 C++ Release parity.}
+\label{tab:s-cpp}
+\supptable{\begin{tabular}{lr}
+\toprule
+Verification metric & Maximum discrepancy\\
+\midrule
+@cpp_rows@
+\bottomrule
+\end{tabular}}
+\end{table}
+
+\clearpage
+\section{Extended benchmark, hardware-stress and ARM64 tables}
+\label{sec:si-tables}
+\renewcommand{\thetable}{S\arabic{table}}
+\setcounter{table}{0}
+\input{../tables/tab_si_all.tex}

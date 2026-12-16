@@ -1,0 +1,5 @@
+- Bounded positive-definite NMPC weight modulation preserves zero-error equilibrium
+- All-even Z@two@-equivariant PPO adapts stage weights inside a certified safety box
+- Held-out and unseen RMSE drop @held_pct_vs_prior@% and @unseen_pct_vs_prior@% with @held_tv_red@% lower thrust variation
+- Gains hold across @hw_sig_bm@/@hw_conditions@ hardware stress settings versus fixed tuned weights
+- Live x86-64 and ARM64 ROS @ros_generation@ SIL pass with @ros_miss@ misses and @orin_full_p99_lo@ us policy P99
