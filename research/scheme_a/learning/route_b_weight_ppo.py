@@ -73,7 +73,7 @@ OBS_V4_DIM = OBS_V3_DIM + OBS_V4_EXTRA_DIM  # 72
 OBS_PRIV_DIM = 16
 OBS_V4_PRIV_DIM = OBS_V4_DIM + OBS_PRIV_DIM  # 88 (training-only critic extension)
 HISTORY_WINDOW_TICKS = 4
-HW_DR_STRATEGIES = ("legacy", "stratified_v1")
+HW_DR_STRATEGIES = ("legacy", "stratified_v1", "stratified_v1b")
 
 # Training-only 16-D privileged critic features appended at indices 72..87:
 #   72: hw_odom_delay_ticks                (even +1)
@@ -1135,9 +1135,9 @@ class RouteBFusionEnv(gym.Env):
             min_rho_eso=self.weight_box.rho_eso_min,
         )
         # Underlying HorizonFusionEnv provides exact dynamics, GP, dual WF-ESO, causal 1-tick align,
-        # and HW DR plant/sensor stepping. When stratified_v1 is active, RouteBFusionEnv owns HW DR
-        # sampling so HorizonFusionEnv keeps hw_dr_prob=0.0 (avoiding double randomization).
-        inner_hw_prob = 0.0 if self.hw_dr_strategy == "stratified_v1" else hw_dr_prob
+        # and HW DR plant/sensor stepping. When a stratified strategy is active, RouteBFusionEnv
+        # owns HW DR sampling so HorizonFusionEnv keeps hw_dr_prob=0.0 (avoiding double randomization).
+        inner_hw_prob = 0.0 if self.hw_dr_strategy.startswith("stratified_") else hw_dr_prob
         self._inner = HorizonFusionEnv(
             contract_path=contract_path,
             gp_snapshot=gp_snapshot,
@@ -1237,7 +1237,7 @@ class RouteBFusionEnv(gym.Env):
         self._apply_hw_params(delay, tau, scale)
 
     def _apply_stratified_hw(self) -> None:
-        """Sample hardware non-idealities with 30% ideal / 40% mild / 30% severe combined corner."""
+        """Sample hardware non-idealities with stratified tiers (v1: 30/40/30%, v1b: 35/45/20%)."""
         if self._forced_hw is not None or self.hw_dr_prob <= 0.0:
             return
         rng = self._strat_rng
@@ -1245,11 +1245,12 @@ class RouteBFusionEnv(gym.Env):
         min_stable_tau = 0.8 * rk4_h
         max_tau = max(0.22, self.hw_dr_max_actuator_lag_s)
         max_jit = max(0.10, self.hw_dr_thrust_scale_jitter)
+        p_ideal, p_mild_end = (0.35, 0.80) if self.hw_dr_strategy == "stratified_v1b" else (0.30, 0.70)
         u = float(rng.random())
-        if u < 0.30:
+        if u < p_ideal:
             # Tier 0: ideal nominal hardware
             self._apply_hw_params(0, 0.0, np.ones(2, dtype=np.float64))
-        elif u < 0.70:
+        elif u < p_mild_end:
             # Tier 1: mild or single-axis hardware non-ideality
             sub = int(rng.integers(0, 3))
             if sub == 0:
@@ -1362,7 +1363,7 @@ class RouteBFusionEnv(gym.Env):
         obs_v3, info = self._inner.reset(seed=seed, options=options)
         if self._forced_hw is not None:
             self._apply_forced_hw()
-        elif self.hw_dr_strategy == "stratified_v1":
+        elif self.hw_dr_strategy.startswith("stratified_"):
             self._apply_stratified_hw()
         else:
             self._hw_tier = classify_hw_tier(

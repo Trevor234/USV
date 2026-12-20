@@ -115,8 +115,8 @@ def _collect_seed(out_root: Path, preset: str, seed: int) -> dict[str, Any]:
     }
 
 
-def build_payload(out_root: Path, log_path: Path | None, seeds: list[int]) -> dict[str, Any]:
-    tier1_seeds = [_collect_seed(out_root, "v10_2_tier1", s) for s in seeds]
+def build_payload(out_root: Path, log_path: Path | None, seeds: list[int], preset: str = "v10_2_tier1") -> dict[str, Any]:
+    tier1_seeds = [_collect_seed(out_root, preset, s) for s in seeds]
     v10_1_seeds = [_collect_seed(out_root, "v10_1", s) for s in seeds]
 
     log_tail: list[str] = []
@@ -545,10 +545,12 @@ def main() -> None:
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--out-root", type=Path, default=DEFAULT_OUT_ROOT)
     parser.add_argument("--log-file", type=Path, default=None)
+    parser.add_argument("--preset", default="v10_2_tier1")
     parser.add_argument("--seeds", default="101,202,42")
     args = parser.parse_args()
 
     seeds = [int(s.strip()) for s in args.seeds.split(",") if s.strip()]
+    preset = str(args.preset)
     out_root = args.out_root.resolve()
     log_path = args.log_file.resolve() if args.log_file else None
 
@@ -561,7 +563,7 @@ def main() -> None:
 
         def do_GET(self) -> None:
             if self.path.startswith("/api/status"):
-                body = json.dumps(build_payload(out_root, log_path, seeds)).encode("utf-8")
+                body = json.dumps(build_payload(out_root, log_path, seeds, preset=preset)).encode("utf-8")
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json; charset=utf-8")
                 self.send_header("Cache-Control", "no-store")

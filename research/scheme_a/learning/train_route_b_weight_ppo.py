@@ -101,11 +101,15 @@ def resolve_gp_snapshot_path(cli_path: Path | None = None) -> Path:
     return Path(GP_POOLED)
 
 
-def linear_floor_schedule(initial_lr: float, floor_frac: float = 0.1):
+def linear_floor_schedule(initial_lr: float, floor_frac: float = 0.1, warmup_frac: float = 0.0):
     init = float(initial_lr)
     floor = float(floor_frac)
+    warmup = float(warmup_frac)
 
     def _schedule(progress_remaining: float) -> float:
+        prog = 1.0 - float(progress_remaining)
+        if warmup > 0.0 and prog < warmup:
+            return init * (0.25 + 0.75 * (prog / warmup))
         return init * max(floor, float(progress_remaining))
 
     return _schedule
@@ -518,7 +522,7 @@ def _build_eval_vec(
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--preset", choices=("v10", "v10_1", "v10_2_tier1"), default="v10")
+    parser.add_argument("--preset", choices=("v10", "v10_1", "v10_2_tier1", "v10_2_tier1_b"), default="v10")
     parser.add_argument("--mode", choices=ROUTE_B_MODES, default=MODE_PURE_4D)
     parser.add_argument("--seed", type=int, default=101)
     parser.add_argument("--total-steps", type=int, default=None)
@@ -554,7 +558,8 @@ def main() -> None:
     parser.add_argument("--out-dir", type=Path, default=None)
     args = parser.parse_args()
 
-    is_tier1 = args.preset == "v10_2_tier1"
+    is_tier1 = args.preset in ("v10_2_tier1", "v10_2_tier1_b")
+    is_tier1_b = args.preset == "v10_2_tier1_b"
     cpu_cnt = max(1, int(os.cpu_count() or 2))
 
     # Resolve preset-aware defaults while keeping v10 and v10_1 bit-identical to legacy CLI defaults.
@@ -564,16 +569,16 @@ def main() -> None:
         n_steps = int(args.n_steps) if args.n_steps is not None else default_n_steps
         rollout_size = n_envs * n_steps
         batch_size = int(args.batch_size) if args.batch_size is not None else min(256, rollout_size)
-        n_epochs = int(args.n_epochs) if args.n_epochs is not None else 6
-        lr = float(args.lr) if args.lr is not None else 4.0e-4
+        n_epochs = int(args.n_epochs) if args.n_epochs is not None else (5 if is_tier1_b else 6)
+        lr = float(args.lr) if args.lr is not None else (3.5e-4 if is_tier1_b else 4.0e-4)
         total_steps = int(args.total_steps) if args.total_steps is not None else 307_200
         log_std_end = float(args.log_std_end) if args.log_std_end is not None else -1.60
         eval_freq = int(args.eval_freq) if args.eval_freq is not None else 30_720
-        hw_dr_prob = float(args.hw_dr_prob) if args.hw_dr_prob is not None else 0.70
+        hw_dr_prob = float(args.hw_dr_prob) if args.hw_dr_prob is not None else (0.65 if is_tier1_b else 0.70)
         privileged_critic = not bool(args.no_privileged_critic)
-        cvar_tail_weight = float(args.cvar_tail_weight) if args.cvar_tail_weight is not None else 1.75
+        cvar_tail_weight = float(args.cvar_tail_weight) if args.cvar_tail_weight is not None else (1.40 if is_tier1_b else 1.75)
         pre_sat_coef = float(args.pre_sat_coef) if args.pre_sat_coef is not None else 0.02
-        target_kl = float(args.target_kl) if args.target_kl is not None else 0.015
+        target_kl = float(args.target_kl) if args.target_kl is not None else (0.012 if is_tier1_b else 0.015)
         clip_range_vf = args.clip_range_vf
         ent_coef_start = float(args.ent_coef_start) if args.ent_coef_start is not None else 0.002
         ent_coef_end = float(args.ent_coef_end) if args.ent_coef_end is not None else 0.0005
@@ -608,10 +613,10 @@ def main() -> None:
     torch.manual_seed(args.seed)
     np.random.seed(args.seed)
 
-    if args.preset in ("v10_1", "v10_2_tier1"):
+    if args.preset in ("v10_1", "v10_2_tier1", "v10_2_tier1_b"):
         weight_box = WeightBoxConfig(
             q_ct_min=280.0, q_ct_max=720.0,
-            q_psi_min=8.0, q_psi_max=32.0,
+            q_psi_min=10.5 if is_tier1_b else 8.0, q_psi_max=32.0,
             rd_min=0.55, rd_max=1.85,
             rho_eso_min=0.88, rho_eso_max=0.99,
             init_q_ct=550.0, init_q_psi=12.5, init_rd=1.45, init_rho_eso=0.945,
@@ -630,7 +635,19 @@ def main() -> None:
             hw_dr_max_actuator_lag_s=0.22 if is_tier1 else 0.20,
             hw_dr_thrust_scale_jitter=0.10,
         )
-        if is_tier1:
+        if is_tier1_b:
+            reward_kw.update(
+                action_smooth_weight=0.09,
+                executed_slew_smooth=True,
+                slew_track_weight=0.015,
+                reward_clip_min=-40.0,
+                reward_clip_max=15.0,
+                use_3tier_reward_buckets=True,
+            )
+            hw_dr_kw.update(
+                hw_dr_strategy="stratified_v1b",
+            )
+        elif is_tier1:
             reward_kw.update(
                 action_smooth_weight=0.15,
                 executed_slew_smooth=True,
@@ -814,7 +831,11 @@ def main() -> None:
             model = algo_cls(
                 EquivariantRouteBPolicy,
                 train_vec,
-                learning_rate=linear_floor_schedule(lr, floor_frac=0.15 if is_tier1 else 0.10),
+                learning_rate=linear_floor_schedule(
+                    lr,
+                    floor_frac=0.15 if is_tier1 else 0.10,
+                    warmup_frac=0.05 if is_tier1_b else 0.0,
+                ),
                 n_steps=n_steps,
                 batch_size=batch_size,
                 n_epochs=n_epochs,
