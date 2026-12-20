@@ -455,7 +455,10 @@ class RouteBTrainCallback(BaseCallback):
         r5_hw = res["by_hw_regime"]["combined_hw"]["W2_N2"]
         kl_str = ""
         if isinstance(diag, dict) and diag:
-            kl_str = f" | kl={diag.get('approx_kl', 0.0):.4f} ev={diag.get('explained_variance', 0.0):+.2f} sat={diag.get('sat_loss', 0.0):.4f}"
+            kl_str = (
+                f" | kl={diag.get('approx_kl', 0.0):.4f} cf={diag.get('clip_fraction', 0.0):.3f} "
+                f"ev={diag.get('explained_variance', 0.0):+.2f} sat={diag.get('sat_loss', 0.0):.4f}"
+            )
         print(
             f"[step={self.num_timesteps:7d}] score={res['pareto_score']:7.2f} | "
             f"ideal={hi['cte_mm']:5.2f}mm (R0={r0['cte_mm']:4.1f} R5={r5_id['cte_mm']:5.1f} tv={hi['tv_n']:.2f}) | "
@@ -523,7 +526,7 @@ def main() -> None:
     parser.add_argument("--n-steps", type=int, default=None)
     parser.add_argument("--batch-size", type=int, default=None)
     parser.add_argument("--n-epochs", type=int, default=None)
-    parser.add_argument("--lr", type=float, default=3.0e-4)
+    parser.add_argument("--lr", type=float, default=None)
     parser.add_argument("--gamma", type=float, default=0.95)
     parser.add_argument("--gae-lambda", type=float, default=0.90)
     parser.add_argument("--log-std-init", type=float, default=-0.55)
@@ -561,7 +564,8 @@ def main() -> None:
         n_steps = int(args.n_steps) if args.n_steps is not None else default_n_steps
         rollout_size = n_envs * n_steps
         batch_size = int(args.batch_size) if args.batch_size is not None else min(256, rollout_size)
-        n_epochs = int(args.n_epochs) if args.n_epochs is not None else 4
+        n_epochs = int(args.n_epochs) if args.n_epochs is not None else 6
+        lr = float(args.lr) if args.lr is not None else 4.0e-4
         total_steps = int(args.total_steps) if args.total_steps is not None else 307_200
         log_std_end = float(args.log_std_end) if args.log_std_end is not None else -1.60
         eval_freq = int(args.eval_freq) if args.eval_freq is not None else 30_720
@@ -570,7 +574,7 @@ def main() -> None:
         cvar_tail_weight = float(args.cvar_tail_weight) if args.cvar_tail_weight is not None else 1.75
         pre_sat_coef = float(args.pre_sat_coef) if args.pre_sat_coef is not None else 0.02
         target_kl = float(args.target_kl) if args.target_kl is not None else 0.015
-        clip_range_vf = float(args.clip_range_vf) if args.clip_range_vf is not None else 0.20
+        clip_range_vf = args.clip_range_vf
         ent_coef_start = float(args.ent_coef_start) if args.ent_coef_start is not None else 0.002
         ent_coef_end = float(args.ent_coef_end) if args.ent_coef_end is not None else 0.0005
         obs_rms_freeze_frac = float(args.obs_rms_freeze_frac) if args.obs_rms_freeze_frac is not None else 0.60
@@ -580,6 +584,7 @@ def main() -> None:
         n_steps = int(args.n_steps) if args.n_steps is not None else 64
         batch_size = int(args.batch_size) if args.batch_size is not None else 160
         n_epochs = int(args.n_epochs) if args.n_epochs is not None else 8
+        lr = float(args.lr) if args.lr is not None else 3.0e-4
         total_steps = int(args.total_steps) if args.total_steps is not None else 184_320
         log_std_end = float(args.log_std_end) if args.log_std_end is not None else -2.0
         eval_freq = int(args.eval_freq) if args.eval_freq is not None else 35_840
@@ -809,7 +814,7 @@ def main() -> None:
             model = algo_cls(
                 EquivariantRouteBPolicy,
                 train_vec,
-                learning_rate=linear_floor_schedule(args.lr, floor_frac=0.10),
+                learning_rate=linear_floor_schedule(lr, floor_frac=0.15 if is_tier1 else 0.10),
                 n_steps=n_steps,
                 batch_size=batch_size,
                 n_epochs=n_epochs,

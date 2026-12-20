@@ -714,7 +714,7 @@ class EquivariantRouteBPolicy(ActorCriticPolicy):
 
 
 class Tier1RouteBPPO(PPO):
-    """PPO subclass with convex-mixture CVaR tail weighting and pre-saturation barrier."""
+    """PPO subclass with convex-mixture CVaR tail weighting, Huber VF loss, decoupled grad clip, and pre-saturation barrier."""
 
     def __init__(
         self,
@@ -723,14 +723,28 @@ class Tier1RouteBPPO(PPO):
         cvar_tail_weight: float = 1.75,
         pre_sat_coef: float = 0.02,
         pre_sat_margin: float = 0.90,
+        vf_huber_delta: float = 10.0,
         **kwargs: Any,
     ) -> None:
         self.cvar_alpha = float(cvar_alpha)
         self.cvar_tail_weight = float(cvar_tail_weight)
         self.pre_sat_coef = float(pre_sat_coef)
         self.pre_sat_margin = float(pre_sat_margin)
+        self.vf_huber_delta = float(vf_huber_delta)
         self.last_train_diag: dict[str, float] = {}
         super().__init__(*args, **kwargs)
+
+    def _split_actor_critic_params(self) -> tuple[list[torch.nn.Parameter], list[torch.nn.Parameter]]:
+        actor_params: list[torch.nn.Parameter] = []
+        critic_params: list[torch.nn.Parameter] = []
+        for name, param in self.policy.named_parameters():
+            if not param.requires_grad:
+                continue
+            if "value_net" in name or "vf_features_extractor" in name:
+                critic_params.append(param)
+            else:
+                actor_params.append(param)
+        return actor_params, critic_params
 
     def train(self) -> None:
         self.policy.set_training_mode(True)
@@ -741,6 +755,7 @@ class Tier1RouteBPPO(PPO):
             if self.clip_range_vf is not None
             else None
         )
+        actor_params, critic_params = self._split_actor_critic_params()
 
         # Compute rollout-level CVaR return threshold once per update.
         use_cvar = self.cvar_tail_weight > 1.0 and 0.0 < self.cvar_alpha < 1.0
@@ -760,6 +775,8 @@ class Tier1RouteBPPO(PPO):
         clip_fractions: list[float] = []
         tail_fracs: list[float] = []
         approx_kl_divs_all: list[float] = []
+        actor_grad_norms: list[float] = []
+        critic_grad_norms: list[float] = []
         early_stopped = False
 
         continue_training = True
@@ -805,7 +822,10 @@ class Tier1RouteBPPO(PPO):
                     values_pred = rollout_data.old_values + torch.clamp(
                         values - rollout_data.old_values, -clip_range_vf, clip_range_vf,
                     )
-                value_loss = F.mse_loss(rollout_data.returns, values_pred)
+                if self.vf_huber_delta > 0.0:
+                    value_loss = F.smooth_l1_loss(values_pred, rollout_data.returns, beta=self.vf_huber_delta)
+                else:
+                    value_loss = F.mse_loss(rollout_data.returns, values_pred)
                 value_losses.append(float(value_loss.item()))
 
                 entropy_loss = -torch.mean(-log_prob) if entropy is None else -torch.mean(entropy)
@@ -838,7 +858,14 @@ class Tier1RouteBPPO(PPO):
 
                 self.policy.optimizer.zero_grad()
                 loss.backward()
-                torch.nn.utils.clip_grad_norm_(self.policy.parameters(), self.max_grad_norm)
+                # Decoupled actor vs critic gradient clipping: prevents large unnormalized
+                # critic return gradients from starving the actor's policy updates.
+                if actor_params:
+                    agn = float(torch.nn.utils.clip_grad_norm_(actor_params, self.max_grad_norm))
+                    actor_grad_norms.append(agn)
+                if critic_params:
+                    cgn = float(torch.nn.utils.clip_grad_norm_(critic_params, self.max_grad_norm))
+                    critic_grad_norms.append(cgn)
                 self.policy.optimizer.step()
 
             self._n_updates += 1
@@ -860,6 +887,8 @@ class Tier1RouteBPPO(PPO):
             "sat_loss": mean_sat,
             "value_loss": mean_vl,
             "cvar_tail_frac": mean_tf,
+            "actor_grad_norm": float(np.mean(actor_grad_norms)) if actor_grad_norms else 0.0,
+            "critic_grad_norm": float(np.mean(critic_grad_norms)) if critic_grad_norms else 0.0,
             "kl_early_stopped": float(early_stopped),
             "ent_coef": float(self.ent_coef),
         }
