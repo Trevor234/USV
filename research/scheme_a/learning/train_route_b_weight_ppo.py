@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Train Route B (v10) Safe-Box Dynamic NMPC Weight-Modulation Z2-Equivariant PPO."""
+"""Train Route B (v10 / v10.1 / v10.2 Tier 1) Safe-Box Dynamic NMPC Weight-Modulation Z2-Equivariant PPO."""
 from __future__ import annotations
 
 import os
@@ -28,24 +28,77 @@ import torch
 from stable_baselines3 import PPO
 from stable_baselines3.common.callbacks import BaseCallback
 from stable_baselines3.common.monitor import Monitor
-from stable_baselines3.common.vec_env import SubprocVecEnv
+from stable_baselines3.common.vec_env import DummyVecEnv, SubprocVecEnv
 
-from calibrate_phase_b import E2_V2
-from eval_robustness_ablation import GP_POOLED
 from probe_route_b_weight_pareto import HW_CONDITIONS, VAL_SCHEDULE
 from route_b_weight_ppo import (
     ACTION_PARITY_BY_MODE,
     MODE_PURE_4D,
+    OBS_PRIV_DIM,
     ROUTE_B_MODES,
     EquivariantRouteBPolicy,
     RouteBFusionEnv,
     RouteBPolicySnapshot,
     SymmetricVecNormalizeV4,
+    Tier1RouteBPPO,
     WeightBoxConfig,
     export_route_b_policy_snapshot,
 )
 
-DEFAULT_OUT_ROOT = Path(__file__).resolve().parents[3] / "build" / "rl_models_v10_routeb"
+THIS_DIR = Path(__file__).resolve().parent
+DEFAULT_OUT_ROOT = THIS_DIR.parents[2] / "build" / "rl_models_v10_routeb"
+
+# Stratified Tier-1 training mix: mild emphasis on negative mismatch (40/30/30) and harsh R5 (35/25/20/20).
+TIER1_MISMATCH_BUCKETS: tuple[str, ...] = (
+    "negative", "negative", "negative", "negative",
+    "nominal", "nominal", "nominal",
+    "positive", "positive", "positive",
+)
+TIER1_REGIMES: tuple[str, ...] = (
+    ("R0_clean",) * 4
+    + ("R3_noise",) * 4
+    + ("R4_wave_med",) * 5
+    + ("R5_combined_harsh",) * 7
+)
+
+
+def resolve_contract_path(cli_path: Path | None = None) -> Path:
+    """Resolve contract JSON without relying on hardcoded /home/trevor paths (Colab-safe)."""
+    candidates: list[Path] = []
+    if cli_path is not None:
+        candidates.append(Path(cli_path))
+    env_p = os.environ.get("USV_CONTRACT_PATH")
+    if env_p:
+        candidates.append(Path(env_p))
+    candidates.extend([
+        THIS_DIR / "assets" / "contract_controlled_sim_energy_v2.json",
+        THIS_DIR.parents[2] / "assets" / "contract_controlled_sim_energy_v2.json",
+        THIS_DIR.parents[1] / "src" / "usv_research_safety_cpp" / "model" / "contract_controlled_sim_energy_v2.json",
+    ])
+    for cand in candidates:
+        if cand.is_file():
+            return cand.resolve()
+    from calibrate_phase_b import E2_V2
+    return Path(E2_V2)
+
+
+def resolve_gp_snapshot_path(cli_path: Path | None = None) -> Path:
+    """Resolve pooled GP snapshot JSON without relying on hardcoded local paths (Colab-safe)."""
+    candidates: list[Path] = []
+    if cli_path is not None:
+        candidates.append(Path(cli_path))
+    env_p = os.environ.get("USV_GP_SNAPSHOT")
+    if env_p:
+        candidates.append(Path(env_p))
+    candidates.extend([
+        THIS_DIR / "assets" / "gp_snapshot_pooled.json",
+        THIS_DIR.parents[2] / "assets" / "gp_snapshot_pooled.json",
+    ])
+    for cand in candidates:
+        if cand.is_file():
+            return cand.resolve()
+    from eval_robustness_ablation import GP_POOLED
+    return Path(GP_POOLED)
 
 
 def linear_floor_schedule(initial_lr: float, floor_frac: float = 0.1):
@@ -61,13 +114,16 @@ def linear_floor_schedule(initial_lr: float, floor_frac: float = 0.1):
 def make_route_b_env(
     seed: int,
     rank: int = 0,
+    *,
+    contract_path: Path,
+    gp_snapshot: Path,
     eval_schedule: list[tuple[str, str, str, int]] | None = None,
     **env_kwargs,
 ):
     def _init():
         env = RouteBFusionEnv(
-            contract_path=E2_V2,
-            gp_snapshot=GP_POOLED,
+            contract_path=contract_path,
+            gp_snapshot=gp_snapshot,
             eval_schedule=eval_schedule,
             **env_kwargs,
         )
@@ -83,8 +139,9 @@ def evaluate_route_b_panel_parallel(
     *,
     const_action: np.ndarray | None = None,
     hw_names: tuple[str, ...] = ("ideal", "combined_hw"),
+    use_3tier_buckets: bool = False,
 ) -> dict[str, Any]:
-    """Evaluate all 9 VAL_SCHEDULE episodes in parallel across 9 SubprocVecEnv workers."""
+    """Evaluate all 9 VAL_SCHEDULE episodes across eval_vec workers."""
     eval_vec.training = False
     eval_vec.norm_reward = False
     n_envs = int(eval_vec.num_envs)
@@ -93,7 +150,7 @@ def evaluate_route_b_panel_parallel(
     by_hw: dict[str, Any] = {}
     by_hw_regime: dict[str, dict[str, Any]] = {}
     weight_trace_by_slice: dict[str, dict[str, float]] = {}
-    bucket_step_rewards: dict[tuple[str, str, bool], list[float]] = {}
+    bucket_step_rewards: dict[tuple[str, str, Any], list[float]] = {}
 
     dt_s = float(eval_vec.get_attr("dt", indices=0)[0])
 
@@ -136,7 +193,12 @@ def evaluate_route_b_panel_parallel(
                 prog_last[i] = float(info.get("traveled_s", prog_last[i]))
                 fail_cnt[i] += int(not info.get("solver_ok", True))
                 reg_label[i] = f"{info['wrench_level']}_{info['noise_level']}"
-                bkey = (str(info["wrench_level"]), str(info["noise_level"]), bool(info["hw_dr_active"]))
+                hw_key: Any = (
+                    int(info.get("hw_tier", int(bool(info["hw_dr_active"]))))
+                    if use_3tier_buckets
+                    else bool(info["hw_dr_active"])
+                )
+                bkey = (str(info["wrench_level"]), str(info["noise_level"]), hw_key)
                 bucket_step_rewards.setdefault(bkey, []).append(raw_r)
                 if dones[i]:
                     finished[i] = True
@@ -218,35 +280,41 @@ def estimate_bucket_reward_stats(
     mode: str,
     weight_box: WeightBoxConfig,
     hw_names: tuple[str, ...] = ("ideal", "combined_hw"),
-) -> tuple[dict[tuple[str, str, bool], float], dict[tuple[str, str, bool], float]]:
-    """Compute per-(wrench, noise, hw) step-reward mean & std under interior anchor in parallel."""
+    use_3tier_buckets: bool = False,
+) -> tuple[dict[tuple[str, str, Any], float], dict[tuple[str, str, Any], float]]:
+    """Compute per-(wrench, noise, hw) step-reward mean & std under interior anchor."""
     act_dim = int(ACTION_PARITY_BY_MODE[mode].size)
     anchor_act = np.zeros(act_dim, dtype=np.float32)
     anchor_act[:4] = weight_box.init_weight_action().astype(np.float32)
     res = evaluate_route_b_panel_parallel(
-        eval_vec, model=None, const_action=anchor_act, hw_names=hw_names,
+        eval_vec,
+        model=None,
+        const_action=anchor_act,
+        hw_names=hw_names,
+        use_3tier_buckets=use_3tier_buckets,
     )
     buckets = res["_bucket_step_rewards"]
-    offsets: dict[tuple[str, str, bool], float] = {}
-    scales: dict[tuple[str, str, bool], float] = {}
+    offsets: dict[tuple[str, str, Any], float] = {}
+    scales: dict[tuple[str, str, Any], float] = {}
     for k, vals in buckets.items():
         arr = np.asarray(vals, dtype=np.float64)
         offsets[k] = float(np.mean(arr))
         scales[k] = float(max(0.10, np.std(arr)))
-    for hw_flag in (False, True):
-        offsets[("W1", "N1", hw_flag)] = 0.5 * (
-            offsets.get(("W0", "N0", hw_flag), 0.0) + offsets.get(("W2", "N2", hw_flag), 0.0)
+    hw_keys: tuple[Any, ...] = (0, 1, 2) if use_3tier_buckets else (False, True)
+    for hw_k in hw_keys:
+        offsets[("W1", "N1", hw_k)] = 0.5 * (
+            offsets.get(("W0", "N0", hw_k), 0.0) + offsets.get(("W2", "N2", hw_k), 0.0)
         )
-        scales[("W1", "N1", hw_flag)] = float(
+        scales[("W1", "N1", hw_k)] = float(
             math.sqrt(
-                scales.get(("W0", "N0", hw_flag), 0.25) * scales.get(("W2", "N2", hw_flag), 1.0)
+                scales.get(("W0", "N0", hw_k), 0.25) * scales.get(("W2", "N2", hw_k), 1.0)
             )
         )
     return offsets, scales
 
 
 class RouteBTrainCallback(BaseCallback):
-    """Anneals exploration log_std and evaluates in parallel to save best_pareto checkpoint."""
+    """Anneals log_std/ent_coef, freezes obs_rms cleanly, evaluates, and checkpoints for auto-resume."""
 
     def __init__(
         self,
@@ -262,6 +330,15 @@ class RouteBTrainCallback(BaseCallback):
         log_std_end: float,
         seed: int,
         eval_hw_names: tuple[str, ...] = ("ideal", "combined_hw"),
+        ent_coef_start: float = 0.0,
+        ent_coef_end: float = 0.0,
+        obs_rms_freeze_frac: float = 1.0,
+        use_3tier_buckets: bool = False,
+        save_latest_ckpt: bool = True,
+        initial_best_score: float = -float("inf"),
+        initial_history: list[dict[str, Any]] | None = None,
+        prior_elapsed_s: float = 0.0,
+        t0_monotonic: float | None = None,
     ) -> None:
         super().__init__(verbose=0)
         self.train_vec = train_vec
@@ -275,28 +352,99 @@ class RouteBTrainCallback(BaseCallback):
         self.log_std_end = float(log_std_end)
         self.seed = int(seed)
         self.eval_hw_names = tuple(eval_hw_names)
-        self.best_score = -float("inf")
-        self.history: list[dict[str, Any]] = []
+        self.ent_coef_start = float(ent_coef_start)
+        self.ent_coef_end = float(ent_coef_end)
+        self.obs_rms_freeze_frac = float(obs_rms_freeze_frac)
+        self.use_3tier_buckets = bool(use_3tier_buckets)
+        self.save_latest_ckpt = bool(save_latest_ckpt)
+        self.best_score = float(initial_best_score)
+        self.history: list[dict[str, Any]] = list(initial_history or [])
+        self.prior_elapsed_s = float(prior_elapsed_s)
+        self._t0 = time.perf_counter() if t0_monotonic is None else float(t0_monotonic)
         self._next_eval = self.eval_freq
+        self._logged_freeze = bool(getattr(train_vec, "freeze_obs_rms", False))
+
+    def _on_training_start(self) -> None:
+        if self.num_timesteps > 0:
+            self._next_eval = ((self.num_timesteps // self.eval_freq) + 1) * self.eval_freq
+        else:
+            self._next_eval = self.eval_freq
 
     def _on_rollout_start(self) -> None:
+        if self.num_timesteps >= self._next_eval:
+            self._run_eval_and_checkpoint()
         frac = min(1.0, max(0.0, self.num_timesteps / max(1, self.total_steps)))
         target_log_std = self.log_std_start + frac * (self.log_std_end - self.log_std_start)
         with torch.no_grad():
             self.model.policy.log_std.clamp_(max=float(target_log_std))
+        if self.ent_coef_start > 0.0 or self.ent_coef_end > 0.0:
+            self.model.ent_coef = float(
+                self.ent_coef_start + frac * (self.ent_coef_end - self.ent_coef_start)
+            )
+        if self.obs_rms_freeze_frac < 1.0 and frac >= self.obs_rms_freeze_frac:
+            if not getattr(self.train_vec, "freeze_obs_rms", False):
+                self.train_vec.freeze_obs_rms = True
+            if not self._logged_freeze:
+                self._logged_freeze = True
+                print(
+                    f"[step={self.num_timesteps:7d}] Froze SymmetricVecNormalizeV4 obs_rms "
+                    f"(frac={frac:.2f} >= {self.obs_rms_freeze_frac:.2f})",
+                    flush=True,
+                )
+
+    def _on_training_end(self) -> None:
+        if self.num_timesteps >= self._next_eval:
+            self._run_eval_and_checkpoint()
 
     def _on_step(self) -> bool:
-        if self.num_timesteps < self._next_eval:
-            return True
-        self._next_eval += self.eval_freq
+        return True
+
+    def _save_latest_checkpoint(self) -> None:
+        if not self.save_latest_ckpt:
+            return
+        ckpt_dir = self.out_dir / "latest_ckpt"
+        ckpt_dir.mkdir(parents=True, exist_ok=True)
+        self.model.save(str(ckpt_dir / "model"))
+        self.train_vec.save(str(ckpt_dir / "vecnormalize.pkl"))
+        state_doc = {
+            "num_timesteps": int(self.num_timesteps),
+            "total_steps": int(self.total_steps),
+            "seed": int(self.seed),
+            "mode": self.mode,
+            "best_score": float(self.best_score) if math.isfinite(self.best_score) else None,
+            "obs_rms_frozen": bool(getattr(self.train_vec, "freeze_obs_rms", False)),
+            "elapsed_s": float(self.prior_elapsed_s + (time.perf_counter() - self._t0)),
+            "history": self.history,
+        }
+        (ckpt_dir / "train_state.json").write_text(
+            json.dumps(state_doc, indent=2) + "\n", encoding="utf-8",
+        )
+        # Also write lightweight live history JSON at out_dir root for Colab mid-run plotting.
+        (self.out_dir / "train_history_live.json").write_text(
+            json.dumps({"seed": self.seed, "total_steps": self.total_steps, "history": self.history}, indent=2) + "\n",
+            encoding="utf-8",
+        )
+
+    def _run_eval_and_checkpoint(self) -> None:
+        while self._next_eval <= self.num_timesteps:
+            self._next_eval += self.eval_freq
         self.eval_vec.obs_rms.mean = self.train_vec.obs_rms.mean.copy()
         self.eval_vec.obs_rms.var = self.train_vec.obs_rms.var.copy()
         self.eval_vec.obs_rms.count = float(self.train_vec.obs_rms.count)
 
-        res = evaluate_route_b_panel_parallel(self.eval_vec, self.model, hw_names=self.eval_hw_names)
+        res = evaluate_route_b_panel_parallel(
+            self.eval_vec,
+            self.model,
+            hw_names=self.eval_hw_names,
+            use_3tier_buckets=self.use_3tier_buckets,
+        )
         res.pop("_bucket_step_rewards", None)
         res["step"] = int(self.num_timesteps)
         res["log_std"] = [float(x) for x in self.model.policy.log_std.detach().cpu().tolist()]
+        res["obs_rms_frozen"] = bool(getattr(self.train_vec, "freeze_obs_rms", False))
+        diag = getattr(self.model, "last_train_diag", None)
+        if isinstance(diag, dict) and diag:
+            res["train_diag"] = dict(diag)
         self.history.append(res)
 
         hi = res["by_hw"]["ideal"]
@@ -305,12 +453,15 @@ class RouteBTrainCallback(BaseCallback):
         r3_hw = res["by_hw_regime"]["combined_hw"]["W0_N2"]
         r5_id = res["by_hw_regime"]["ideal"]["W2_N2"]
         r5_hw = res["by_hw_regime"]["combined_hw"]["W2_N2"]
+        kl_str = ""
+        if isinstance(diag, dict) and diag:
+            kl_str = f" | kl={diag.get('approx_kl', 0.0):.4f} ev={diag.get('explained_variance', 0.0):+.2f} sat={diag.get('sat_loss', 0.0):.4f}"
         print(
             f"[step={self.num_timesteps:7d}] score={res['pareto_score']:7.2f} | "
             f"ideal={hi['cte_mm']:5.2f}mm (R0={r0['cte_mm']:4.1f} R5={r5_id['cte_mm']:5.1f} tv={hi['tv_n']:.2f}) | "
             f"HW={hw['cte_mm']:5.2f}mm (R3={r3_hw['cte_mm']:4.1f} R5={r5_hw['cte_mm']:5.1f} tv={hw['tv_n']:.2f} E/m={hw['e_per_m']:5.1f}) | "
-            f"Qct(R0/HW_R3/R5)={r0['q_ct_mean']:.0f}/{r3_hw['q_ct_mean']:.0f}/{r5_id['q_ct_mean']:.0f} "
-            f"Rd(R0/HW_R3/HW_R5)={r0['rd_mean']:.2f}/{r3_hw['rd_mean']:.2f}/{r5_hw['rd_mean']:.2f}",
+            f"Qct(R0/HW_R3/HW_R5)={r0['q_ct_mean']:.0f}/{r3_hw['q_ct_mean']:.0f}/{r5_hw['q_ct_mean']:.0f} "
+            f"Rd(R0/HW_R3/HW_R5)={r0['rd_mean']:.2f}/{r3_hw['rd_mean']:.2f}/{r5_hw['rd_mean']:.2f}{kl_str}",
             flush=True,
         )
         total_fails = sum(int(v["solver_failures"]) for v in res["by_hw"].values())
@@ -334,28 +485,117 @@ class RouteBTrainCallback(BaseCallback):
                 },
             )
             (best_dir / "eval_report.json").write_text(json.dumps(res, indent=2) + "\n", encoding="utf-8")
-        return True
+        self._save_latest_checkpoint()
+
+
+def _build_eval_vec(
+    *,
+    seed: int,
+    contract_path: Path,
+    gp_snapshot: Path,
+    eval_env_kwargs: dict[str, Any],
+    eval_vec_mode: str,
+):
+    env_fns = [
+        make_route_b_env(
+            seed * 100 + 99,
+            rank=idx,
+            contract_path=contract_path,
+            gp_snapshot=gp_snapshot,
+            eval_schedule=[VAL_SCHEDULE[idx]],
+            **eval_env_kwargs,
+        )
+        for idx in range(len(VAL_SCHEDULE))
+    ]
+    use_dummy = (eval_vec_mode == "dummy") or (
+        eval_vec_mode == "auto" and (os.cpu_count() or 2) <= 2
+    )
+    return DummyVecEnv(env_fns) if use_dummy else SubprocVecEnv(env_fns)
 
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--preset", choices=("v10", "v10_1"), default="v10")
+    parser.add_argument("--preset", choices=("v10", "v10_1", "v10_2_tier1"), default="v10")
     parser.add_argument("--mode", choices=ROUTE_B_MODES, default=MODE_PURE_4D)
     parser.add_argument("--seed", type=int, default=101)
-    parser.add_argument("--total-steps", type=int, default=184_320)
-    parser.add_argument("--n-envs", type=int, default=10)
-    parser.add_argument("--n-steps", type=int, default=64)
-    parser.add_argument("--batch-size", type=int, default=160)
-    parser.add_argument("--n-epochs", type=int, default=8)
+    parser.add_argument("--total-steps", type=int, default=None)
+    parser.add_argument("--n-envs", type=int, default=None)
+    parser.add_argument("--n-steps", type=int, default=None)
+    parser.add_argument("--batch-size", type=int, default=None)
+    parser.add_argument("--n-epochs", type=int, default=None)
     parser.add_argument("--lr", type=float, default=3.0e-4)
     parser.add_argument("--gamma", type=float, default=0.95)
     parser.add_argument("--gae-lambda", type=float, default=0.90)
     parser.add_argument("--log-std-init", type=float, default=-0.55)
-    parser.add_argument("--log-std-end", type=float, default=-2.0)
-    parser.add_argument("--eval-freq", type=int, default=35_840)
-    parser.add_argument("--hw-dr-prob", type=float, default=0.50)
+    parser.add_argument("--log-std-end", type=float, default=None)
+    parser.add_argument("--eval-freq", type=int, default=None)
+    parser.add_argument("--hw-dr-prob", type=float, default=None)
+    # Tier-1 specific overrides / ablations
+    parser.add_argument("--no-privileged-critic", action="store_true", help="Disable 16-D privileged critic in v10_2_tier1")
+    parser.add_argument("--cvar-alpha", type=float, default=0.20)
+    parser.add_argument("--cvar-tail-weight", type=float, default=None)
+    parser.add_argument("--pre-sat-coef", type=float, default=None)
+    parser.add_argument("--pre-sat-margin", type=float, default=0.90)
+    parser.add_argument("--target-kl", type=float, default=None)
+    parser.add_argument("--clip-range-vf", type=float, default=None)
+    parser.add_argument("--ent-coef-start", type=float, default=None)
+    parser.add_argument("--ent-coef-end", type=float, default=None)
+    parser.add_argument("--obs-rms-freeze-frac", type=float, default=None)
+    # Paths & Colab runtime / resume options
+    parser.add_argument("--contract-path", type=Path, default=None)
+    parser.add_argument("--gp-snapshot", type=Path, default=None)
+    parser.add_argument("--eval-vec-mode", choices=("auto", "subproc", "dummy"), default="auto")
+    parser.add_argument("--train-vec-mode", choices=("auto", "subproc", "dummy"), default="auto")
+    parser.add_argument("--resume-from", type=Path, default=None)
+    parser.add_argument("--auto-resume", action="store_true", help="Automatically resume from <out_dir>/latest_ckpt if present")
     parser.add_argument("--out-dir", type=Path, default=None)
     args = parser.parse_args()
+
+    is_tier1 = args.preset == "v10_2_tier1"
+    cpu_cnt = max(1, int(os.cpu_count() or 2))
+
+    # Resolve preset-aware defaults while keeping v10 and v10_1 bit-identical to legacy CLI defaults.
+    if is_tier1:
+        n_envs = int(args.n_envs) if args.n_envs is not None else min(8, max(2, cpu_cnt))
+        default_n_steps = max(64, int(round(2048 / n_envs / 32) * 32))
+        n_steps = int(args.n_steps) if args.n_steps is not None else default_n_steps
+        rollout_size = n_envs * n_steps
+        batch_size = int(args.batch_size) if args.batch_size is not None else min(256, rollout_size)
+        n_epochs = int(args.n_epochs) if args.n_epochs is not None else 4
+        total_steps = int(args.total_steps) if args.total_steps is not None else 307_200
+        log_std_end = float(args.log_std_end) if args.log_std_end is not None else -1.60
+        eval_freq = int(args.eval_freq) if args.eval_freq is not None else 32_768
+        hw_dr_prob = float(args.hw_dr_prob) if args.hw_dr_prob is not None else 0.70
+        privileged_critic = not bool(args.no_privileged_critic)
+        cvar_tail_weight = float(args.cvar_tail_weight) if args.cvar_tail_weight is not None else 1.75
+        pre_sat_coef = float(args.pre_sat_coef) if args.pre_sat_coef is not None else 0.02
+        target_kl = float(args.target_kl) if args.target_kl is not None else 0.015
+        clip_range_vf = float(args.clip_range_vf) if args.clip_range_vf is not None else 0.20
+        ent_coef_start = float(args.ent_coef_start) if args.ent_coef_start is not None else 0.002
+        ent_coef_end = float(args.ent_coef_end) if args.ent_coef_end is not None else 0.0005
+        obs_rms_freeze_frac = float(args.obs_rms_freeze_frac) if args.obs_rms_freeze_frac is not None else 0.60
+        use_3tier_buckets = True
+    else:
+        n_envs = int(args.n_envs) if args.n_envs is not None else 10
+        n_steps = int(args.n_steps) if args.n_steps is not None else 64
+        batch_size = int(args.batch_size) if args.batch_size is not None else 160
+        n_epochs = int(args.n_epochs) if args.n_epochs is not None else 8
+        total_steps = int(args.total_steps) if args.total_steps is not None else 184_320
+        log_std_end = float(args.log_std_end) if args.log_std_end is not None else -2.0
+        eval_freq = int(args.eval_freq) if args.eval_freq is not None else 35_840
+        hw_dr_prob = float(args.hw_dr_prob) if args.hw_dr_prob is not None else 0.50
+        privileged_critic = False
+        cvar_tail_weight = float(args.cvar_tail_weight) if args.cvar_tail_weight is not None else 1.0
+        pre_sat_coef = float(args.pre_sat_coef) if args.pre_sat_coef is not None else 0.0
+        target_kl = args.target_kl
+        clip_range_vf = args.clip_range_vf
+        ent_coef_start = float(args.ent_coef_start) if args.ent_coef_start is not None else 0.0
+        ent_coef_end = float(args.ent_coef_end) if args.ent_coef_end is not None else 0.0
+        obs_rms_freeze_frac = float(args.obs_rms_freeze_frac) if args.obs_rms_freeze_frac is not None else 1.0
+        use_3tier_buckets = False
+
+    contract_path = resolve_contract_path(args.contract_path)
+    gp_snapshot = resolve_gp_snapshot_path(args.gp_snapshot)
 
     out_dir = args.out_dir or (DEFAULT_OUT_ROOT / f"{args.mode}_{args.preset}_s{args.seed}")
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -363,10 +603,7 @@ def main() -> None:
     torch.manual_seed(args.seed)
     np.random.seed(args.seed)
 
-    if args.preset == "v10_1":
-        # v10.1: High-stiffness interior anchor (550/12.5/1.45/0.945), tightened Pareto box inside
-        # C++ protocol bounds [50,800]x[5,100]x[0.20,3.00], full WO-6 HW DR envelope, rebalanced
-        # CTE + corridor-tail + smoothness reward, and 3-condition (ideal/lag_200ms/combined_hw) selection.
+    if args.preset in ("v10_1", "v10_2_tier1"):
         weight_box = WeightBoxConfig(
             q_ct_min=280.0, q_ct_max=720.0,
             q_psi_min=8.0, q_psi_max=32.0,
@@ -375,7 +612,7 @@ def main() -> None:
             init_q_ct=550.0, init_q_psi=12.5, init_rd=1.45, init_rho_eso=0.945,
             max_delta_action=0.45,
         )
-        reward_kw = dict(
+        reward_kw: dict[str, Any] = dict(
             cte_weight=300.0,
             corridor_thresh_m=0.22,
             corridor_hinge_weight=260.0,
@@ -383,11 +620,25 @@ def main() -> None:
             jerk_weight=0.030,
             energy_weight=0.0012,
         )
-        hw_dr_kw = dict(
+        hw_dr_kw: dict[str, Any] = dict(
             hw_dr_max_odom_delay_ticks=1,
-            hw_dr_max_actuator_lag_s=0.20,
+            hw_dr_max_actuator_lag_s=0.22 if is_tier1 else 0.20,
             hw_dr_thrust_scale_jitter=0.10,
         )
+        if is_tier1:
+            reward_kw.update(
+                action_smooth_weight=0.15,
+                executed_slew_smooth=True,
+                slew_track_weight=0.02,
+                reward_clip_min=-40.0,
+                reward_clip_max=15.0,
+                use_3tier_reward_buckets=True,
+            )
+            hw_dr_kw.update(
+                hw_dr_strategy="stratified_v1",
+                mismatch_buckets=TIER1_MISMATCH_BUCKETS,
+                regimes=TIER1_REGIMES,
+            )
         eval_hw_names: tuple[str, ...] = ("ideal", "lag_200ms", "combined_hw")
     else:
         weight_box = WeightBoxConfig()
@@ -396,97 +647,202 @@ def main() -> None:
         eval_hw_names = ("ideal", "combined_hw")
 
     t0 = time.perf_counter()
-    print(f"=== Route B Training: preset={args.preset}, mode={args.mode}, seed={args.seed}, total_steps={args.total_steps}, n_envs={args.n_envs} ===", flush=True)
+    print(
+        f"=== Route B Training: preset={args.preset}, mode={args.mode}, seed={args.seed}, "
+        f"total_steps={total_steps}, n_envs={n_envs}, n_steps={n_steps} (rollout={n_envs*n_steps}), "
+        f"batch={batch_size}, epochs={n_epochs}, priv_critic={privileged_critic}, "
+        f"cvar_w={cvar_tail_weight}, pre_sat={pre_sat_coef}, kl={target_kl} ===",
+        flush=True,
+    )
+    print(f"    contract={contract_path}\n    gp_snapshot={gp_snapshot}", flush=True)
 
     eval_env_kwargs = dict(
         mode=args.mode,
         weight_box=weight_box,
         hw_dr_prob=0.0,
+        privileged_critic=privileged_critic,
         regime_reward_offsets=None,
         regime_reward_scales=None,
         **reward_kw,
     )
 
+    resume_dir: Path | None = None
+    if args.resume_from is not None:
+        resume_dir = Path(args.resume_from)
+    elif args.auto_resume and (out_dir / "latest_ckpt" / "model.zip").is_file():
+        resume_dir = out_dir / "latest_ckpt"
+
     with ExitStack() as stack:
-        # 9-worker parallel eval vec: each worker owns exactly 1 of the 9 VAL_SCHEDULE episodes!
-        raw_eval = SubprocVecEnv(
-            [
-                make_route_b_env(
-                    args.seed * 100 + 99,
-                    rank=idx,
-                    eval_schedule=[VAL_SCHEDULE[idx]],
-                    **eval_env_kwargs,
-                )
-                for idx in range(len(VAL_SCHEDULE))
-            ]
+        raw_eval = _build_eval_vec(
+            seed=args.seed,
+            contract_path=contract_path,
+            gp_snapshot=gp_snapshot,
+            eval_env_kwargs=eval_env_kwargs,
+            eval_vec_mode=args.eval_vec_mode,
         )
         stack.callback(raw_eval.close)
-        eval_vec = SymmetricVecNormalizeV4(raw_eval, norm_obs=True, norm_reward=False, clip_obs=10.0, training=False)
-
-        print("Estimating per-(wrench, noise, hw) reward mean & std under interior anchor (parallel)...", flush=True)
-        offsets, scales = estimate_bucket_reward_stats(
-            eval_vec, mode=args.mode, weight_box=weight_box, hw_names=eval_hw_names,
+        eval_vec = SymmetricVecNormalizeV4(
+            raw_eval, norm_obs=True, norm_reward=False, clip_obs=10.0, training=False,
         )
+
+        bucket_cache = out_dir / "bucket_reward_stats.json"
+        if resume_dir is not None and bucket_cache.is_file():
+            bdoc = json.loads(bucket_cache.read_text(encoding="utf-8"))
+            offsets = {
+                (str(k[0]), str(k[1]), int(k[2]) if use_3tier_buckets else bool(k[2])): float(v)
+                for k, v in bdoc["offsets"]
+            }
+            scales = {
+                (str(k[0]), str(k[1]), int(k[2]) if use_3tier_buckets else bool(k[2])): float(v)
+                for k, v in bdoc["scales"]
+            }
+            print("Loaded cached per-(wrench, noise, hw) reward stats for resume.", flush=True)
+        else:
+            print("Estimating per-(wrench, noise, hw) reward mean & std under interior anchor...", flush=True)
+            offsets, scales = estimate_bucket_reward_stats(
+                eval_vec,
+                mode=args.mode,
+                weight_box=weight_box,
+                hw_names=eval_hw_names,
+                use_3tier_buckets=use_3tier_buckets,
+            )
+            bucket_cache.write_text(
+                json.dumps(
+                    {
+                        "use_3tier_buckets": use_3tier_buckets,
+                        "offsets": [[list(k), float(v)] for k, v in sorted(offsets.items())],
+                        "scales": [[list(k), float(v)] for k, v in sorted(scales.items())],
+                    },
+                    indent=2,
+                ) + "\n",
+                encoding="utf-8",
+            )
         print("Offsets:", {f"{k[0]}_{k[1]}_hw{int(k[2])}": round(v, 4) for k, v in sorted(offsets.items())}, flush=True)
         print("Scales :", {f"{k[0]}_{k[1]}_hw{int(k[2])}": round(v, 4) for k, v in sorted(scales.items())}, flush=True)
 
         train_env_kwargs = dict(
             mode=args.mode,
             weight_box=weight_box,
-            hw_dr_prob=args.hw_dr_prob,
+            hw_dr_prob=hw_dr_prob,
+            privileged_critic=privileged_critic,
             regime_reward_offsets=offsets,
             regime_reward_scales=scales,
             **reward_kw,
             **hw_dr_kw,
         )
-        raw_train = SubprocVecEnv(
-            [make_route_b_env(args.seed * 100, rank=i, **train_env_kwargs) for i in range(args.n_envs)]
+        train_fns = [
+            make_route_b_env(
+                args.seed * 100,
+                rank=i,
+                contract_path=contract_path,
+                gp_snapshot=gp_snapshot,
+                **train_env_kwargs,
+            )
+            for i in range(n_envs)
+        ]
+        use_dummy_train = (args.train_vec_mode == "dummy") or (
+            args.train_vec_mode == "auto" and n_envs <= 1
         )
+        raw_train = DummyVecEnv(train_fns) if use_dummy_train else SubprocVecEnv(train_fns)
         stack.callback(raw_train.close)
-        train_vec = SymmetricVecNormalizeV4(raw_train, norm_obs=True, norm_reward=False, clip_obs=10.0, gamma=args.gamma)
 
-        act_dim = int(ACTION_PARITY_BY_MODE[args.mode].size)
-        init_bias = [0.0] * act_dim
-        init_bias[:4] = weight_box.init_weight_action().tolist()
+        algo_cls = Tier1RouteBPPO if is_tier1 else PPO
+        prior_best_score = -float("inf")
+        prior_history: list[dict[str, Any]] = []
+        prior_elapsed_s = 0.0
+        step0_eval: dict[str, Any] | None = None
 
-        model = PPO(
-            EquivariantRouteBPolicy,
-            train_vec,
-            learning_rate=linear_floor_schedule(args.lr, floor_frac=0.10),
-            n_steps=args.n_steps,
-            batch_size=args.batch_size,
-            n_epochs=args.n_epochs,
-            gamma=args.gamma,
-            gae_lambda=args.gae_lambda,
-            clip_range=0.20,
-            ent_coef=0.0,
-            vf_coef=0.5,
-            max_grad_norm=0.5,
-            seed=args.seed,
-            device="cpu",
-            policy_kwargs={
+        if resume_dir is not None and (resume_dir / "model.zip").is_file():
+            print(f"Resuming from checkpoint: {resume_dir}", flush=True)
+            train_vec = SymmetricVecNormalizeV4.load(str(resume_dir / "vecnormalize.pkl"), raw_train)
+            train_vec.training = True
+            train_vec.norm_reward = False
+            model = algo_cls.load(str(resume_dir / "model"), env=train_vec, device="cpu")
+            if isinstance(model, Tier1RouteBPPO):
+                model.cvar_alpha = float(args.cvar_alpha)
+                model.cvar_tail_weight = float(cvar_tail_weight)
+                model.pre_sat_coef = float(pre_sat_coef)
+                model.pre_sat_margin = float(args.pre_sat_margin)
+            model.target_kl = target_kl
+            state_path = resume_dir / "train_state.json"
+            if state_path.is_file():
+                st = json.loads(state_path.read_text(encoding="utf-8"))
+                if st.get("best_score") is not None:
+                    prior_best_score = float(st["best_score"])
+                prior_history = list(st.get("history", []))
+                prior_elapsed_s = float(st.get("elapsed_s", 0.0))
+                train_vec.freeze_obs_rms = bool(st.get("obs_rms_frozen", getattr(train_vec, "freeze_obs_rms", False)))
+            step0_cache = out_dir / "step0_eval.json"
+            if step0_cache.is_file():
+                step0_eval = json.loads(step0_cache.read_text(encoding="utf-8"))
+            print(
+                f"  Restored num_timesteps={model.num_timesteps}/{total_steps}, "
+                f"best_score={prior_best_score:.2f}, history_len={len(prior_history)}, "
+                f"obs_rms_frozen={getattr(train_vec, 'freeze_obs_rms', False)}",
+                flush=True,
+            )
+        else:
+            train_vec = SymmetricVecNormalizeV4(
+                raw_train, norm_obs=True, norm_reward=False, clip_obs=10.0, gamma=args.gamma,
+            )
+            act_dim = int(ACTION_PARITY_BY_MODE[args.mode].size)
+            init_bias = [0.0] * act_dim
+            init_bias[:4] = weight_box.init_weight_action().tolist()
+
+            policy_kwargs: dict[str, Any] = {
                 "route_b_mode": args.mode,
                 "init_action_bias": init_bias,
                 "log_std_init": args.log_std_init,
-                "net_arch": {"pi": [64, 64], "vf": [64, 64]},
+                "privileged_dim": OBS_PRIV_DIM if privileged_critic else 0,
+                "net_arch": {"pi": [64, 64], "vf": [128, 128] if privileged_critic else [64, 64]},
                 "activation_fn": torch.nn.Tanh,
-            },
-            verbose=0,
-        )
+            }
+            algo_extra: dict[str, Any] = {}
+            if is_tier1:
+                algo_extra = {
+                    "cvar_alpha": float(args.cvar_alpha),
+                    "cvar_tail_weight": float(cvar_tail_weight),
+                    "pre_sat_coef": float(pre_sat_coef),
+                    "pre_sat_margin": float(args.pre_sat_margin),
+                }
 
-        # Warm up obs_rms slightly via reset and evaluate step-0 interior anchor!
-        eval_vec.obs_rms.mean = train_vec.obs_rms.mean.copy()
-        eval_vec.obs_rms.var = train_vec.obs_rms.var.copy()
-        eval_vec.obs_rms.count = float(train_vec.obs_rms.count)
-        step0_eval = evaluate_route_b_panel_parallel(eval_vec, model, hw_names=eval_hw_names)
-        step0_eval.pop("_bucket_step_rewards", None)
-        print(
-            f"[step=      0] score={step0_eval['pareto_score']:7.2f} | "
-            f"ideal={step0_eval['by_hw']['ideal']['cte_mm']:5.2f}mm tv={step0_eval['by_hw']['ideal']['tv_n']:.2f} | "
-            f"HW={step0_eval['by_hw']['combined_hw']['cte_mm']:5.2f}mm tv={step0_eval['by_hw']['combined_hw']['tv_n']:.2f} "
-            f"E/m={step0_eval['by_hw']['combined_hw']['e_per_m']:5.1f}",
-            flush=True,
-        )
+            model = algo_cls(
+                EquivariantRouteBPolicy,
+                train_vec,
+                learning_rate=linear_floor_schedule(args.lr, floor_frac=0.10),
+                n_steps=n_steps,
+                batch_size=batch_size,
+                n_epochs=n_epochs,
+                gamma=args.gamma,
+                gae_lambda=args.gae_lambda,
+                clip_range=0.20,
+                clip_range_vf=clip_range_vf,
+                target_kl=target_kl,
+                ent_coef=ent_coef_start,
+                vf_coef=0.5,
+                max_grad_norm=0.5,
+                seed=args.seed,
+                device="cpu",
+                policy_kwargs=policy_kwargs,
+                verbose=0,
+                **algo_extra,
+            )
+
+            eval_vec.obs_rms.mean = train_vec.obs_rms.mean.copy()
+            eval_vec.obs_rms.var = train_vec.obs_rms.var.copy()
+            eval_vec.obs_rms.count = float(train_vec.obs_rms.count)
+            step0_eval = evaluate_route_b_panel_parallel(
+                eval_vec, model, hw_names=eval_hw_names, use_3tier_buckets=use_3tier_buckets,
+            )
+            step0_eval.pop("_bucket_step_rewards", None)
+            (out_dir / "step0_eval.json").write_text(json.dumps(step0_eval, indent=2) + "\n", encoding="utf-8")
+            print(
+                f"[step=      0] score={step0_eval['pareto_score']:7.2f} | "
+                f"ideal={step0_eval['by_hw']['ideal']['cte_mm']:5.2f}mm tv={step0_eval['by_hw']['ideal']['tv_n']:.2f} | "
+                f"HW={step0_eval['by_hw']['combined_hw']['cte_mm']:5.2f}mm tv={step0_eval['by_hw']['combined_hw']['tv_n']:.2f} "
+                f"E/m={step0_eval['by_hw']['combined_hw']['e_per_m']:5.1f}",
+                flush=True,
+            )
 
         cb = RouteBTrainCallback(
             train_vec=train_vec,
@@ -494,14 +850,33 @@ def main() -> None:
             out_dir=out_dir,
             mode=args.mode,
             weight_box=weight_box,
-            total_steps=args.total_steps,
-            eval_freq=args.eval_freq,
+            total_steps=total_steps,
+            eval_freq=eval_freq,
             log_std_start=args.log_std_init,
-            log_std_end=args.log_std_end,
+            log_std_end=log_std_end,
             seed=args.seed,
             eval_hw_names=eval_hw_names,
+            ent_coef_start=ent_coef_start,
+            ent_coef_end=ent_coef_end,
+            obs_rms_freeze_frac=obs_rms_freeze_frac,
+            use_3tier_buckets=use_3tier_buckets,
+            save_latest_ckpt=True,
+            initial_best_score=prior_best_score,
+            initial_history=prior_history,
+            prior_elapsed_s=prior_elapsed_s,
+            t0_monotonic=t0,
         )
-        model.learn(total_timesteps=args.total_steps, callback=cb, progress_bar=False)
+
+        remaining_steps = max(0, total_steps - int(model.num_timesteps))
+        if remaining_steps > 0:
+            model.learn(
+                total_timesteps=remaining_steps,
+                callback=cb,
+                progress_bar=False,
+                reset_num_timesteps=(model.num_timesteps == 0),
+            )
+        else:
+            print(f"Already reached total_steps={total_steps} (num_timesteps={model.num_timesteps}); skipping learn().", flush=True)
 
         final_dir = out_dir / "final"
         final_dir.mkdir(parents=True, exist_ok=True)
@@ -513,51 +888,76 @@ def main() -> None:
             final_dir / "route_b_policy.json",
             mode=args.mode,
             weight_box=weight_box,
-            metadata={"seed": args.seed, "step": args.total_steps},
+            metadata={"preset": args.preset, "seed": args.seed, "step": int(model.num_timesteps)},
         )
         snap = RouteBPolicySnapshot.from_json(snap_path)
         eval_vec.obs_rms.mean = train_vec.obs_rms.mean.copy()
         eval_vec.obs_rms.var = train_vec.obs_rms.var.copy()
         eval_vec.obs_rms.count = float(train_vec.obs_rms.count)
         final_eval = evaluate_route_b_panel_parallel(
-            eval_vec, model, hw_names=("ideal", "odom_delay_1tick", "lag_200ms", "combined_hw"),
+            eval_vec,
+            model,
+            hw_names=("ideal", "odom_delay_1tick", "lag_200ms", "combined_hw"),
+            use_3tier_buckets=use_3tier_buckets,
         )
         final_eval.pop("_bucket_step_rewards", None)
         (final_dir / "eval_report.json").write_text(json.dumps(final_eval, indent=2) + "\n", encoding="utf-8")
 
-        # Also evaluate best_pareto on all 4 HW conditions if it exists!
         best_eval_4hw = None
         best_dir = out_dir / "best_pareto"
         if (best_dir / "model.zip").is_file():
-            best_model = PPO.load(str(best_dir / "model"), device="cpu")
+            best_model = algo_cls.load(str(best_dir / "model"), device="cpu")
             best_vn = SymmetricVecNormalizeV4.load(str(best_dir / "vecnormalize.pkl"), raw_eval)
             best_vn.training = False
             best_vn.norm_reward = False
             best_eval_4hw = evaluate_route_b_panel_parallel(
-                best_vn, best_model, hw_names=("ideal", "odom_delay_1tick", "lag_200ms", "combined_hw"),
+                best_vn,
+                best_model,
+                hw_names=("ideal", "odom_delay_1tick", "lag_200ms", "combined_hw"),
+                use_3tier_buckets=use_3tier_buckets,
             )
             best_eval_4hw.pop("_bucket_step_rewards", None)
             (best_dir / "eval_report_4hw.json").write_text(
                 json.dumps(best_eval_4hw, indent=2) + "\n", encoding="utf-8",
             )
 
-        elapsed = time.perf_counter() - t0
+        elapsed = prior_elapsed_s + (time.perf_counter() - t0)
         summary = {
+            "preset": args.preset,
             "mode": args.mode,
             "seed": args.seed,
-            "total_steps": args.total_steps,
+            "total_steps": total_steps,
+            "completed_steps": int(model.num_timesteps),
             "elapsed_s": elapsed,
+            "tier1_config": {
+                "privileged_critic": privileged_critic,
+                "n_envs": n_envs,
+                "n_steps": n_steps,
+                "batch_size": batch_size,
+                "n_epochs": n_epochs,
+                "cvar_alpha": float(args.cvar_alpha),
+                "cvar_tail_weight": float(cvar_tail_weight),
+                "pre_sat_coef": float(pre_sat_coef),
+                "pre_sat_margin": float(args.pre_sat_margin),
+                "target_kl": target_kl,
+                "clip_range_vf": clip_range_vf,
+                "ent_coef_start": ent_coef_start,
+                "ent_coef_end": ent_coef_end,
+                "log_std_end": log_std_end,
+                "obs_rms_freeze_frac": obs_rms_freeze_frac,
+                "use_3tier_buckets": use_3tier_buckets,
+            },
             "weight_box": asdict(weight_box),
             "snapshot_sha256": snap.sha256,
             "step0_eval": step0_eval,
             "final_eval": final_eval,
-            "best_pareto_score": cb.best_score,
+            "best_pareto_score": cb.best_score if math.isfinite(cb.best_score) else None,
             "best_eval_4hw": best_eval_4hw,
             "history": cb.history,
         }
         (out_dir / "train_summary.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
 
-        print(f"\n=== FINISHED {args.mode} seed={args.seed} in {elapsed:.1f}s (best_score={cb.best_score:.2f}) ===", flush=True)
+        print(f"\n=== FINISHED {args.preset}/{args.mode} seed={args.seed} in {elapsed:.1f}s (best_score={cb.best_score:.2f}) ===", flush=True)
         for tag, ev in (("FINAL", final_eval), ("BEST_PARETO", best_eval_4hw)):
             if ev is None:
                 continue

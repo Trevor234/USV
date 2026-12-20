@@ -16,16 +16,21 @@ from route_b_weight_ppo import (
     ACTION_PARITY_BY_MODE,
     MODE_HYBRID_6D,
     MODE_PURE_4D,
+    OBS_PRIV_DIM,
     OBS_V4_DIM,
+    OBS_V4_PRIV_DIM,
     EquivariantRouteBPolicy,
     ObsV4HistoryBuffer,
     RouteBFusionEnv,
     RouteBPolicySnapshot,
     SymmetricVecNormalizeV4,
+    Tier1RouteBPPO,
     WeightBoxConfig,
     WeightModulationState,
+    classify_hw_tier,
     export_route_b_policy_snapshot,
     mirror_obs_v4_np,
+    mirror_obs_v4_priv_np,
 )
 
 
@@ -331,3 +336,259 @@ def test_cpp_route_b_parity_and_512_z2_mirrors(tmp_path: Path):
         am = np.asarray(res["steps"][len(py_exp) + 2 * i + 1]["direct_raw_action"], dtype=np.float64)
         z2_err = max(z2_err, float(np.max(np.abs(am - a * parity))))
     assert z2_err == 0.0, f"C++ 512-pair Z2 equivariance violated: {z2_err}"
+
+
+def test_tier1_asymmetric_critic_z2_zero_leakage_freeze_and_cpp_parity(tmp_path: Path):
+    """Verify Tier-1 88-D privileged critic exports exact 72-D p1-horizon-policy-v3 with C++ parity."""
+    import json
+    import subprocess
+
+    box = WeightBoxConfig(
+        q_ct_min=280.0, q_ct_max=720.0,
+        q_psi_min=8.0, q_psi_max=32.0,
+        rd_min=0.55, rd_max=1.85,
+        rho_eso_min=0.88, rho_eso_max=0.99,
+        init_q_ct=550.0, init_q_psi=12.5, init_rd=1.45, init_rho_eso=0.945,
+        max_delta_action=0.45,
+    )
+
+    def _make():
+        return RouteBFusionEnv(
+            contract_path=E2_V2,
+            gp_snapshot=GP_POOLED,
+            mode=MODE_PURE_4D,
+            weight_box=box,
+            eval_schedule=[("negative", "W2", "N2", 9005)],
+            hw_dr_prob=0.0,
+            privileged_critic=True,
+            executed_slew_smooth=True,
+            use_3tier_reward_buckets=True,
+            reward_clip_min=-40.0,
+            reward_clip_max=15.0,
+        )
+
+    vec = SymmetricVecNormalizeV4(DummyVecEnv([_make]), norm_obs=True, norm_reward=False)
+    try:
+        assert vec.observation_space.shape == (OBS_V4_PRIV_DIM,)
+        model = Tier1RouteBPPO(
+            EquivariantRouteBPolicy,
+            vec,
+            n_steps=16,
+            batch_size=8,
+            n_epochs=2,
+            target_kl=0.05,
+            clip_range_vf=0.20,
+            ent_coef=0.002,
+            cvar_alpha=0.20,
+            cvar_tail_weight=1.75,
+            pre_sat_coef=0.02,
+            pre_sat_margin=0.90,
+            seed=101,
+            device="cpu",
+            policy_kwargs={
+                "route_b_mode": MODE_PURE_4D,
+                "init_action_bias": box.init_weight_action().tolist(),
+                "privileged_dim": OBS_PRIV_DIM,
+                "net_arch": {"pi": [64, 64], "vf": [128, 128]},
+                "activation_fn": torch.nn.Tanh,
+            },
+        )
+        model.learn(total_timesteps=32, progress_bar=False)
+        diag = model.last_train_diag
+        assert np.isfinite(diag["approx_kl"])
+        assert np.isfinite(diag["explained_variance"])
+        assert np.isfinite(diag["sat_loss"])
+        assert 0.0 <= diag["cvar_tail_frac"] <= 1.0
+
+        # 1) Exact zero leakage from privileged channels [72:88] into deployed actor!
+        rng = np.random.default_rng(777)
+        obs_a = rng.normal(size=(32, OBS_V4_PRIV_DIM)).astype(np.float32)
+        obs_b = obs_a.copy()
+        obs_b[:, OBS_V4_DIM:] = rng.normal(loc=5.0, scale=8.0, size=(32, OBS_PRIV_DIM)).astype(np.float32)
+        act_a, _ = model.predict(obs_a, deterministic=True)
+        act_b, _ = model.predict(obs_b, deterministic=True)
+        assert float(np.max(np.abs(act_a - act_b))) == 0.0, "Privileged critic channels leaked into actor!"
+
+        # 2) Exact 88-D Z2 invariance for critic values!
+        obs_a_t = torch.from_numpy(obs_a)
+        obs_am_t = torch.from_numpy(mirror_obs_v4_priv_np(obs_a))
+        with torch.no_grad():
+            v_c = model.policy.predict_values(obs_a_t).cpu().numpy()
+            v_m = model.policy.predict_values(obs_am_t).cpu().numpy()
+        assert float(np.max(np.abs(v_c - v_m))) <= 1e-5, f"88-D critic Z2 invariance error: {np.max(np.abs(v_c - v_m))}"
+
+        # 3) obs_rms freeze guard!
+        vec.freeze_obs_rms = True
+        mean_before = vec.obs_rms.mean.copy()
+        var_before = vec.obs_rms.var.copy()
+        count_before = float(vec.obs_rms.count)
+        obs_step = vec.reset()
+        a_step, _ = model.predict(obs_step, deterministic=True)
+        vec.step(a_step)
+        assert np.array_equal(vec.obs_rms.mean, mean_before)
+        assert np.array_equal(vec.obs_rms.var, var_before)
+        assert float(vec.obs_rms.count) == count_before
+
+        # 4) Export strictly 72-D p1-horizon-policy-v3 snapshot & verify shapes + PyTorch parity!
+        snap_path = tmp_path / "tier1_route_b_policy.json"
+        export_route_b_policy_snapshot(
+            model, vec, snap_path, mode=MODE_PURE_4D, weight_box=box, metadata={"preset": "v10_2_tier1"},
+        )
+        doc = json.loads(snap_path.read_text(encoding="utf-8"))
+        assert doc["schema_version"] == "p1-horizon-policy-v3"
+        assert doc["obs_contract_version"] == "ppo-obs-v4"
+        assert doc["obs_dim"] == OBS_V4_DIM
+        assert doc["action_dim"] == 4
+        assert len(doc["obs_mean"]) == OBS_V4_DIM
+        assert len(doc["obs_var"]) == OBS_V4_DIM
+        layer_shapes = [(len(l["weight"]), len(l["weight"][0])) for l in doc["actor_layers"]]
+        assert layer_shapes == [(64, 72), (64, 64), (4, 64)]
+
+        snap = RouteBPolicySnapshot.from_json(snap_path)
+        raw_88 = rng.normal(size=(32, OBS_V4_PRIV_DIM)).astype(np.float32)
+        for row88 in raw_88:
+            a_snap = snap.predict_raw_action(row88[:OBS_V4_DIM])
+            a_pt, _ = model.predict(vec.normalize_obs(row88[None, :]), deterministic=True)
+            assert float(np.max(np.abs(np.clip(a_pt[0], -1.0, 1.0) - a_snap))) < 1e-5
+
+        # 5) Live C++ Release binary parity gate (zero C++ changes!)
+        worktree = Path(__file__).resolve().parents[3]
+        cli = worktree / "install/scheme_a/usv_research_safety_cpp/lib/usv_research_safety_cpp/p1_horizon_policy_eval_cli"
+        if cli.is_file():
+            n_pairs = 512
+            z2_obs = rng.normal(0.0, 1.0, size=(n_pairs, OBS_V4_DIM)).astype(np.float32)
+            t_arr = np.linspace(0.0, 10.0, 51)
+            path_xypsi = np.column_stack([1.2 * t_arr, np.zeros_like(t_arr), np.zeros_like(t_arr)])
+            prof = np.column_stack([np.full(51, 1.2), np.zeros(51), np.zeros(51), np.zeros(51)])
+            steps = [
+                {
+                    "state6": [0.2, 0.05, 0.02, 1.15, 0.01, -0.02],
+                    "prev_thrust": [4.0, 3.8],
+                    "gp_step_res": [0.01, -0.01, 0.0],
+                    "trust_diag": {
+                        "force_world": [0.3, -0.2], "moment_r": 0.05, "beta_gp": 0.8,
+                        "score": 0.1, "last_r0": 0.2, "last_r1": 0.3, "last_d2": 0.4,
+                        "last_eps0": [0.01, 0.01, 0.01],
+                    },
+                }
+            ]
+            for i in range(n_pairs):
+                steps.append({"obs_72": z2_obs[i].tolist()})
+                steps.append({"obs_72": mirror_obs_v4_np(z2_obs[i]).tolist()})
+            payload = {
+                "snapshot_file": str(snap_path),
+                "expected_sha256": snap.sha256,
+                "path": path_xypsi.tolist(),
+                "profile": prof.tolist(),
+                "offset": 1, "cruise": 1.2, "lead_s": 0.4, "benchmark_iters": 50,
+                "steps": steps,
+            }
+            proc = subprocess.run([str(cli)], input=json.dumps(payload), text=True, capture_output=True, check=True, timeout=60)
+            res = json.loads(proc.stdout)
+            max_cpp_diff = 0.0
+            max_z2_err = 0.0
+            for i in range(n_pairs):
+                a_cpp = np.asarray(res["steps"][1 + 2 * i]["direct_raw_action"], dtype=np.float64)
+                am_cpp = np.asarray(res["steps"][1 + 2 * i + 1]["direct_raw_action"], dtype=np.float64)
+                a_py = snap.predict_raw_action(z2_obs[i])
+                max_cpp_diff = max(max_cpp_diff, float(np.max(np.abs(a_cpp - a_py))))
+                max_z2_err = max(max_z2_err, float(np.max(np.abs(am_cpp - a_cpp * snap.action_parity))))
+            assert max_cpp_diff <= 1e-13, f"Tier-1 C++ parity drift: {max_cpp_diff}"
+            assert max_z2_err == 0.0, f"Tier-1 C++ 512-pair Z2 error: {max_z2_err}"
+    finally:
+        vec.close()
+
+
+def test_stratified_hw_dr_and_3tier_classification():
+    """Verify stratified_v1 HW DR covers all 3 tiers (~30/40/30%) and Tier-2 corner properties."""
+    assert classify_hw_tier(0, 0.0, [1.0, 1.0]) == 0
+    assert classify_hw_tier(1, 0.0, [1.0, 1.0]) == 1
+    assert classify_hw_tier(0, 0.20, [1.0, 1.0]) == 1
+    assert classify_hw_tier(1, 0.10, [1.05, 0.95]) == 2
+
+    env = RouteBFusionEnv(
+        contract_path=E2_V2,
+        gp_snapshot=GP_POOLED,
+        mode=MODE_PURE_4D,
+        hw_dr_prob=0.70,
+        hw_dr_max_odom_delay_ticks=1,
+        hw_dr_max_actuator_lag_s=0.22,
+        hw_dr_thrust_scale_jitter=0.10,
+        hw_dr_strategy="stratified_v1",
+        privileged_critic=True,
+        use_3tier_reward_buckets=True,
+    )
+    try:
+        counts = {0: 0, 1: 0, 2: 0}
+        env.reset(seed=42)
+        for _ in range(90):
+            obs, info = env.reset()
+            assert obs.shape == (OBS_V4_PRIV_DIM,)
+            tier = int(info["hw_tier"])
+            counts[tier] += 1
+            if tier == 2:
+                assert info["hw_odom_delay_ticks"] >= 1
+                assert info["hw_tau_t_s"] >= 0.10 - 1e-9
+        assert counts[0] >= 12 and counts[1] >= 18 and counts[2] >= 12, f"Skewed HW tiers: {counts}"
+    finally:
+        env.close()
+
+
+def test_tier1_cli_smoke_and_auto_resume(tmp_path: Path):
+    """End-to-end smoke test of v10_2_tier1 preset + auto-resume from latest_ckpt."""
+    import json
+    import subprocess
+    import sys
+
+    script = Path(__file__).resolve().parent / "train_route_b_weight_ppo.py"
+    out_dir = tmp_path / "tier1_smoke"
+
+    # Pass 1: train 128 steps -> saves latest_ckpt/ + step0_eval.json + bucket_reward_stats.json
+    cmd1 = [
+        sys.executable, str(script),
+        "--preset", "v10_2_tier1",
+        "--seed", "101",
+        "--total-steps", "128",
+        "--n-envs", "2",
+        "--n-steps", "64",
+        "--batch-size", "64",
+        "--n-epochs", "2",
+        "--eval-freq", "128",
+        "--eval-vec-mode", "auto",
+        "--train-vec-mode", "dummy",
+        "--out-dir", str(out_dir),
+    ]
+    subprocess.run(cmd1, check=True, timeout=180)
+    assert (out_dir / "latest_ckpt" / "model.zip").is_file()
+    assert (out_dir / "latest_ckpt" / "vecnormalize.pkl").is_file()
+    assert (out_dir / "latest_ckpt" / "train_state.json").is_file()
+    assert (out_dir / "step0_eval.json").is_file()
+    assert (out_dir / "bucket_reward_stats.json").is_file()
+    sum1 = json.loads((out_dir / "train_summary.json").read_text(encoding="utf-8"))
+    assert sum1["completed_steps"] == 128
+    assert len(sum1["history"]) >= 1
+
+    # Pass 2: resume seamlessly to 256 steps using --auto-resume
+    cmd2 = [
+        sys.executable, str(script),
+        "--preset", "v10_2_tier1",
+        "--seed", "101",
+        "--total-steps", "256",
+        "--n-envs", "2",
+        "--n-steps", "64",
+        "--batch-size", "64",
+        "--n-epochs", "2",
+        "--eval-freq", "128",
+        "--eval-vec-mode", "auto",
+        "--train-vec-mode", "dummy",
+        "--auto-resume",
+        "--out-dir", str(out_dir),
+    ]
+    subprocess.run(cmd2, check=True, timeout=180)
+    sum2 = json.loads((out_dir / "train_summary.json").read_text(encoding="utf-8"))
+    assert sum2["completed_steps"] == 256
+    assert sum2["step0_eval"] is not None
+    assert len(sum2["history"]) >= 2
+    assert "train_diag" in sum2["history"][-1]
+    snap = RouteBPolicySnapshot.from_json(out_dir / "final" / "route_b_policy.json")
+    assert snap.obs_dim == OBS_V4_DIM and snap.action_dim == 4

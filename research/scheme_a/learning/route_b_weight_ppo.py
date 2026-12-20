@@ -27,13 +27,16 @@ from typing import Any
 import gymnasium as gym
 from gymnasium import spaces
 import numpy as np
+from stable_baselines3 import PPO
 from stable_baselines3.common.distributions import DiagGaussianDistribution
 from stable_baselines3.common.policies import ActorCriticPolicy
 from stable_baselines3.common.running_mean_std import RunningMeanStd
+from stable_baselines3.common.utils import explained_variance
 from stable_baselines3.common.vec_env import VecNormalize
 from stable_baselines3.common.vec_env.base_vec_env import VecEnvStepReturn
 import torch
 from torch import nn
+import torch.nn.functional as F
 
 from fusion_controller import (
     DT,
@@ -67,7 +70,33 @@ OBS_V4_CONTRACT_VERSION = "ppo-obs-v4"
 POLICY_V3_SCHEMA_VERSION = "p1-horizon-policy-v3"
 OBS_V4_EXTRA_DIM = 16
 OBS_V4_DIM = OBS_V3_DIM + OBS_V4_EXTRA_DIM  # 72
+OBS_PRIV_DIM = 16
+OBS_V4_PRIV_DIM = OBS_V4_DIM + OBS_PRIV_DIM  # 88 (training-only critic extension)
 HISTORY_WINDOW_TICKS = 4
+HW_DR_STRATEGIES = ("legacy", "stratified_v1")
+
+# Training-only 16-D privileged critic features appended at indices 72..87:
+#   72: hw_odom_delay_ticks                (even +1)
+#   73: hw_tau_t_s / 0.20                  (even +1)
+#   74: (0.5*(sL + sR) - 1.0) / 0.10       (even +1)
+#   75: (0.5*(sL - sR)) / 0.10             (odd  -1)  -- port/starboard swap flips sign
+#   76: hw_tier / 2.0                      (even +1)
+#   77: e_ct_true / 0.25                   (odd  -1)
+#   78: e_lag_true / 0.50                  (even +1)
+#   79: (u_true - v_ref) / 1.0             (even +1)
+#   80: v_true / 0.5                       (odd  -1)
+#   81: r_true / 0.5                       (odd  -1)
+#   82: tau_ext_u / 5.0                    (even +1)
+#   83: tau_ext_v / 5.0                    (odd  -1)
+#   84: tau_ext_r / 2.0                    (odd  -1)
+#   85: (T_act_L + T_act_R) / 50.0         (even +1)
+#   86: (T_act_L - T_act_R) / 50.0         (odd  -1)
+#   87: mismatch_code (-1 / 0 / +1)        (even +1)
+PRIV_OBS_PARITY = np.array(
+    [1.0, 1.0, 1.0, -1.0, 1.0, -1.0, 1.0, 1.0, -1.0, -1.0, 1.0, -1.0, -1.0, 1.0, -1.0, 1.0],
+    dtype=np.float32,
+)
+_ODD_PRIV_IDXS = tuple(OBS_V4_DIM + i for i, p in enumerate(PRIV_OBS_PARITY) if p < 0.0)
 
 MODE_PURE_4D = "route_b_pure_4d"
 MODE_HYBRID_6D = "route_b_hybrid_6d"
@@ -105,11 +134,25 @@ OBS_V4_PERM_MATRIX = np.eye(OBS_V4_DIM, dtype=np.float32)
 OBS_V4_PERM_MATRIX[:OBS_V3_DIM, :OBS_V3_DIM] = OBS_V3_PERM_MATRIX
 OBS_V4_PERM_MATRIX[list(_ODD_V4_EXTRA_IDXS), list(_ODD_V4_EXTRA_IDXS)] = -1.0
 
+ODD_OBS_V4_PRIV_IDXS = ODD_OBS_V4_IDXS + _ODD_PRIV_IDXS
+OBS_V4_PRIV_SE2_MASK = np.ones(OBS_V4_PRIV_DIM, dtype=np.float32)
+OBS_V4_PRIV_SE2_MASK[:OBS_V4_DIM] = OBS_V4_SE2_MASK
+
+OBS_V4_PRIV_PERM_MATRIX = np.eye(OBS_V4_PRIV_DIM, dtype=np.float32)
+OBS_V4_PRIV_PERM_MATRIX[:OBS_V4_DIM, :OBS_V4_DIM] = OBS_V4_PERM_MATRIX
+OBS_V4_PRIV_PERM_MATRIX[OBS_V4_DIM:, OBS_V4_DIM:] = np.diag(PRIV_OBS_PARITY)
+
 
 def mirror_obs_v4_np(obs: np.ndarray) -> np.ndarray:
     """Apply exact port-starboard Z2 reflection to 1-D or batched 72-D `ppo-obs-v4`."""
     arr = np.asarray(obs, dtype=np.float32)
     return arr @ OBS_V4_PERM_MATRIX
+
+
+def mirror_obs_v4_priv_np(obs: np.ndarray) -> np.ndarray:
+    """Apply exact port-starboard Z2 reflection to 88-D (72-D actor + 16-D critic) obs."""
+    arr = np.asarray(obs, dtype=np.float32)
+    return arr @ OBS_V4_PRIV_PERM_MATRIX
 
 
 def canonicalize_se2_v4_np(obs: np.ndarray) -> np.ndarray:
@@ -125,6 +168,32 @@ def symmetrize_obs_v4_rms(rms: RunningMeanStd) -> None:
     rms.mean[list(ODD_OBS_V4_IDXS)] = 0.0
     rms.mean[41:43] = rms.mean[41:43].mean()
     rms.var[41:43] = rms.var[41:43].mean()
+
+
+def symmetrize_obs_v4_priv_rms(rms: RunningMeanStd) -> None:
+    """Project 88-D VecNormalize running mean/var onto exact SE(2) x Z2 symmetries."""
+    rms.mean[3:5] = 0.0
+    rms.var[3:5] = 1.0
+    rms.mean[list(ODD_OBS_V4_PRIV_IDXS)] = 0.0
+    rms.mean[41:43] = rms.mean[41:43].mean()
+    rms.var[41:43] = rms.var[41:43].mean()
+
+
+def classify_hw_tier(
+    odom_delay_ticks: int,
+    tau_t_s: float,
+    thrust_scale: np.ndarray | tuple[float, float] | list[float],
+) -> int:
+    """Classify hardware non-ideality into 3 tiers: 0=ideal, 1=mild/single-axis, 2=severe combined."""
+    delay = int(odom_delay_ticks)
+    tau = float(tau_t_s)
+    scale = np.asarray(thrust_scale, dtype=np.float64).reshape(2)
+    scale_active = not np.allclose(scale, 1.0, atol=1e-9)
+    if delay <= 0 and tau <= 1e-9 and not scale_active:
+        return 0
+    if delay >= 1 and tau >= 0.08:
+        return 2
+    return 1
 
 
 @dataclass(frozen=True)
@@ -407,17 +476,26 @@ def compute_path_geometry_errors(
 
 
 class SymmetricVecNormalizeV4(VecNormalize):
-    """VecNormalize maintaining exact SE(2) x Z2 symmetry for 72-D `ppo-obs-v4`."""
+    """VecNormalize maintaining exact SE(2) x Z2 symmetry for 72-D or 88-D (privileged) obs."""
+
+    def __init__(self, *args: Any, freeze_obs_rms: bool = False, **kwargs: Any) -> None:
+        self.freeze_obs_rms = bool(freeze_obs_rms)
+        super().__init__(*args, **kwargs)
 
     @staticmethod
     def _update_obs_rms(obs: np.ndarray, rms: RunningMeanStd) -> None:
-        if obs.shape[1:] == OBS_V4_SE2_MASK.shape:
+        if obs.shape[1:] == (OBS_V4_DIM,):
             rms.update(np.concatenate((obs, mirror_obs_v4_np(obs)), axis=0))
             symmetrize_obs_v4_rms(rms)
+        elif obs.shape[1:] == (OBS_V4_PRIV_DIM,):
+            rms.update(np.concatenate((obs, mirror_obs_v4_priv_np(obs)), axis=0))
+            symmetrize_obs_v4_priv_rms(rms)
         else:
             rms.update(obs)
 
     def _update_obs(self, obs: np.ndarray | dict[str, np.ndarray]) -> None:
+        if getattr(self, "freeze_obs_rms", False):
+            return
         if self.training and self.norm_obs:
             if isinstance(obs, dict):
                 for key, rms in self.obs_rms.items():
@@ -450,25 +528,80 @@ class SymmetricVecNormalizeV4(VecNormalize):
         return obs, rewards, dones, infos
 
 
+class AsymmetricMlpExtractor(nn.Module):
+    """Separate-input MLP extractor: strict 72-D actor, full (72+priv)-D critic."""
+
+    def __init__(
+        self,
+        pi_feature_dim: int,
+        vf_feature_dim: int,
+        net_arch: list[int] | dict[str, list[int]],
+        activation_fn: type[nn.Module],
+        device: torch.device | str = "cpu",
+    ) -> None:
+        super().__init__()
+        self.pi_feature_dim = int(pi_feature_dim)
+        self.vf_feature_dim = int(vf_feature_dim)
+        if isinstance(net_arch, dict):
+            pi_dims = list(net_arch.get("pi", [64, 64]))
+            vf_dims = list(net_arch.get("vf", [128, 128]))
+        else:
+            pi_dims = list(net_arch)
+            vf_dims = list(net_arch)
+
+        pi_layers: list[nn.Module] = []
+        last_pi = self.pi_feature_dim
+        for d in pi_dims:
+            pi_layers.append(nn.Linear(last_pi, int(d)))
+            pi_layers.append(activation_fn())
+            last_pi = int(d)
+
+        vf_layers: list[nn.Module] = []
+        last_vf = self.vf_feature_dim
+        for d in vf_dims:
+            vf_layers.append(nn.Linear(last_vf, int(d)))
+            vf_layers.append(activation_fn())
+            last_vf = int(d)
+
+        self.latent_dim_pi = last_pi
+        self.latent_dim_vf = last_vf
+        self.policy_net = nn.Sequential(*pi_layers).to(device)
+        self.value_net = nn.Sequential(*vf_layers).to(device)
+
+    def forward(self, features: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        return self.forward_actor(features[:, :self.pi_feature_dim]), self.forward_critic(features)
+
+    def forward_actor(self, features: torch.Tensor) -> torch.Tensor:
+        return self.policy_net(features)
+
+    def forward_critic(self, features: torch.Tensor) -> torch.Tensor:
+        return self.value_net(features)
+
+
 class EquivariantRouteBPolicy(ActorCriticPolicy):
-    """Z2-equivariant & SE(2)-invariant policy for 72-D `ppo-obs-v4` weight modulation."""
+    """Z2-equivariant & SE(2)-invariant policy for 72-D actor with optional 16-D privileged critic."""
 
     def __init__(
         self,
         *args: Any,
         route_b_mode: str = MODE_PURE_4D,
         init_action_bias: tuple[float, ...] | list[float] | None = None,
+        privileged_dim: int = 0,
         **kwargs: Any,
     ) -> None:
         self.route_b_mode = str(route_b_mode)
         if self.route_b_mode not in ROUTE_B_MODES:
             raise ValueError(f"Unknown route_b_mode: {route_b_mode!r}")
+        self.privileged_dim = int(privileged_dim)
+        if self.privileged_dim not in (0, OBS_PRIV_DIM):
+            raise ValueError(f"Unsupported privileged_dim={self.privileged_dim}; expected 0 or {OBS_PRIV_DIM}")
         self._init_action_bias = (
             None if init_action_bias is None else [float(v) for v in init_action_bias]
         )
         super().__init__(*args, **kwargs)
-        if not isinstance(self.observation_space, spaces.Box) or self.observation_space.shape != (OBS_V4_DIM,):
-            raise ValueError(f"EquivariantRouteBPolicy requires Box({OBS_V4_DIM})")
+        expected_obs_dim = OBS_V4_DIM + self.privileged_dim
+        if not isinstance(self.observation_space, spaces.Box) or self.observation_space.shape != (expected_obs_dim,):
+            raise ValueError(f"EquivariantRouteBPolicy requires Box({expected_obs_dim})")
         expected_parity = ACTION_PARITY_BY_MODE[self.route_b_mode]
         if (
             not isinstance(self.action_dist, DiagGaussianDistribution)
@@ -480,6 +613,7 @@ class EquivariantRouteBPolicy(ActorCriticPolicy):
         self.register_buffer("se2_mask", torch.tensor(OBS_V4_SE2_MASK))
         self.register_buffer("z2_perm_mat", torch.tensor(OBS_V4_PERM_MATRIX))
         self.register_buffer("action_parity_vec", torch.tensor(expected_parity))
+        self.register_buffer("priv_parity_vec", torch.tensor(PRIV_OBS_PARITY))
 
         # Small orthogonal head + safe interior anchor bias (only on Z2-even channels!).
         nn.init.orthogonal_(self.action_net.weight, gain=0.02)
@@ -494,16 +628,51 @@ class EquivariantRouteBPolicy(ActorCriticPolicy):
                 with torch.no_grad():
                     self.action_net.bias.copy_(torch.from_numpy(bias_arr))
 
-    def _equivariant_latent(self, obs: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-        obs_c = obs * self.se2_mask
-        obs_m = obs_c @ self.z2_perm_mat
-        features = self.extract_features(torch.cat((obs_c, obs_m), dim=0))
-        if self.share_features_extractor:
-            latent_pi, latent_vf = self.mlp_extractor(features)
+    def _build_mlp_extractor(self) -> None:
+        if self.privileged_dim > 0:
+            self.mlp_extractor = AsymmetricMlpExtractor(
+                pi_feature_dim=OBS_V4_DIM,
+                vf_feature_dim=OBS_V4_DIM + self.privileged_dim,
+                net_arch=self.net_arch,
+                activation_fn=self.activation_fn,
+                device=self.device,
+            )
         else:
-            pi_features, vf_features = features
-            latent_pi = self.mlp_extractor.forward_actor(pi_features)
-            latent_vf = self.mlp_extractor.forward_critic(vf_features)
+            super()._build_mlp_extractor()
+
+    def _equivariant_actor_mean(self, obs: torch.Tensor) -> torch.Tensor:
+        obs_pi_c = obs[:, :OBS_V4_DIM] * self.se2_mask
+        obs_pi_m = obs_pi_c @ self.z2_perm_mat
+        if self.privileged_dim > 0:
+            latent_pi = self.mlp_extractor.forward_actor(torch.cat((obs_pi_c, obs_pi_m), dim=0))
+        else:
+            features = self.extract_features(torch.cat((obs_pi_c, obs_pi_m), dim=0))
+            if self.share_features_extractor:
+                latent_pi = self.mlp_extractor.forward_actor(features)
+            else:
+                pi_features, _ = features
+                latent_pi = self.mlp_extractor.forward_actor(pi_features)
+        mean_c, mean_m = self.action_net(latent_pi).chunk(2, dim=0)
+        return 0.5 * (mean_c + mean_m * self.action_parity_vec)
+
+    def _equivariant_latent(self, obs: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        obs_pi_c = obs[:, :OBS_V4_DIM] * self.se2_mask
+        obs_pi_m = obs_pi_c @ self.z2_perm_mat
+        if self.privileged_dim > 0:
+            obs_priv_c = obs[:, OBS_V4_DIM:OBS_V4_DIM + self.privileged_dim]
+            obs_priv_m = obs_priv_c * self.priv_parity_vec
+            obs_vf_c = torch.cat((obs_pi_c, obs_priv_c), dim=-1)
+            obs_vf_m = torch.cat((obs_pi_m, obs_priv_m), dim=-1)
+            latent_pi = self.mlp_extractor.forward_actor(torch.cat((obs_pi_c, obs_pi_m), dim=0))
+            latent_vf = self.mlp_extractor.forward_critic(torch.cat((obs_vf_c, obs_vf_m), dim=0))
+        else:
+            features = self.extract_features(torch.cat((obs_pi_c, obs_pi_m), dim=0))
+            if self.share_features_extractor:
+                latent_pi, latent_vf = self.mlp_extractor(features)
+            else:
+                pi_features, vf_features = features
+                latent_pi = self.mlp_extractor.forward_actor(pi_features)
+                latent_vf = self.mlp_extractor.forward_critic(vf_features)
         mean_c, mean_m = self.action_net(latent_pi).chunk(2, dim=0)
         value_c, value_m = self.value_net(latent_vf).chunk(2, dim=0)
         mean_actions = 0.5 * (mean_c + mean_m * self.action_parity_vec)
@@ -524,17 +693,191 @@ class EquivariantRouteBPolicy(ActorCriticPolicy):
     def evaluate_actions(
         self, obs: torch.Tensor, actions: torch.Tensor,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        values, log_prob, entropy, _ = self.evaluate_actions_with_mean(obs, actions)
+        return values, log_prob, entropy
+
+    def evaluate_actions_with_mean(
+        self, obs: torch.Tensor, actions: torch.Tensor,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
         mean_actions, values = self._equivariant_latent(obs)
         dist = self.action_dist.proba_distribution(mean_actions, self.log_std)
-        return values, dist.log_prob(actions), dist.entropy()
+        return values, dist.log_prob(actions), dist.entropy(), mean_actions
 
     def get_distribution(self, obs: torch.Tensor) -> DiagGaussianDistribution:
-        mean_actions, _ = self._equivariant_latent(obs)
+        # Strictly actor-only path: never reads privileged critic channels obs[:, 72:]!
+        mean_actions = self._equivariant_actor_mean(obs)
         return self.action_dist.proba_distribution(mean_actions, self.log_std)
 
     def predict_values(self, obs: torch.Tensor) -> torch.Tensor:
         _, values = self._equivariant_latent(obs)
         return values
+
+
+class Tier1RouteBPPO(PPO):
+    """PPO subclass with convex-mixture CVaR tail weighting and pre-saturation barrier."""
+
+    def __init__(
+        self,
+        *args: Any,
+        cvar_alpha: float = 0.20,
+        cvar_tail_weight: float = 1.75,
+        pre_sat_coef: float = 0.02,
+        pre_sat_margin: float = 0.90,
+        **kwargs: Any,
+    ) -> None:
+        self.cvar_alpha = float(cvar_alpha)
+        self.cvar_tail_weight = float(cvar_tail_weight)
+        self.pre_sat_coef = float(pre_sat_coef)
+        self.pre_sat_margin = float(pre_sat_margin)
+        self.last_train_diag: dict[str, float] = {}
+        super().__init__(*args, **kwargs)
+
+    def train(self) -> None:
+        self.policy.set_training_mode(True)
+        self._update_learning_rate(self.policy.optimizer)
+        clip_range = self.clip_range(self._current_progress_remaining)  # type: ignore[operator]
+        clip_range_vf = (
+            self.clip_range_vf(self._current_progress_remaining)  # type: ignore[operator]
+            if self.clip_range_vf is not None
+            else None
+        )
+
+        # Compute rollout-level CVaR return threshold once per update.
+        use_cvar = self.cvar_tail_weight > 1.0 and 0.0 < self.cvar_alpha < 1.0
+        if use_cvar:
+            ret_flat = np.asarray(self.rollout_buffer.returns, dtype=np.float64).reshape(-1)
+            q_thresh = float(np.quantile(ret_flat, self.cvar_alpha))
+            q_thresh_t = torch.tensor(q_thresh, dtype=torch.float32, device=self.device)
+            mean_risk_w = (1.0 - self.cvar_alpha) + self.cvar_alpha * self.cvar_tail_weight
+        else:
+            q_thresh_t = None
+            mean_risk_w = 1.0
+
+        entropy_losses: list[float] = []
+        pg_losses: list[float] = []
+        value_losses: list[float] = []
+        sat_losses: list[float] = []
+        clip_fractions: list[float] = []
+        tail_fracs: list[float] = []
+        approx_kl_divs_all: list[float] = []
+        early_stopped = False
+
+        continue_training = True
+        loss = torch.tensor(0.0, device=self.device)
+        for _epoch in range(self.n_epochs):
+            approx_kl_divs: list[float] = []
+            for rollout_data in self.rollout_buffer.get(self.batch_size):
+                actions = rollout_data.actions
+                if hasattr(self.policy, "evaluate_actions_with_mean"):
+                    values, log_prob, entropy, mean_actions = self.policy.evaluate_actions_with_mean(
+                        rollout_data.observations, actions,
+                    )
+                else:
+                    values, log_prob, entropy = self.policy.evaluate_actions(
+                        rollout_data.observations, actions,
+                    )
+                    mean_actions = None
+                values = values.flatten()
+
+                advantages = rollout_data.advantages
+                if self.normalize_advantage and len(advantages) > 1:
+                    advantages = (advantages - advantages.mean()) / (advantages.std() + 1e-8)
+
+                ratio = torch.exp(log_prob - rollout_data.old_log_prob)
+                policy_loss_1 = advantages * ratio
+                policy_loss_2 = advantages * torch.clamp(ratio, 1.0 - clip_range, 1.0 + clip_range)
+                surr = -torch.min(policy_loss_1, policy_loss_2)
+                if use_cvar and q_thresh_t is not None:
+                    tail_mask = (rollout_data.returns <= q_thresh_t).float()
+                    risk_w = (1.0 + (self.cvar_tail_weight - 1.0) * tail_mask) / mean_risk_w
+                    policy_loss = torch.mean(surr * risk_w)
+                    tail_fracs.append(float(tail_mask.mean().item()))
+                else:
+                    policy_loss = torch.mean(surr)
+
+                pg_losses.append(float(policy_loss.item()))
+                clip_fraction = float(torch.mean((torch.abs(ratio - 1.0) > clip_range).float()).item())
+                clip_fractions.append(clip_fraction)
+
+                if clip_range_vf is None:
+                    values_pred = values
+                else:
+                    values_pred = rollout_data.old_values + torch.clamp(
+                        values - rollout_data.old_values, -clip_range_vf, clip_range_vf,
+                    )
+                value_loss = F.mse_loss(rollout_data.returns, values_pred)
+                value_losses.append(float(value_loss.item()))
+
+                entropy_loss = -torch.mean(-log_prob) if entropy is None else -torch.mean(entropy)
+                entropy_losses.append(float(entropy_loss.item()))
+
+                if self.pre_sat_coef > 0.0 and mean_actions is not None:
+                    sat_excess = torch.relu(torch.abs(mean_actions) - self.pre_sat_margin)
+                    sat_loss = torch.mean(torch.sum(sat_excess * sat_excess, dim=-1))
+                else:
+                    sat_loss = torch.tensor(0.0, device=self.device)
+                sat_losses.append(float(sat_loss.item()))
+
+                loss = (
+                    policy_loss
+                    + self.ent_coef * entropy_loss
+                    + self.vf_coef * value_loss
+                    + self.pre_sat_coef * sat_loss
+                )
+
+                with torch.no_grad():
+                    log_ratio = log_prob - rollout_data.old_log_prob
+                    approx_kl_div = float(torch.mean((torch.exp(log_ratio) - 1.0) - log_ratio).cpu().item())
+                    approx_kl_divs.append(approx_kl_div)
+                    approx_kl_divs_all.append(approx_kl_div)
+
+                if self.target_kl is not None and approx_kl_div > 1.5 * self.target_kl:
+                    continue_training = False
+                    early_stopped = True
+                    break
+
+                self.policy.optimizer.zero_grad()
+                loss.backward()
+                torch.nn.utils.clip_grad_norm_(self.policy.parameters(), self.max_grad_norm)
+                self.policy.optimizer.step()
+
+            self._n_updates += 1
+            if not continue_training:
+                break
+
+        explained_var = float(
+            explained_variance(self.rollout_buffer.values.flatten(), self.rollout_buffer.returns.flatten())
+        )
+        mean_kl = float(np.mean(approx_kl_divs_all)) if approx_kl_divs_all else 0.0
+        mean_cf = float(np.mean(clip_fractions)) if clip_fractions else 0.0
+        mean_sat = float(np.mean(sat_losses)) if sat_losses else 0.0
+        mean_vl = float(np.mean(value_losses)) if value_losses else 0.0
+        mean_tf = float(np.mean(tail_fracs)) if tail_fracs else 0.0
+        self.last_train_diag = {
+            "approx_kl": mean_kl,
+            "explained_variance": explained_var,
+            "clip_fraction": mean_cf,
+            "sat_loss": mean_sat,
+            "value_loss": mean_vl,
+            "cvar_tail_frac": mean_tf,
+            "kl_early_stopped": float(early_stopped),
+            "ent_coef": float(self.ent_coef),
+        }
+
+        self.logger.record("train/entropy_loss", float(np.mean(entropy_losses)) if entropy_losses else 0.0)
+        self.logger.record("train/policy_gradient_loss", float(np.mean(pg_losses)) if pg_losses else 0.0)
+        self.logger.record("train/value_loss", mean_vl)
+        self.logger.record("train/sat_loss", mean_sat)
+        self.logger.record("train/approx_kl", mean_kl)
+        self.logger.record("train/clip_fraction", mean_cf)
+        self.logger.record("train/loss", float(loss.item()))
+        self.logger.record("train/explained_variance", explained_var)
+        if hasattr(self.policy, "log_std"):
+            self.logger.record("train/std", float(torch.exp(self.policy.log_std).mean().item()))
+        self.logger.record("train/n_updates", self._n_updates, exclude="tensorboard")
+        self.logger.record("train/clip_range", clip_range)
+        if clip_range_vf is not None:
+            self.logger.record("train/clip_range_vf", clip_range_vf)
 
 
 @dataclass(frozen=True)
@@ -644,14 +987,20 @@ def export_route_b_policy_snapshot(
                     "bias": mod.bias.detach().cpu().numpy().astype(float).tolist(),
                 }
             )
+    if not layers or len(layers[0]["weight"][0]) != OBS_V4_DIM:
+        raise ValueError(
+            f"Exported actor input dim must be strictly {OBS_V4_DIM}, got "
+            f"{len(layers[0]['weight'][0]) if layers else 0}"
+        )
     layers.append(
         {
             "weight": policy.action_net.weight.detach().cpu().numpy().astype(float).tolist(),
             "bias": policy.action_net.bias.detach().cpu().numpy().astype(float).tolist(),
         }
     )
-    obs_mean = np.asarray(vec_norm.obs_rms.mean, dtype=np.float64).copy()
-    obs_var = np.asarray(vec_norm.obs_rms.var, dtype=np.float64).copy()
+    # Strictly slice the first 72 deployed actor dims even when trained with 88-D privileged critic!
+    obs_mean = np.asarray(vec_norm.obs_rms.mean[:OBS_V4_DIM], dtype=np.float64).copy()
+    obs_var = np.asarray(vec_norm.obs_rms.var[:OBS_V4_DIM], dtype=np.float64).copy()
     obs_mean[3:5] = 0.0
     obs_var[3:5] = 1.0
     obs_mean[list(ODD_OBS_V4_IDXS)] = 0.0
@@ -709,6 +1058,14 @@ class RouteBFusionEnv(gym.Env):
         hw_dr_max_odom_delay_ticks: int = 1,
         hw_dr_max_actuator_lag_s: float = 0.14,
         hw_dr_thrust_scale_jitter: float = 0.06,
+        hw_dr_strategy: str = "legacy",
+        # Tier-1 pure-training extensions (zero inference / C++ contract changes):
+        privileged_critic: bool = False,
+        executed_slew_smooth: bool = False,
+        slew_track_weight: float = 0.02,
+        reward_clip_min: float = -15.0,
+        reward_clip_max: float = 15.0,
+        use_3tier_reward_buckets: bool = False,
         # Multi-objective Pareto reward weights (analytically aligned to all 6 Gate-0 Oracle slices)
         cte_weight: float = 180.0,
         corridor_thresh_m: float = 0.25,
@@ -719,16 +1076,29 @@ class RouteBFusionEnv(gym.Env):
         action_smooth_weight: float = 0.05,
         surge_lag_weight: float = 6.0,
         progress_weight: float = 12.0,
-        regime_reward_offsets: dict[tuple[str, str, bool], float] | None = None,
-        regime_reward_scales: dict[tuple[str, str, bool], float] | None = None,
+        regime_reward_offsets: dict[tuple[str, str, Any], float] | None = None,
+        regime_reward_scales: dict[tuple[str, str, Any], float] | None = None,
     ) -> None:
         super().__init__()
         if mode not in ROUTE_B_MODES:
             raise ValueError(f"Unknown mode: {mode!r}")
+        if hw_dr_strategy not in HW_DR_STRATEGIES:
+            raise ValueError(f"Unknown hw_dr_strategy: {hw_dr_strategy!r}")
         self.mode = mode
         self.weight_box = weight_box or WeightBoxConfig()
         self._parity = ACTION_PARITY_BY_MODE[mode]
         self._act_dim = int(self._parity.size)
+        self.hw_dr_strategy = str(hw_dr_strategy)
+        self.hw_dr_prob = float(hw_dr_prob)
+        self.hw_dr_max_odom_delay_ticks = int(hw_dr_max_odom_delay_ticks)
+        self.hw_dr_max_actuator_lag_s = float(hw_dr_max_actuator_lag_s)
+        self.hw_dr_thrust_scale_jitter = float(hw_dr_thrust_scale_jitter)
+        self.privileged_critic = bool(privileged_critic)
+        self.executed_slew_smooth = bool(executed_slew_smooth)
+        self.slew_track_weight = float(slew_track_weight)
+        self.reward_clip_min = float(reward_clip_min)
+        self.reward_clip_max = float(reward_clip_max)
+        self.use_3tier_reward_buckets = bool(use_3tier_reward_buckets)
 
         horizon_cfg = replace(
             DEFAULT_HORIZON_V9_CONFIG,
@@ -736,7 +1106,9 @@ class RouteBFusionEnv(gym.Env):
             min_rho_eso=self.weight_box.rho_eso_min,
         )
         # Underlying HorizonFusionEnv provides exact dynamics, GP, dual WF-ESO, causal 1-tick align,
-        # and HW DR plant/sensor stepping.
+        # and HW DR plant/sensor stepping. When stratified_v1 is active, RouteBFusionEnv owns HW DR
+        # sampling so HorizonFusionEnv keeps hw_dr_prob=0.0 (avoiding double randomization).
+        inner_hw_prob = 0.0 if self.hw_dr_strategy == "stratified_v1" else hw_dr_prob
         self._inner = HorizonFusionEnv(
             contract_path=contract_path,
             gp_snapshot=gp_snapshot,
@@ -746,7 +1118,7 @@ class RouteBFusionEnv(gym.Env):
             eval_schedule=eval_schedule,
             causal_reward_align=True,
             drop_unused_yaw_rate=True,
-            hw_dr_prob=hw_dr_prob,
+            hw_dr_prob=inner_hw_prob,
             hw_dr_max_odom_delay_ticks=hw_dr_max_odom_delay_ticks,
             hw_dr_max_actuator_lag_s=hw_dr_max_actuator_lag_s,
             hw_dr_thrust_scale_jitter=hw_dr_thrust_scale_jitter,
@@ -775,8 +1147,9 @@ class RouteBFusionEnv(gym.Env):
         self._regime_reward_offsets = dict(regime_reward_offsets or {})
         self._regime_reward_scales = dict(regime_reward_scales or {})
 
+        obs_dim = OBS_V4_PRIV_DIM if self.privileged_critic else OBS_V4_DIM
         self.observation_space = spaces.Box(
-            low=-np.inf, high=np.inf, shape=(OBS_V4_DIM,), dtype=np.float32,
+            low=-np.inf, high=np.inf, shape=(obs_dim,), dtype=np.float32,
         )
         self.action_space = spaces.Box(
             low=-1.0, high=1.0, shape=(self._act_dim,), dtype=np.float32,
@@ -785,9 +1158,12 @@ class RouteBFusionEnv(gym.Env):
         self._weight_state = WeightModulationState(self.weight_box)
         self._hist = ObsV4HistoryBuffer(HISTORY_WINDOW_TICKS)
         self._prev_action = np.zeros(self._act_dim, dtype=np.float64)
+        self._prev_eff_w = self.weight_box.init_weight_action()
         self._u_prev1 = np.zeros(2, dtype=np.float64)
         self._u_prev2 = np.zeros(2, dtype=np.float64)
         self._forced_hw: dict[str, Any] | None = None
+        self._hw_tier: int = 0
+        self._strat_rng = np.random.default_rng(13579)
 
     @property
     def dt(self) -> float:
@@ -804,6 +1180,21 @@ class RouteBFusionEnv(gym.Env):
         """Deterministically override hardware non-idealities for evaluation panels."""
         self._forced_hw = None if hw is None else dict(hw)
 
+    def _apply_hw_params(self, delay: int, tau: float, scale: np.ndarray) -> None:
+        delay_i = max(0, int(delay))
+        tau_f = max(0.0, float(tau))
+        scale_arr = np.asarray(scale, dtype=np.float64).reshape(2)
+        active = delay_i > 0 or tau_f > 0.0 or not np.allclose(scale_arr, 1.0)
+        self._inner._hw_active = active
+        self._inner._hw_odom_delay_ticks = delay_i
+        self._inner._hw_tau_t_s = tau_f
+        self._inner._hw_thrust_scale = scale_arr
+        self._inner._hw_actuator_thrust = np.zeros(2, dtype=np.float64)
+        self._inner._odom_history = deque(maxlen=delay_i + 1)
+        if delay_i > 0:
+            self._inner._odom_history.append(self._inner._base.state.copy())
+        self._hw_tier = classify_hw_tier(delay_i, tau_f, scale_arr)
+
     def _apply_forced_hw(self) -> None:
         if self._forced_hw is None:
             return
@@ -814,15 +1205,100 @@ class RouteBFusionEnv(gym.Env):
             [float(hw.get("left_scale", 1.0)), float(hw.get("right_scale", 1.0))],
             dtype=np.float64,
         )
-        active = delay > 0 or tau > 0.0 or not np.allclose(scale, 1.0)
-        self._inner._hw_active = active
-        self._inner._hw_odom_delay_ticks = delay
-        self._inner._hw_tau_t_s = tau
-        self._inner._hw_thrust_scale = scale
-        self._inner._hw_actuator_thrust = np.zeros(2, dtype=np.float64)
-        self._inner._odom_history = deque(maxlen=delay + 1)
-        if delay > 0:
-            self._inner._odom_history.append(self._inner._base.state.copy())
+        self._apply_hw_params(delay, tau, scale)
+
+    def _apply_stratified_hw(self) -> None:
+        """Sample hardware non-idealities with 30% ideal / 40% mild / 30% severe combined corner."""
+        if self._forced_hw is not None or self.hw_dr_prob <= 0.0:
+            return
+        rng = self._strat_rng
+        rk4_h = self.dt / max(1, int(self._inner._base.model.rk4_substeps))
+        min_stable_tau = 0.8 * rk4_h
+        max_tau = max(0.22, self.hw_dr_max_actuator_lag_s)
+        max_jit = max(0.10, self.hw_dr_thrust_scale_jitter)
+        u = float(rng.random())
+        if u < 0.30:
+            # Tier 0: ideal nominal hardware
+            self._apply_hw_params(0, 0.0, np.ones(2, dtype=np.float64))
+        elif u < 0.70:
+            # Tier 1: mild or single-axis hardware non-ideality
+            sub = int(rng.integers(0, 3))
+            if sub == 0:
+                delay, tau, scale = 1, 0.0, 1.0 + rng.uniform(-0.06, 0.06, size=2)
+            elif sub == 1:
+                delay = 0
+                tau = float(rng.uniform(max(min_stable_tau, 0.04), min(0.20, max_tau)))
+                scale = 1.0 + rng.uniform(-0.06, 0.06, size=2)
+            else:
+                delay = 0
+                tau = 0.0
+                scale = 1.0 + rng.uniform(-max_jit, max_jit, size=2)
+            self._apply_hw_params(delay, tau, scale)
+        else:
+            # Tier 2: severe combined corner (delay=1 + significant lag + asymmetric/depressed thrust)
+            delay = max(1, self.hw_dr_max_odom_delay_ticks)
+            tau = float(rng.uniform(max(min_stable_tau, 0.10), max_tau))
+            if float(rng.random()) < 0.65:
+                # Guaranteed port-starboard asymmetry >= 0.06 (random sign for Z2 symmetry)
+                asym = float(rng.uniform(0.03, min(0.09, max_jit))) * (1.0 if rng.random() < 0.5 else -1.0)
+                cm = float(rng.uniform(-0.04, 0.02))
+                scale = np.clip(np.array([1.0 + cm + asym, 1.0 + cm - asym], dtype=np.float64), 0.85, 1.15)
+            else:
+                # Depressed common-mode thrust authority
+                scale = 1.0 + rng.uniform(-max_jit, -0.02, size=2)
+            self._apply_hw_params(delay, tau, scale)
+
+    def _compute_privileged_16(self) -> np.ndarray:
+        """Assemble training-only 16-D privileged critic features with exact Z2 parity."""
+        inner = self._inner
+        base = inner._base
+        ref = base.reference
+        state_true = base.state
+        e_ct_t, e_lag_t = compute_path_geometry_errors(
+            state_true, ref.xs, ref.ys, ref.psis, base.prog_idx,
+        )
+        i_p = max(0, min(len(ref.v_ref) - 1, int(base.prog_idx)))
+        u_err = float(state_true[3]) - float(ref.v_ref[i_p])
+        t_now = float(base.step_count) * float(inner.dt)
+        if inner._wrench is not None:
+            bw = inner._wrench.body_wrench(t_now, float(state_true[2]))
+            tau_u, tau_v, tau_r = float(bw[0]), float(bw[1]), float(bw[2])
+        else:
+            tau_u = tau_v = tau_r = 0.0
+        scale = np.asarray(inner._hw_thrust_scale, dtype=np.float64).reshape(2)
+        s_cm = (0.5 * (scale[0] + scale[1]) - 1.0) / 0.10
+        s_dm = (0.5 * (scale[0] - scale[1])) / 0.10
+        t_act = (
+            np.asarray(inner._hw_actuator_thrust, dtype=np.float64).reshape(2)
+            if inner._hw_active
+            else np.asarray(base.prev_thrust, dtype=np.float64).reshape(2)
+        )
+        t_cm = (t_act[0] + t_act[1]) / 50.0
+        t_dm = (t_act[0] - t_act[1]) / 50.0
+        mm_map = {"negative": -1.0, "nominal": 0.0, "positive": 1.0}
+        mm_code = mm_map.get(str(inner._mismatch_bucket), 0.0)
+        priv = np.array(
+            [
+                float(inner._hw_odom_delay_ticks),
+                float(inner._hw_tau_t_s) / 0.20,
+                float(s_cm),
+                float(s_dm),
+                float(self._hw_tier) / 2.0,
+                float(e_ct_t) / 0.25,
+                float(e_lag_t) / 0.50,
+                float(u_err),
+                float(state_true[4]) / 0.50,
+                float(state_true[5]) / 0.50,
+                float(tau_u) / 5.0,
+                float(tau_v) / 5.0,
+                float(tau_r) / 2.0,
+                float(t_cm),
+                float(t_dm),
+                float(mm_code),
+            ],
+            dtype=np.float32,
+        )
+        return np.clip(priv, -20.0, 20.0)
 
     def _compose_obs_v4(self, obs_v3: np.ndarray) -> np.ndarray:
         inner = self._inner
@@ -840,19 +1316,37 @@ class RouteBFusionEnv(gym.Env):
             kappa_now=kappa_now,
             kappa_ahead=kappa_ahead,
         )
-        out = np.concatenate((np.asarray(obs_v3, dtype=np.float32), extra16), axis=0)
-        if out.shape != (OBS_V4_DIM,) or not np.all(np.isfinite(out)):
+        obs72 = np.concatenate((np.asarray(obs_v3, dtype=np.float32), extra16), axis=0)
+        if obs72.shape != (OBS_V4_DIM,) or not np.all(np.isfinite(obs72)):
             raise ValueError("ppo-obs-v4 contains invalid shape or non-finite values")
-        return out
+        if not self.privileged_critic:
+            return obs72
+        priv16 = self._compute_privileged_16()
+        out88 = np.concatenate((obs72, priv16), axis=0)
+        if out88.shape != (OBS_V4_PRIV_DIM,) or not np.all(np.isfinite(out88)):
+            raise ValueError("privileged obs contains invalid shape or non-finite values")
+        return out88
 
     def reset(self, *, seed: int | None = None, options: dict[str, Any] | None = None):
+        if seed is not None:
+            self._strat_rng = np.random.default_rng(int(seed) + 7919)
         obs_v3, info = self._inner.reset(seed=seed, options=options)
-        self._apply_forced_hw()
+        if self._forced_hw is not None:
+            self._apply_forced_hw()
+        elif self.hw_dr_strategy == "stratified_v1":
+            self._apply_stratified_hw()
+        else:
+            self._hw_tier = classify_hw_tier(
+                self._inner._hw_odom_delay_ticks,
+                self._inner._hw_tau_t_s,
+                self._inner._hw_thrust_scale,
+            )
 
         eff_w = self._weight_state.reset()
         self._hist.reset()
         self._prev_action = np.zeros(self._act_dim, dtype=np.float64)
         self._prev_action[:4] = eff_w
+        self._prev_eff_w = eff_w.copy()
         self._u_prev1 = np.zeros(2, dtype=np.float64)
         self._u_prev2 = np.zeros(2, dtype=np.float64)
         # Apply initial anchor weights cleanly to native solver
@@ -886,6 +1380,10 @@ class RouteBFusionEnv(gym.Env):
         info["q_ct"] = q_ct0
         info["q_psi"] = q_psi0
         info["rd"] = rd0
+        info["hw_tier"] = int(self._hw_tier)
+        info["hw_dr_active"] = bool(self._inner._hw_active)
+        info["hw_odom_delay_ticks"] = int(self._inner._hw_odom_delay_ticks)
+        info["hw_tau_t_s"] = float(self._inner._hw_tau_t_s)
         return obs_v4, info
 
     def step(self, action: np.ndarray):
@@ -1017,14 +1515,27 @@ class RouteBFusionEnv(gym.Env):
         i_p = base.prog_idx
         v_ref_p = float(ref.v_ref[i_p])
         surge_lag = max(0.0, v_ref_p - float(base.state[3]))
-        act_diff = a_clipped - self._prev_action
+        if self.executed_slew_smooth:
+            eff_diff = eff_w - self._prev_eff_w
+            slew_gap = a_clipped[:4] - eff_w
+            smooth_term = (
+                self.action_smooth_weight * float(np.sum(np.square(eff_diff)))
+                + self.slew_track_weight * float(np.sum(np.square(slew_gap)))
+            )
+            if self._act_dim > 4:
+                smooth_term += self.action_smooth_weight * float(
+                    np.sum(np.square(a_clipped[4:] - self._prev_action[4:]))
+                )
+        else:
+            act_diff = a_clipped - self._prev_action
+            smooth_term = self.action_smooth_weight * float(np.sum(np.square(act_diff)))
 
         cost = (
             self.cte_weight * (e_ct_true * e_ct_true)
             + self.tv_weight * tv_sq
             + self.jerk_weight * jerk_sq
             + self.energy_weight * energy_sq
-            + self.action_smooth_weight * float(np.sum(np.square(act_diff)))
+            + smooth_term
             + self.surge_lag_weight * (surge_lag * surge_lag)
         )
         if self.corridor_hinge_weight > 0.0:
@@ -1037,17 +1548,22 @@ class RouteBFusionEnv(gym.Env):
             reward += float(base.success_bonus if reason == "success" else -base.failure_penalty)
 
         raw_reward = reward
-        bucket_key = (inner._wrench_level, inner._noise_level, bool(inner._hw_active))
+        bucket_key: tuple[str, str, Any] = (
+            (inner._wrench_level, inner._noise_level, int(self._hw_tier))
+            if self.use_3tier_reward_buckets
+            else (inner._wrench_level, inner._noise_level, bool(inner._hw_active))
+        )
         if bucket_key in self._regime_reward_offsets:
             reward -= float(self._regime_reward_offsets[bucket_key])
         if bucket_key in self._regime_reward_scales:
             scale_b = max(1e-3, float(self._regime_reward_scales[bucket_key]))
-            reward = float(np.clip(reward / scale_b, -15.0, 15.0))
+            reward = float(np.clip(reward / scale_b, self.reward_clip_min, self.reward_clip_max))
 
         base.prev_thrust = u_applied.copy()
         self._u_prev2 = self._u_prev1.copy()
         self._u_prev1 = u_applied.copy()
         self._prev_action = a_clipped.copy()
+        self._prev_eff_w = eff_w.copy()
 
         info = base._info(float(diag.get("solver_ms", 0.0)))
         info.update(
@@ -1058,6 +1574,7 @@ class RouteBFusionEnv(gym.Env):
             wrench_level=inner._wrench_level,
             noise_level=inner._noise_level,
             hw_dr_active=bool(inner._hw_active),
+            hw_tier=int(self._hw_tier),
             hw_odom_delay_ticks=int(inner._hw_odom_delay_ticks),
             hw_tau_t_s=float(inner._hw_tau_t_s),
             raw_reward=raw_reward,
