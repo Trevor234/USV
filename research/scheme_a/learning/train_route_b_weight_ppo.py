@@ -63,7 +63,7 @@ TIER1_REGIMES: tuple[str, ...] = (
 
 
 def resolve_contract_path(cli_path: Path | None = None) -> Path:
-    """Resolve contract JSON without relying on hardcoded /home/trevor paths (Colab-safe)."""
+    """Resolve contract JSON via CLI, env var, or worktree relative path."""
     candidates: list[Path] = []
     if cli_path is not None:
         candidates.append(Path(cli_path))
@@ -83,7 +83,7 @@ def resolve_contract_path(cli_path: Path | None = None) -> Path:
 
 
 def resolve_gp_snapshot_path(cli_path: Path | None = None) -> Path:
-    """Resolve pooled GP snapshot JSON without relying on hardcoded local paths (Colab-safe)."""
+    """Resolve pooled GP snapshot JSON via CLI, env var, or default path."""
     candidates: list[Path] = []
     if cli_path is not None:
         candidates.append(Path(cli_path))
@@ -419,7 +419,7 @@ class RouteBTrainCallback(BaseCallback):
         (ckpt_dir / "train_state.json").write_text(
             json.dumps(state_doc, indent=2) + "\n", encoding="utf-8",
         )
-        # Also write lightweight live history JSON at out_dir root for Colab mid-run plotting.
+        # Also write lightweight live history JSON at out_dir root for mid-run inspection.
         (self.out_dir / "train_history_live.json").write_text(
             json.dumps({"seed": self.seed, "total_steps": self.total_steps, "history": self.history}, indent=2) + "\n",
             encoding="utf-8",
@@ -541,7 +541,7 @@ def main() -> None:
     parser.add_argument("--ent-coef-start", type=float, default=None)
     parser.add_argument("--ent-coef-end", type=float, default=None)
     parser.add_argument("--obs-rms-freeze-frac", type=float, default=None)
-    # Paths & Colab runtime / resume options
+    # Paths & runtime / resume options
     parser.add_argument("--contract-path", type=Path, default=None)
     parser.add_argument("--gp-snapshot", type=Path, default=None)
     parser.add_argument("--eval-vec-mode", choices=("auto", "subproc", "dummy"), default="auto")
@@ -556,15 +556,15 @@ def main() -> None:
 
     # Resolve preset-aware defaults while keeping v10 and v10_1 bit-identical to legacy CLI defaults.
     if is_tier1:
-        n_envs = int(args.n_envs) if args.n_envs is not None else min(8, max(2, cpu_cnt))
-        default_n_steps = max(64, int(round(2048 / n_envs / 32) * 32))
+        n_envs = int(args.n_envs) if args.n_envs is not None else cpu_cnt
+        default_n_steps = max(64, int(math.ceil(2048 / n_envs / 64) * 64))
         n_steps = int(args.n_steps) if args.n_steps is not None else default_n_steps
         rollout_size = n_envs * n_steps
         batch_size = int(args.batch_size) if args.batch_size is not None else min(256, rollout_size)
         n_epochs = int(args.n_epochs) if args.n_epochs is not None else 4
         total_steps = int(args.total_steps) if args.total_steps is not None else 307_200
         log_std_end = float(args.log_std_end) if args.log_std_end is not None else -1.60
-        eval_freq = int(args.eval_freq) if args.eval_freq is not None else 32_768
+        eval_freq = int(args.eval_freq) if args.eval_freq is not None else 30_720
         hw_dr_prob = float(args.hw_dr_prob) if args.hw_dr_prob is not None else 0.70
         privileged_critic = not bool(args.no_privileged_critic)
         cvar_tail_weight = float(args.cvar_tail_weight) if args.cvar_tail_weight is not None else 1.75
