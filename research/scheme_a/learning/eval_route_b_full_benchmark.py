@@ -171,7 +171,7 @@ def make_arm_policy_options(
         box = snap.weight_box
         wstate = WeightModulationState(box)
         wstate.reset()
-        hist = ObsV4HistoryBuffer(HISTORY_WINDOW_TICKS)
+        hist = ObsV4HistoryBuffer(HISTORY_WINDOW_TICKS, window_v5=snap.history_window_v5_ticks)
         cfg = replace(
             DEFAULT_HORIZON_V9_CONFIG,
             yaw_rate_consistency_mode=snap.yaw_rate_consistency_mode,
@@ -205,16 +205,27 @@ def make_arm_policy_options(
                 e_ct=e_ct,
                 w_bu=w_bu,
                 w_bv=w_bv,
+                eps0=controller.gp_trust.last_eps0,
+                w_br=float(controller.gp_trust.moment_r),
             )
-            extra16 = hist.compute_extra_16(
-                e_ct=e_ct,
-                e_lag=e_lag,
-                eff_weight_action=wstate.eff_a,
-                kappa_now=float(kappas[idx]),
-                kappa_ahead=float(kappa_ahead_arr[idx]),
-            )
-            obs_v4 = np.concatenate((obs_v3, extra16), axis=0)
-            raw_act = snap.predict_raw_action(obs_v4)
+            if snap.is_obs_v5:
+                extra = hist.compute_extra_24(
+                    e_ct=e_ct,
+                    e_lag=e_lag,
+                    eff_weight_action=wstate.eff_a,
+                    kappa_now=float(kappas[idx]),
+                    kappa_ahead=float(kappa_ahead_arr[idx]),
+                )
+            else:
+                extra = hist.compute_extra_16(
+                    e_ct=e_ct,
+                    e_lag=e_lag,
+                    eff_weight_action=wstate.eff_a,
+                    kappa_now=float(kappas[idx]),
+                    kappa_ahead=float(kappa_ahead_arr[idx]),
+                )
+            obs_rb = np.concatenate((obs_v3, extra), axis=0)
+            raw_act = snap.predict_raw_action(obs_rb)
             base_psi, _, _ = analytic_d12_base(
                 state6, controller.gp_trust, float(kappa_ahead_arr[idx]),
                 k_crab=box.d12_k_crab, k_kappa=box.d12_k_kappa,

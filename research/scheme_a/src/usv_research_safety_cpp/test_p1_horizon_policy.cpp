@@ -333,4 +333,137 @@ TEST(HorizonPolicy, YawRateConsistency)
         std::invalid_argument);
   }
 }
+
+TEST(HorizonPolicy, RouteBV4ObsV5TanhAndStiffnessInterlock)
+{
+  const int obs_dim = p1_horizon::kObsV5Dim;
+  const int act_dim = 4;
+  std::vector<double> zeros_obs(obs_dim, 0.0);
+  std::vector<double> ones_obs(obs_dim, 1.0);
+  std::vector<double> se2_mask(obs_dim, 1.0);
+  se2_mask[3] = 0.0;
+  se2_mask[4] = 0.0;
+
+  std::vector<std::vector<double>> perm(obs_dim, std::vector<double>(obs_dim, 0.0));
+  for (int i = 0; i < obs_dim; ++i) perm[i][i] = 1.0;
+  for (int idx : {1, 2, 5, 8, 49, 50, 52, 53, 54, 55, 56, 67, 70, 75}) perm[idx][idx] = -1.0;
+  for (int k = 0; k < 8; ++k)
+  {
+    perm[9 + 4 * k + 1][9 + 4 * k + 1] = -1.0;
+    perm[9 + 4 * k + 2][9 + 4 * k + 2] = -1.0;
+  }
+  perm[41][41] = 0.0;
+  perm[42][42] = 0.0;
+  perm[41][42] = 1.0;
+  perm[42][41] = 1.0;
+
+  const int hid = 8;
+  std::vector<std::vector<double>> w0(hid, std::vector<double>(obs_dim, 0.0));
+  for (int h = 0; h < hid; ++h)
+  {
+    w0[h][0] = 0.06 * (h + 1);
+    w0[h][73] = -0.25;
+    w0[h][75] = 0.30;
+    w0[h][78] = 0.40;
+  }
+  std::vector<double> b0(hid, 0.05);
+  std::vector<std::vector<double>> w1(act_dim, std::vector<double>(hid, 0.15));
+  std::vector<double> b1 = {1.8, -1.8, 0.5, 0.1};
+
+  json doc = {
+      {"schema_version", "p1-horizon-policy-v4"},
+      {"obs_contract_version", "ppo-obs-v5"},
+      {"mode", "route_b_pure_4d"},
+      {"obs_dim", obs_dim},
+      {"action_dim", act_dim},
+      {"activation", "tanh"},
+      {"output_squash", "tanh"},
+      {"history_window_v5_ticks", 8},
+      {"clip_obs", 10.0},
+      {"epsilon", 1e-8},
+      {"obs_mean", zeros_obs},
+      {"obs_var", ones_obs},
+      {"se2_mask", se2_mask},
+      {"z2_perm_mat", perm},
+      {"action_parity", {1.0, 1.0, 1.0, 1.0}},
+      {"weight_box", {
+          {"q_ct_min", 320.0}, {"q_ct_max", 680.0},
+          {"q_psi_min", 13.5}, {"q_psi_max", 28.0},
+          {"rd_min", 0.95}, {"rd_max", 1.95},
+          {"rho_eso_min", 0.92}, {"rho_eso_max", 0.96},
+          {"init_q_ct", 580.0}, {"init_q_psi", 15.0},
+          {"init_rd", 1.50}, {"init_rho_eso", 0.945},
+          {"max_delta_action", 0.45},
+          {"max_q_ct_to_q_psi_ratio", 44.0},
+      }},
+      {"yaw_rate_consistency_mode", "derived_from_psi"},
+      {"actor_layers", {
+          {{"weight", w0}, {"bias", b0}},
+          {{"weight", w1}, {"bias", b1}},
+      }},
+  };
+  const auto path = write_temp_json("test_horizon_policy_v4_obsv5.json", doc);
+  const auto snap = p1_horizon::HorizonPolicySnapshot::from_json_file(path);
+  EXPECT_TRUE(snap.is_route_b());
+  EXPECT_TRUE(snap.is_obs_v5());
+  EXPECT_EQ(snap.output_squash(), "tanh");
+  EXPECT_EQ(snap.obs_dim(), 80);
+  EXPECT_DOUBLE_EQ(snap.weight_box().max_q_ct_to_q_psi_ratio, 44.0);
+
+  // Verify stiffness-ratio interlock: at max Q_ct=680 and min Q_psi action=-1, Q_psi >= 680/44.
+  double q_ct = 0.0, q_psi = 0.0, rd = 0.0, rho = 0.0;
+  snap.weight_box().decode_weights(Eigen::Vector4d(1.0, -1.0, 0.0, 0.0), q_ct, q_psi, rd, rho);
+  EXPECT_NEAR(q_ct, 680.0, 1e-9);
+  EXPECT_NEAR(q_psi, 680.0 / 44.0, 1e-9);
+
+  // Verify 80-D compose_observation_v5 exact Z2 equivariance across 10 ticks!
+  usv_mpc::ReferenceInput ref_in, ref_m;
+  for (int i = 0; i < 60; ++i)
+  {
+    const double s = 0.25 * i;
+    const double yaw = 0.15 * std::sin(0.08 * s);
+    ref_in.path.push_back({s, 0.3 * std::sin(0.1 * s), yaw});
+    ref_in.profile.push_back({0.6, 0.0, 0.04 * std::cos(0.1 * s), i * 0.4});
+    ref_m.path.push_back({s, -0.3 * std::sin(0.1 * s), -yaw});
+    ref_m.profile.push_back({0.6, 0.0, -0.04 * std::cos(0.1 * s), i * 0.4});
+  }
+  const auto cache = p1_horizon::ReferenceCache::build(ref_in);
+  const auto cache_m = p1_horizon::ReferenceCache::build(ref_m);
+  p1_horizon::ObsV4HistoryBuffer h1(4, 8), h2(4, 8);
+  const Eigen::Vector4d eff_w(0.2, -0.3, 0.4, 0.1);
+  Eigen::Matrix<double, 80, 1> o1, o2;
+  for (int t = 0; t < 10; ++t)
+  {
+    usv_mpc::Vector6d st;
+    st << 0.5 + 0.2 * t, 0.1 * std::sin(0.3 * t), 0.12 * std::cos(0.2 * t),
+        0.65 + 0.05 * std::sin(t), 0.04 * std::cos(t), -0.06 * std::sin(0.7 * t);
+    usv_mpc::Vector6d st_m;
+    st_m << st[0], -st[1], -st[2], st[3], -st[4], -st[5];
+    const Eigen::Vector2d u(4.0 + 1.5 * std::sin(t), 3.2 - 1.2 * std::cos(t));
+    const Eigen::Vector2d u_m(u[1], u[0]);
+    p1_horizon::TrustDiagnostics d, d_m;
+    d.force_world << 1.2, -0.7;
+    d.moment_r = 0.25 * std::sin(0.5 * t + 0.2);
+    d.last_eps0 << 0.03 * std::cos(t), -0.02 * std::sin(t), 0.04 * std::sin(0.8 * t);
+    d_m = d;
+    d_m.force_world[1] = -d.force_world[1];
+    d_m.moment_r = -d.moment_r;
+    d_m.last_eps0[1] = -d.last_eps0[1];
+    d_m.last_eps0[2] = -d.last_eps0[2];
+    const Eigen::Vector3d gp(0.01, -0.02, 0.015);
+    const Eigen::Vector3d gp_m(0.01, 0.02, -0.015);
+    o1 = p1_horizon::compose_observation_v5(st, cache, t, u, d, gp, h1, eff_w);
+    o2 = p1_horizon::compose_observation_v5(st_m, cache_m, t, u_m, d_m, gp_m, h2, eff_w);
+  }
+  // Check exact parity on the 8 new v5 channels [72..79]: only index 75 is odd (-1).
+  for (int i = 72; i < 80; ++i)
+  {
+    const double sgn = (i == 75) ? -1.0 : 1.0;
+    EXPECT_NEAR(o2[i], sgn * o1[i], 1e-6) << "v5 parity mismatch at index " << i;
+  }
+  const auto a1 = snap.predict_raw_action_dyn(o1);
+  const auto a2 = snap.predict_raw_action_dyn(o2);
+  EXPECT_LE((a1 - a2).cwiseAbs().maxCoeff(), 1e-13);
+  EXPECT_LT(a1.cwiseAbs().maxCoeff(), 1.0);
+}
 }  // namespace

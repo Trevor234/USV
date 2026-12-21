@@ -127,7 +127,8 @@ int main()
     out["action_dim"] = snap.action_dim();
 
     int running_prog = 0;
-    p1_horizon::ObsV4HistoryBuffer v4_hist(p1_horizon::kHistoryWindowTicks);
+    p1_horizon::ObsV4HistoryBuffer v4_hist(
+        p1_horizon::kHistoryWindowTicks, snap.history_window_v5_ticks());
     p1_horizon::WeightModulationState v4_wstate(snap.weight_box());
     if (snap.is_route_b()) v4_wstate.reset();
     Json steps_out = Json::array();
@@ -140,7 +141,13 @@ int main()
         int prog_idx = st.value("prog_idx", -1);
         double kappa_ahead = st.value("kappa_ahead", 0.0);
 
-        if (st.contains("obs_72") && !st.at("obs_72").is_null())
+        if (st.contains("obs_80") && !st.at("obs_80").is_null())
+        {
+          obs = vec_from_json<p1_horizon::kObsV5Dim>(st.at("obs_80"), "obs_80");
+          const auto direct_raw = snap.predict_raw_action_dyn(obs);
+          rec["direct_raw_action"] = dyn_vec_to_json(direct_raw);
+        }
+        else if (st.contains("obs_72") && !st.at("obs_72").is_null())
         {
           obs = vec_from_json<p1_horizon::kObsV4Dim>(st.at("obs_72"), "obs_72");
           const auto direct_raw = snap.predict_raw_action_dyn(obs);
@@ -170,7 +177,14 @@ int main()
           }
           if (!cache.empty())
           {
-            if (snap.is_route_b())
+            if (snap.is_obs_v5())
+            {
+              const auto obs80 = p1_horizon::compose_observation_v5(
+                  state6, cache, prog_idx, prev_u, diag, gp_res, v4_hist, v4_wstate.eff_a());
+              obs = obs80;
+              rec["obs_80"] = vec_to_json<p1_horizon::kObsV5Dim>(obs80);
+            }
+            else if (snap.is_route_b())
             {
               const auto obs72 = p1_horizon::compose_observation_v4(
                   state6, cache, prog_idx, prev_u, diag, gp_res, v4_hist, v4_wstate.eff_a());
@@ -278,13 +292,18 @@ int main()
       const int offset = s0.value("offset", 2);
       const double base_lead_s = s0.value("base_lead_s", 0.26);
       const double cruise = s0.value("cruise", 0.6);
-      p1_horizon::ObsV4HistoryBuffer bench_hist(p1_horizon::kHistoryWindowTicks);
+      p1_horizon::ObsV4HistoryBuffer bench_hist(
+          p1_horizon::kHistoryWindowTicks, snap.history_window_v5_ticks());
       p1_horizon::WeightModulationState bench_wstate(snap.weight_box());
       if (snap.is_route_b()) bench_wstate.reset();
-      const Eigen::VectorXd obs0 = snap.is_route_b()
-          ? Eigen::VectorXd(p1_horizon::compose_observation_v4(
+      const Eigen::VectorXd obs0 = snap.is_obs_v5()
+          ? Eigen::VectorXd(p1_horizon::compose_observation_v5(
                 state6, cache, 0, prev_u, diag, gp_res, bench_hist, bench_wstate.eff_a()))
-          : Eigen::VectorXd(p1_horizon::compose_observation_v3(state6, cache, 0, prev_u, diag, gp_res));
+          : (snap.is_route_b()
+              ? Eigen::VectorXd(p1_horizon::compose_observation_v4(
+                    state6, cache, 0, prev_u, diag, gp_res, bench_hist, bench_wstate.eff_a()))
+              : Eigen::VectorXd(p1_horizon::compose_observation_v3(
+                    state6, cache, 0, prev_u, diag, gp_res)));
 
       // Warmup
       double checksum = 0.0;
@@ -313,7 +332,15 @@ int main()
         const int prog = p1_horizon::advance_progress(cache, state6[0], state6[1], 0);
         Eigen::VectorXd obs;
         p1_horizon::HorizonShapingAction act;
-        if (snap.is_route_b())
+        if (snap.is_obs_v5())
+        {
+          obs = p1_horizon::compose_observation_v5(
+              state6, cache, prog, prev_u, diag, gp_res, bench_hist, bench_wstate.eff_a());
+          const auto raw = snap.predict_raw_action_dyn(obs);
+          act = snap.step_route_b_action(
+              raw, state6, diag, cache.kappa_ahead[static_cast<std::size_t>(prog)], bench_wstate);
+        }
+        else if (snap.is_route_b())
         {
           obs = p1_horizon::compose_observation_v4(
               state6, cache, prog, prev_u, diag, gp_res, bench_hist, bench_wstate.eff_a());

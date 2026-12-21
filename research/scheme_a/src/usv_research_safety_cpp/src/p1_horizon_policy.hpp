@@ -25,7 +25,10 @@ namespace p1_horizon
 inline constexpr int kObsV3Dim = 56;
 inline constexpr int kObsV4ExtraDim = 16;
 inline constexpr int kObsV4Dim = kObsV3Dim + kObsV4ExtraDim;
+inline constexpr int kObsV5ExtraDim = 8;
+inline constexpr int kObsV5Dim = kObsV4Dim + kObsV5ExtraDim;
 inline constexpr int kHistoryWindowTicks = 4;
+inline constexpr int kHistoryWindowV5Ticks = 8;
 inline constexpr int kLookaheadDim = 8;
 inline constexpr std::array<double, kLookaheadDim> kDefaultLookaheadM = {
     0.4, 0.8, 1.4, 2.2, 3.2, 4.4, 5.8, 7.5};
@@ -91,6 +94,7 @@ struct WeightBoxConfig
   double init_rd = 1.50;
   double init_rho_eso = 0.98;
   double max_delta_action = 0.45;
+  double max_q_ct_to_q_psi_ratio = 0.0;
   double hybrid_delta_psi_scale = 0.15;
   double hybrid_delta_n_scale = 0.20;
   double d12_k_crab = 0.05;
@@ -129,7 +133,9 @@ private:
 class ObsV4HistoryBuffer
 {
 public:
-  explicit ObsV4HistoryBuffer(int window = kHistoryWindowTicks);
+  explicit ObsV4HistoryBuffer(
+      int window = kHistoryWindowTicks,
+      int window_v5 = kHistoryWindowV5Ticks);
 
   void reset();
   void push(
@@ -140,7 +146,26 @@ public:
       double w_bu,
       double w_bv);
 
+  void push_v5(
+      const Eigen::Vector2d & u_applied,
+      double v_meas,
+      double r_meas,
+      double e_ct,
+      double w_bu,
+      double w_bv,
+      const Eigen::Vector3d & eps0,
+      double w_br);
+
   Eigen::Matrix<double, kObsV4ExtraDim, 1> compute_extra_16(
+      double e_ct,
+      double e_lag,
+      const Eigen::Vector4d & eff_weight_action,
+      double kappa_now,
+      double kappa_ahead) const;
+
+  Eigen::Matrix<double, kObsV5ExtraDim, 1> compute_v5_delay_8() const;
+
+  Eigen::Matrix<double, kObsV4ExtraDim + kObsV5ExtraDim, 1> compute_extra_24(
       double e_ct,
       double e_lag,
       const Eigen::Vector4d & eff_weight_action,
@@ -149,7 +174,11 @@ public:
 
 private:
   int window_ = kHistoryWindowTicks;
+  int window_v5_ = kHistoryWindowV5Ticks;
+  int v5_maxlen_ = kHistoryWindowV5Ticks + 3;
   std::deque<Eigen::Vector2d> u_hist_;
+  std::deque<Eigen::Vector3d> eps0_hist_;
+  std::deque<double> wbr_hist_;
   std::deque<Eigen::Vector2d> vr_hist_;
   std::deque<double> ect_hist_;
   std::deque<Eigen::Vector2d> wb_hist_;
@@ -226,6 +255,18 @@ Eigen::Matrix<double, kObsV4Dim, 1> compose_observation_v4(
     const Eigen::Vector4d & eff_weight_action,
     const std::array<double, kLookaheadDim> & lookahead = kDefaultLookaheadM);
 
+/// Assemble 80-D ppo-obs-v5 vector (72-D v4 + 8-D delay/lag/asymmetry extension, float32-rounded).
+Eigen::Matrix<double, kObsV5Dim, 1> compose_observation_v5(
+    const usv_mpc::Vector6d & state6,
+    const ReferenceCache & cache,
+    int prog_idx,
+    const Eigen::Vector2d & prev_thrust,
+    const TrustDiagnostics & diag,
+    const Eigen::Vector3d & gp_step_res,
+    ObsV4HistoryBuffer & hist,
+    const Eigen::Vector4d & eff_weight_action,
+    const std::array<double, kLookaheadDim> & lookahead = kDefaultLookaheadM);
+
 /// Apply bounded horizon shaping to a (6 x N+1) reference matrix and unwrap yaw continuously.
 void shape_and_unwrap_reference(
     Eigen::MatrixXd & ref,
@@ -270,6 +311,9 @@ public:
   const std::string & sha256() const noexcept { return sha256_; }
   const std::string & mode() const noexcept { return mode_; }
   bool is_route_b() const noexcept { return is_route_b_; }
+  bool is_obs_v5() const noexcept { return is_obs_v5_; }
+  const std::string & output_squash() const noexcept { return output_squash_; }
+  int history_window_v5_ticks() const noexcept { return history_window_v5_ticks_; }
   const WeightBoxConfig & weight_box() const noexcept { return weight_box_; }
   int obs_dim() const noexcept { return obs_dim_; }
   int action_dim() const noexcept { return action_dim_; }
@@ -286,6 +330,9 @@ private:
   std::string sha256_;
   std::string mode_ = "d12_residual_4d";
   bool is_route_b_ = false;
+  bool is_obs_v5_ = false;
+  std::string output_squash_ = "clip";
+  int history_window_v5_ticks_ = kHistoryWindowV5Ticks;
   WeightBoxConfig weight_box_{};
   int obs_dim_ = kObsV3Dim;
   int action_dim_ = 4;

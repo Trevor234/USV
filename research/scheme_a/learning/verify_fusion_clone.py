@@ -763,7 +763,10 @@ def main(argv: list[str] | None = None) -> int:
     horizon_config = None
     if horizon_policy_path is not None:
         hp_doc = json.loads(Path(horizon_policy_path).read_text(encoding="utf-8"))
-        if hp_doc.get("obs_contract_version") == "ppo-obs-v4" or hp_doc.get("schema_version") == "p1-horizon-policy-v3":
+        if (
+            hp_doc.get("obs_contract_version") in ("ppo-obs-v4", "ppo-obs-v5")
+            or hp_doc.get("schema_version") in ("p1-horizon-policy-v3", "p1-horizon-policy-v4")
+        ):
             from route_b_weight_ppo import RouteBPolicySnapshot
 
             horizon_snapshot = RouteBPolicySnapshot.from_json(Path(horizon_policy_path))

@@ -38,6 +38,8 @@ import torch
 from torch import nn
 import torch.nn.functional as F
 
+from usv_rl.reference import ReferenceTrajectory
+
 from fusion_controller import (
     DT,
     DualHypothesisGpTrustGate,
@@ -67,13 +69,20 @@ from horizon_ppo_v9 import (
 )
 
 OBS_V4_CONTRACT_VERSION = "ppo-obs-v4"
+OBS_V5_CONTRACT_VERSION = "ppo-obs-v5"
 POLICY_V3_SCHEMA_VERSION = "p1-horizon-policy-v3"
+POLICY_V4_SCHEMA_VERSION = "p1-horizon-policy-v4"
 OBS_V4_EXTRA_DIM = 16
 OBS_V4_DIM = OBS_V3_DIM + OBS_V4_EXTRA_DIM  # 72
+OBS_V5_EXTRA_DIM = 8
+OBS_V5_DIM = OBS_V4_DIM + OBS_V5_EXTRA_DIM  # 80
 OBS_PRIV_DIM = 16
-OBS_V4_PRIV_DIM = OBS_V4_DIM + OBS_PRIV_DIM  # 88 (training-only critic extension)
+OBS_V4_PRIV_DIM = OBS_V4_DIM + OBS_PRIV_DIM  # 88 (training-only critic extension for v4)
+OBS_V5_PRIV_DIM = OBS_V5_DIM + OBS_PRIV_DIM  # 96 (training-only critic extension for v5)
 HISTORY_WINDOW_TICKS = 4
+HISTORY_WINDOW_V5_TICKS = 8
 HW_DR_STRATEGIES = ("legacy", "stratified_v1", "stratified_v1b")
+OUTPUT_SQUASH_MODES = ("clip", "tanh")
 
 # Training-only 16-D privileged critic features appended at indices 72..87:
 #   72: hw_odom_delay_ticks                (even +1)
@@ -142,6 +151,34 @@ OBS_V4_PRIV_PERM_MATRIX = np.eye(OBS_V4_PRIV_DIM, dtype=np.float32)
 OBS_V4_PRIV_PERM_MATRIX[:OBS_V4_DIM, :OBS_V4_DIM] = OBS_V4_PERM_MATRIX
 OBS_V4_PRIV_PERM_MATRIX[OBS_V4_DIM:, OBS_V4_DIM:] = np.diag(PRIV_OBS_PARITY)
 
+# Indices of the 8 hardware-delay / actuator-lag / thrust-asymmetry features appended in ppo-obs-v5 (72..79):
+#   72: lag0_u    (even +1) -- 8-tick normalized regression of eps0_u on dF_0 (negative under surge lag/delay)
+#   73: lag0_r    (even +1) -- 8-tick normalized regression of eps0_r on dTau_0 (negative under yaw lag/delay)
+#   74: lag1_r    (even +1) -- 8-tick normalized regression of eps0_r on dTau_1 (1-tick lagged response)
+#   75: asym_wbr  (odd  -1) -- 8-tick normalized regression of ESO moment_r on F_cm (thrust port/starboard asym)
+#   76: eps_rms   (even +1) -- 8-tick WF-ESO velocity innovation RMS
+#   77: eps_flip  (even +1) -- 8-tick innovation sign-reversal rate (high=N2 white noise, low=delay persistence)
+#   78: eps_ac1   (even +1) -- 8-tick innovation lag-1 autocorrelation (r=+0.69 with hw_tier, separates delay vs wave)
+#   79: du_ac1    (even +1) -- 8-tick thrust increment lag-1 autocorrelation
+_ODD_V5_EXTRA_IDXS = (75,)
+ODD_OBS_V5_IDXS = ODD_OBS_V4_IDXS + _ODD_V5_EXTRA_IDXS
+_ODD_PRIV_V5_IDXS = tuple(OBS_V5_DIM + i for i, p in enumerate(PRIV_OBS_PARITY) if p < 0.0)
+ODD_OBS_V5_PRIV_IDXS = ODD_OBS_V5_IDXS + _ODD_PRIV_V5_IDXS
+
+OBS_V5_SE2_MASK = np.ones(OBS_V5_DIM, dtype=np.float32)
+OBS_V5_SE2_MASK[:OBS_V4_DIM] = OBS_V4_SE2_MASK
+
+OBS_V5_PERM_MATRIX = np.eye(OBS_V5_DIM, dtype=np.float32)
+OBS_V5_PERM_MATRIX[:OBS_V4_DIM, :OBS_V4_DIM] = OBS_V4_PERM_MATRIX
+OBS_V5_PERM_MATRIX[list(_ODD_V5_EXTRA_IDXS), list(_ODD_V5_EXTRA_IDXS)] = -1.0
+
+OBS_V5_PRIV_SE2_MASK = np.ones(OBS_V5_PRIV_DIM, dtype=np.float32)
+OBS_V5_PRIV_SE2_MASK[:OBS_V5_DIM] = OBS_V5_SE2_MASK
+
+OBS_V5_PRIV_PERM_MATRIX = np.eye(OBS_V5_PRIV_DIM, dtype=np.float32)
+OBS_V5_PRIV_PERM_MATRIX[:OBS_V5_DIM, :OBS_V5_DIM] = OBS_V5_PERM_MATRIX
+OBS_V5_PRIV_PERM_MATRIX[OBS_V5_DIM:, OBS_V5_DIM:] = np.diag(PRIV_OBS_PARITY)
+
 
 def mirror_obs_v4_np(obs: np.ndarray) -> np.ndarray:
     """Apply exact port-starboard Z2 reflection to 1-D or batched 72-D `ppo-obs-v4`."""
@@ -153,6 +190,18 @@ def mirror_obs_v4_priv_np(obs: np.ndarray) -> np.ndarray:
     """Apply exact port-starboard Z2 reflection to 88-D (72-D actor + 16-D critic) obs."""
     arr = np.asarray(obs, dtype=np.float32)
     return arr @ OBS_V4_PRIV_PERM_MATRIX
+
+
+def mirror_obs_v5_np(obs: np.ndarray) -> np.ndarray:
+    """Apply exact port-starboard Z2 reflection to 1-D or batched 80-D `ppo-obs-v5`."""
+    arr = np.asarray(obs, dtype=np.float32)
+    return arr @ OBS_V5_PERM_MATRIX
+
+
+def mirror_obs_v5_priv_np(obs: np.ndarray) -> np.ndarray:
+    """Apply exact port-starboard Z2 reflection to 96-D (80-D actor + 16-D critic) obs."""
+    arr = np.asarray(obs, dtype=np.float32)
+    return arr @ OBS_V5_PRIV_PERM_MATRIX
 
 
 def canonicalize_se2_v4_np(obs: np.ndarray) -> np.ndarray:
@@ -175,6 +224,24 @@ def symmetrize_obs_v4_priv_rms(rms: RunningMeanStd) -> None:
     rms.mean[3:5] = 0.0
     rms.var[3:5] = 1.0
     rms.mean[list(ODD_OBS_V4_PRIV_IDXS)] = 0.0
+    rms.mean[41:43] = rms.mean[41:43].mean()
+    rms.var[41:43] = rms.var[41:43].mean()
+
+
+def symmetrize_obs_v5_rms(rms: RunningMeanStd) -> None:
+    """Project 80-D VecNormalize running mean/var onto exact SE(2) x Z2 symmetries."""
+    rms.mean[3:5] = 0.0
+    rms.var[3:5] = 1.0
+    rms.mean[list(ODD_OBS_V5_IDXS)] = 0.0
+    rms.mean[41:43] = rms.mean[41:43].mean()
+    rms.var[41:43] = rms.var[41:43].mean()
+
+
+def symmetrize_obs_v5_priv_rms(rms: RunningMeanStd) -> None:
+    """Project 96-D VecNormalize running mean/var onto exact SE(2) x Z2 symmetries."""
+    rms.mean[3:5] = 0.0
+    rms.var[3:5] = 1.0
+    rms.mean[list(ODD_OBS_V5_PRIV_IDXS)] = 0.0
     rms.mean[41:43] = rms.mean[41:43].mean()
     rms.var[41:43] = rms.var[41:43].mean()
 
@@ -215,6 +282,9 @@ class WeightBoxConfig:
     init_rho_eso: float = 0.98
     # Maximum per-tick change in normalized weight action a_w in [-1, 1]^4 (smooth ~3-tick swing).
     max_delta_action: float = 0.45
+    # Optional structural stiffness-ratio interlock: when > 0, enforces Q_psi >= Q_ct / ratio
+    # (prevents nonlinear yaw-overshoot bifurcation at high Q_ct / low Q_psi). 0.0 = disabled (v3 compat).
+    max_q_ct_to_q_psi_ratio: float = 0.0
     # Optional hybrid residual scales (used only when mode == route_b_hybrid_6d).
     hybrid_delta_psi_scale: float = 0.15
     hybrid_delta_n_scale: float = 0.20
@@ -236,6 +306,8 @@ class WeightBoxConfig:
             raise ValueError("Invalid rho_eso box bounds")
         if not (0.0 < self.max_delta_action <= 2.0):
             raise ValueError("Invalid max_delta_action")
+        if not (math.isfinite(self.max_q_ct_to_q_psi_ratio) and self.max_q_ct_to_q_psi_ratio >= 0.0):
+            raise ValueError("Invalid max_q_ct_to_q_psi_ratio")
 
     @staticmethod
     def _log_encode(val: float, lo: float, hi: float) -> float:
@@ -284,6 +356,10 @@ class WeightBoxConfig:
         arr = np.asarray(a_w, dtype=np.float64).reshape(4)
         q_ct = self._log_decode(arr[0], self.q_ct_min, self.q_ct_max)
         q_psi = self._log_decode(arr[1], self.q_psi_min, self.q_psi_max)
+        if self.max_q_ct_to_q_psi_ratio > 0.0:
+            min_q_psi = q_ct / self.max_q_ct_to_q_psi_ratio
+            if q_psi < min_q_psi:
+                q_psi = min(self.q_psi_max, min_q_psi)
         rd = self._log_decode(arr[2], self.rd_min, self.rd_max)
         rho_eso = self._lin_decode(arr[3], self.rho_eso_min, self.rho_eso_max)
         return q_ct, q_psi, rd, rho_eso
@@ -344,14 +420,24 @@ class WeightModulationState:
 
 
 class ObsV4HistoryBuffer:
-    """4-tick sliding window computing exact Z2-equivariant regime & chattering features."""
+    """Sliding window computing exact Z2-equivariant regime, chattering, and v5 delay/lag features."""
 
-    def __init__(self, window: int = HISTORY_WINDOW_TICKS) -> None:
+    def __init__(
+        self,
+        window: int = HISTORY_WINDOW_TICKS,
+        window_v5: int = HISTORY_WINDOW_V5_TICKS,
+    ) -> None:
         self.window = int(window)
+        self.window_v5 = int(window_v5)
+        self._v5_maxlen = max(self.window + 2, self.window_v5 + 3)
         self.reset()
 
     def reset(self) -> None:
-        self._u_hist: deque[np.ndarray] = deque(maxlen=self.window + 2)
+        # Keep _u_hist, _eps0_hist, and _wbr_hist at identical maxlen and pushed in lockstep
+        # so index j in _eps0_hist always aligns causally with _u_hist[j - 1] (u_prev_exec).
+        self._u_hist: deque[np.ndarray] = deque(maxlen=self._v5_maxlen)
+        self._eps0_hist: deque[np.ndarray] = deque(maxlen=self._v5_maxlen)
+        self._wbr_hist: deque[float] = deque(maxlen=self._v5_maxlen)
         self._vr_hist: deque[np.ndarray] = deque(maxlen=self.window + 1)
         self._ect_hist: deque[float] = deque(maxlen=self.window + 1)
         self._wb_hist: deque[np.ndarray] = deque(maxlen=self.window + 1)
@@ -365,8 +451,15 @@ class ObsV4HistoryBuffer:
         e_ct: float,
         w_bu: float,
         w_bv: float,
+        eps0: np.ndarray | tuple[float, float, float] | None = None,
+        w_br: float = 0.0,
     ) -> None:
         self._u_hist.append(np.asarray(u_applied, dtype=np.float64).reshape(2).copy())
+        if eps0 is None:
+            self._eps0_hist.append(np.zeros(3, dtype=np.float64))
+        else:
+            self._eps0_hist.append(np.asarray(eps0, dtype=np.float64).reshape(3).copy())
+        self._wbr_hist.append(float(w_br))
         self._vr_hist.append(np.array([float(v_meas), float(r_meas)], dtype=np.float64))
         self._ect_hist.append(float(e_ct))
         self._wb_hist.append(np.array([float(w_bu), float(w_bv)], dtype=np.float64))
@@ -456,6 +549,67 @@ class ObsV4HistoryBuffer:
         )
         return np.clip(extra, -20.0, 20.0)
 
+    def compute_v5_delay_8(self) -> np.ndarray:
+        """Compute 8-D exact Z2-equivariant delay / actuator-lag / thrust-asymmetry features."""
+        u_arr = np.asarray(self._u_hist, dtype=np.float64)
+        eps_arr = np.asarray(self._eps0_hist, dtype=np.float64)
+        wbr_arr = np.asarray(self._wbr_hist, dtype=np.float64)
+        k_len = min(len(u_arr), len(eps_arr), len(wbr_arr))
+        vals = np.zeros(OBS_V5_EXTRA_DIM, dtype=np.float64)
+        if k_len >= 4:
+            j0 = max(3, k_len - self.window_v5)
+            js = np.arange(j0, k_len)
+            e_u = eps_arr[js, 0] / 0.05
+            e_r = eps_arr[js, 2] / 0.05
+            df0 = ((u_arr[js - 1, 0] + u_arr[js - 1, 1]) - (u_arr[js - 2, 0] + u_arr[js - 2, 1])) / 10.0
+            dt0 = ((u_arr[js - 1, 1] - u_arr[js - 1, 0]) - (u_arr[js - 2, 1] - u_arr[js - 2, 0])) / 10.0
+            dt1 = ((u_arr[js - 2, 1] - u_arr[js - 2, 0]) - (u_arr[js - 3, 1] - u_arr[js - 3, 0])) / 10.0
+            f_cm = (u_arr[js - 1, 0] + u_arr[js - 1, 1]) / 20.0
+
+            vals[0] = float(np.sum(e_u * df0) / (np.sum(df0 * df0) + 0.25))
+            vals[1] = float(np.sum(e_r * dt0) / (np.sum(dt0 * dt0) + 0.25))
+            vals[2] = float(np.sum(e_r * dt1) / (np.sum(dt1 * dt1) + 0.25))
+            vals[3] = float(np.sum((wbr_arr[js] / 2.0) * f_cm) / (np.sum(f_cm * f_cm) + 0.25))
+
+            e_sc = np.column_stack([
+                eps_arr[js, 0] / 0.05,
+                eps_arr[js, 1] / 0.05,
+                eps_arr[js, 2] / 0.05,
+            ])
+            vals[4] = float(np.sqrt(np.mean(np.square(e_sc))))
+            if len(js) >= 2:
+                ep = eps_arr[js[:-1]] * eps_arr[js[1:]]
+                vals[5] = float(np.mean(ep < -1e-6))
+                e_a = e_sc[:-1]
+                e_b = e_sc[1:]
+                vals[6] = float(np.sum(e_a * e_b) / (np.sum(e_a * e_a) + 0.25))
+                du_w = np.diff(u_arr[max(0, k_len - self.window_v5 - 1):k_len], axis=0)
+                if len(du_w) >= 2:
+                    vals[7] = float(
+                        np.sum(du_w[:-1] * du_w[1:]) / (np.sum(np.square(du_w[:-1])) + 1.0)
+                    )
+        return np.clip(vals.astype(np.float32), -10.0, 10.0)
+
+    def compute_extra_24(
+        self,
+        *,
+        e_ct: float,
+        e_lag: float,
+        eff_weight_action: np.ndarray,
+        kappa_now: float,
+        kappa_ahead: float,
+    ) -> np.ndarray:
+        """Assemble the 24-D float32 extension appended to 56-D ppo-obs-v3 for 80-D ppo-obs-v5."""
+        extra16 = self.compute_extra_16(
+            e_ct=e_ct,
+            e_lag=e_lag,
+            eff_weight_action=eff_weight_action,
+            kappa_now=kappa_now,
+            kappa_ahead=kappa_ahead,
+        )
+        delay8 = self.compute_v5_delay_8()
+        return np.concatenate((extra16, delay8), axis=0)
+
 
 def compute_path_geometry_errors(
     state6: np.ndarray,
@@ -490,6 +644,12 @@ class SymmetricVecNormalizeV4(VecNormalize):
         elif obs.shape[1:] == (OBS_V4_PRIV_DIM,):
             rms.update(np.concatenate((obs, mirror_obs_v4_priv_np(obs)), axis=0))
             symmetrize_obs_v4_priv_rms(rms)
+        elif obs.shape[1:] == (OBS_V5_DIM,):
+            rms.update(np.concatenate((obs, mirror_obs_v5_np(obs)), axis=0))
+            symmetrize_obs_v5_rms(rms)
+        elif obs.shape[1:] == (OBS_V5_PRIV_DIM,):
+            rms.update(np.concatenate((obs, mirror_obs_v5_priv_np(obs)), axis=0))
+            symmetrize_obs_v5_priv_rms(rms)
         else:
             rms.update(obs)
 
@@ -578,8 +738,34 @@ class AsymmetricMlpExtractor(nn.Module):
         return self.value_net(features)
 
 
+class SafeSquashedDiagGaussianDistribution(DiagGaussianDistribution):
+    """Numerically safe tanh-squashed diagonal Gaussian for exact Z2-equivariant bounded PPO."""
+
+    def __init__(self, action_dim: int, epsilon: float = 1e-5) -> None:
+        super().__init__(action_dim)
+        self.epsilon = float(epsilon)
+
+    def sample(self) -> torch.Tensor:
+        u = self.distribution.rsample()
+        return torch.tanh(u).clamp(-1.0 + self.epsilon, 1.0 - self.epsilon)
+
+    def mode(self) -> torch.Tensor:
+        return torch.tanh(self.distribution.mean)
+
+    def log_prob(self, actions: torch.Tensor) -> torch.Tensor:
+        a_c = actions.clamp(-1.0 + self.epsilon, 1.0 - self.epsilon)
+        u = 0.5 * (torch.log1p(a_c) - torch.log1p(-a_c))
+        gauss_lp = self.distribution.log_prob(u).sum(dim=-1)
+        squash_corr = torch.log((1.0 - a_c * a_c).clamp_min(self.epsilon)).sum(dim=-1)
+        return gauss_lp - squash_corr
+
+    def entropy(self) -> torch.Tensor | None:
+        # Monte-Carlo entropy estimate (-log_prob.mean()) is used in Tier1RouteBPPO.
+        return None
+
+
 class EquivariantRouteBPolicy(ActorCriticPolicy):
-    """Z2-equivariant & SE(2)-invariant policy for 72-D actor with optional 16-D privileged critic."""
+    """Z2-equivariant & SE(2)-invariant policy for 72-D (v4) or 80-D (v5) actor with optional 16-D privileged critic."""
 
     def __init__(
         self,
@@ -587,19 +773,26 @@ class EquivariantRouteBPolicy(ActorCriticPolicy):
         route_b_mode: str = MODE_PURE_4D,
         init_action_bias: tuple[float, ...] | list[float] | None = None,
         privileged_dim: int = 0,
+        obs_version: str = "v4",
+        squash_output: bool = False,
         **kwargs: Any,
     ) -> None:
         self.route_b_mode = str(route_b_mode)
         if self.route_b_mode not in ROUTE_B_MODES:
             raise ValueError(f"Unknown route_b_mode: {route_b_mode!r}")
+        self.obs_version = str(obs_version)
+        if self.obs_version not in ("v4", "v5"):
+            raise ValueError(f"Unsupported obs_version={obs_version!r}; expected 'v4' or 'v5'")
+        self.actor_obs_dim = OBS_V5_DIM if self.obs_version == "v5" else OBS_V4_DIM
         self.privileged_dim = int(privileged_dim)
         if self.privileged_dim not in (0, OBS_PRIV_DIM):
             raise ValueError(f"Unsupported privileged_dim={self.privileged_dim}; expected 0 or {OBS_PRIV_DIM}")
+        self._use_tanh_squash = bool(squash_output)
         self._init_action_bias = (
             None if init_action_bias is None else [float(v) for v in init_action_bias]
         )
         super().__init__(*args, **kwargs)
-        expected_obs_dim = OBS_V4_DIM + self.privileged_dim
+        expected_obs_dim = self.actor_obs_dim + self.privileged_dim
         if not isinstance(self.observation_space, spaces.Box) or self.observation_space.shape != (expected_obs_dim,):
             raise ValueError(f"EquivariantRouteBPolicy requires Box({expected_obs_dim})")
         expected_parity = ACTION_PARITY_BY_MODE[self.route_b_mode]
@@ -610,8 +803,12 @@ class EquivariantRouteBPolicy(ActorCriticPolicy):
             raise ValueError(
                 f"EquivariantRouteBPolicy({self.route_b_mode}) requires DiagGaussian Box({expected_parity.shape[0]})"
             )
-        self.register_buffer("se2_mask", torch.tensor(OBS_V4_SE2_MASK))
-        self.register_buffer("z2_perm_mat", torch.tensor(OBS_V4_PERM_MATRIX))
+        if self._use_tanh_squash:
+            self.action_dist = SafeSquashedDiagGaussianDistribution(int(expected_parity.size))
+        se2_mask = OBS_V5_SE2_MASK if self.obs_version == "v5" else OBS_V4_SE2_MASK
+        z2_perm = OBS_V5_PERM_MATRIX if self.obs_version == "v5" else OBS_V4_PERM_MATRIX
+        self.register_buffer("se2_mask", torch.tensor(se2_mask))
+        self.register_buffer("z2_perm_mat", torch.tensor(z2_perm))
         self.register_buffer("action_parity_vec", torch.tensor(expected_parity))
         self.register_buffer("priv_parity_vec", torch.tensor(PRIV_OBS_PARITY))
 
@@ -623,6 +820,9 @@ class EquivariantRouteBPolicy(ActorCriticPolicy):
                 bias_arr = np.asarray(self._init_action_bias, dtype=np.float32).reshape(-1)
                 if bias_arr.size != expected_parity.size:
                     raise ValueError("init_action_bias length mismatch")
+                if self._use_tanh_squash:
+                    # Encode target normalized action a0 in (-1, 1) via atanh so tanh(bias) == a0.
+                    bias_arr = np.arctanh(np.clip(bias_arr, -0.99, 0.99)).astype(np.float32)
                 # Enforce exact Z2 symmetry: odd channels MUST have zero bias!
                 bias_arr = np.where(expected_parity > 0.0, bias_arr, 0.0)
                 with torch.no_grad():
@@ -631,8 +831,8 @@ class EquivariantRouteBPolicy(ActorCriticPolicy):
     def _build_mlp_extractor(self) -> None:
         if self.privileged_dim > 0:
             self.mlp_extractor = AsymmetricMlpExtractor(
-                pi_feature_dim=OBS_V4_DIM,
-                vf_feature_dim=OBS_V4_DIM + self.privileged_dim,
+                pi_feature_dim=self.actor_obs_dim,
+                vf_feature_dim=self.actor_obs_dim + self.privileged_dim,
                 net_arch=self.net_arch,
                 activation_fn=self.activation_fn,
                 device=self.device,
@@ -641,7 +841,7 @@ class EquivariantRouteBPolicy(ActorCriticPolicy):
             super()._build_mlp_extractor()
 
     def _equivariant_actor_mean(self, obs: torch.Tensor) -> torch.Tensor:
-        obs_pi_c = obs[:, :OBS_V4_DIM] * self.se2_mask
+        obs_pi_c = obs[:, :self.actor_obs_dim] * self.se2_mask
         obs_pi_m = obs_pi_c @ self.z2_perm_mat
         if self.privileged_dim > 0:
             latent_pi = self.mlp_extractor.forward_actor(torch.cat((obs_pi_c, obs_pi_m), dim=0))
@@ -656,10 +856,10 @@ class EquivariantRouteBPolicy(ActorCriticPolicy):
         return 0.5 * (mean_c + mean_m * self.action_parity_vec)
 
     def _equivariant_latent(self, obs: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-        obs_pi_c = obs[:, :OBS_V4_DIM] * self.se2_mask
+        obs_pi_c = obs[:, :self.actor_obs_dim] * self.se2_mask
         obs_pi_m = obs_pi_c @ self.z2_perm_mat
         if self.privileged_dim > 0:
-            obs_priv_c = obs[:, OBS_V4_DIM:OBS_V4_DIM + self.privileged_dim]
+            obs_priv_c = obs[:, self.actor_obs_dim:self.actor_obs_dim + self.privileged_dim]
             obs_priv_m = obs_priv_c * self.priv_parity_vec
             obs_vf_c = torch.cat((obs_pi_c, obs_priv_c), dim=-1)
             obs_vf_m = torch.cat((obs_pi_m, obs_priv_m), dim=-1)
@@ -911,7 +1111,7 @@ class Tier1RouteBPPO(PPO):
 
 @dataclass(frozen=True)
 class RouteBPolicySnapshot:
-    """Pure-NumPy (and C++-Eigen portable) frozen snapshot for Route B weight modulation."""
+    """Pure-NumPy (and C++-Eigen portable) frozen snapshot for Route B weight modulation (v3 & v4)."""
 
     mode: str
     obs_dim: int
@@ -927,26 +1127,42 @@ class RouteBPolicySnapshot:
     biases: tuple[np.ndarray, ...]
     weight_box: WeightBoxConfig
     yaw_rate_consistency_mode: str = "derived_from_psi"
+    output_squash: str = "clip"
+    obs_contract_version: str = OBS_V4_CONTRACT_VERSION
+    history_window_v5_ticks: int = HISTORY_WINDOW_V5_TICKS
     sha256: str = ""
+
+    @property
+    def is_obs_v5(self) -> bool:
+        return self.obs_dim == OBS_V5_DIM or self.obs_contract_version == OBS_V5_CONTRACT_VERSION
 
     @classmethod
     def from_json(cls, path: Path) -> "RouteBPolicySnapshot":
         raw_bytes = Path(path).read_bytes()
         doc = json.loads(raw_bytes.decode("utf-8"))
-        if doc.get("schema_version") != POLICY_V3_SCHEMA_VERSION:
-            raise ValueError(f"Unexpected schema_version: {doc.get('schema_version')!r}")
-        if doc.get("obs_contract_version") != OBS_V4_CONTRACT_VERSION:
-            raise ValueError(f"Unexpected obs_contract_version: {doc.get('obs_contract_version')!r}")
+        schema_ver = doc.get("schema_version")
+        obs_ver = doc.get("obs_contract_version")
+        if schema_ver not in (POLICY_V3_SCHEMA_VERSION, POLICY_V4_SCHEMA_VERSION):
+            raise ValueError(f"Unexpected schema_version: {schema_ver!r}")
+        if obs_ver not in (OBS_V4_CONTRACT_VERSION, OBS_V5_CONTRACT_VERSION):
+            raise ValueError(f"Unexpected obs_contract_version: {obs_ver!r}")
+        obs_dim = int(doc["obs_dim"])
+        expected_obs_dim = OBS_V5_DIM if obs_ver == OBS_V5_CONTRACT_VERSION else OBS_V4_DIM
+        if obs_dim != expected_obs_dim:
+            raise ValueError(f"obs_dim={obs_dim} disagrees with obs_contract_version={obs_ver!r}")
         mode = str(doc["mode"])
         if mode not in ROUTE_B_MODES:
             raise ValueError(f"Unknown mode: {mode!r}")
+        output_squash = str(doc.get("output_squash", "clip"))
+        if output_squash not in OUTPUT_SQUASH_MODES:
+            raise ValueError(f"Unknown output_squash: {output_squash!r}")
         layers = doc["actor_layers"]
         weights = tuple(np.asarray(layer["weight"], dtype=np.float64) for layer in layers)
         biases = tuple(np.asarray(layer["bias"], dtype=np.float64) for layer in layers)
         wb_dict = dict(doc["weight_box"])
         return cls(
             mode=mode,
-            obs_dim=int(doc["obs_dim"]),
+            obs_dim=obs_dim,
             action_dim=int(doc["action_dim"]),
             clip_obs=float(doc["clip_obs"]),
             epsilon=float(doc["epsilon"]),
@@ -959,6 +1175,9 @@ class RouteBPolicySnapshot:
             biases=biases,
             weight_box=WeightBoxConfig(**wb_dict),
             yaw_rate_consistency_mode=str(doc.get("yaw_rate_consistency_mode", "derived_from_psi")),
+            output_squash=output_squash,
+            obs_contract_version=str(obs_ver),
+            history_window_v5_ticks=int(doc.get("history_window_v5_ticks", HISTORY_WINDOW_V5_TICKS)),
             sha256=hashlib.sha256(raw_bytes).hexdigest(),
         )
 
@@ -971,7 +1190,7 @@ class RouteBPolicySnapshot:
         return h
 
     def predict_raw_action(self, obs_raw: np.ndarray) -> np.ndarray:
-        """Deterministic clipped [-1, 1]^d action with exact Z2 reflection averaging."""
+        """Deterministic bounded [-1, 1]^d action with exact Z2 reflection averaging."""
         obs = np.asarray(obs_raw, dtype=np.float64).reshape(self.obs_dim)
         obs_norm = np.clip(
             (obs - self.obs_mean) / np.sqrt(self.obs_var + self.epsilon),
@@ -983,6 +1202,8 @@ class RouteBPolicySnapshot:
         mean_c = self._mlp_forward(obs_c)
         mean_m = self._mlp_forward(obs_m)
         mean = 0.5 * (mean_c + mean_m * self.action_parity)
+        if self.output_squash == "tanh":
+            return np.tanh(mean)
         return np.clip(mean, -1.0, 1.0)
 
     def horizon_config(self) -> HorizonShapingConfig:
@@ -1003,10 +1224,15 @@ def export_route_b_policy_snapshot(
     weight_box: WeightBoxConfig,
     metadata: dict[str, Any] | None = None,
 ) -> Path:
-    """Export trained EquivariantRouteBPolicy + SymmetricVecNormalizeV4 to portable JSON."""
+    """Export trained EquivariantRouteBPolicy + SymmetricVecNormalizeV4 to portable v3/v4 JSON."""
     policy = model.policy
     if not isinstance(policy, EquivariantRouteBPolicy):
         raise TypeError("Expected EquivariantRouteBPolicy")
+    is_v5 = getattr(policy, "obs_version", "v4") == "v5"
+    actor_dim = OBS_V5_DIM if is_v5 else OBS_V4_DIM
+    use_tanh = bool(getattr(policy, "_use_tanh_squash", False))
+    use_v4_schema = is_v5 or use_tanh or (weight_box.max_q_ct_to_q_psi_ratio > 0.0)
+
     layers: list[dict[str, Any]] = []
     for mod in policy.mlp_extractor.policy_net:
         if isinstance(mod, nn.Linear):
@@ -1016,9 +1242,9 @@ def export_route_b_policy_snapshot(
                     "bias": mod.bias.detach().cpu().numpy().astype(float).tolist(),
                 }
             )
-    if not layers or len(layers[0]["weight"][0]) != OBS_V4_DIM:
+    if not layers or len(layers[0]["weight"][0]) != actor_dim:
         raise ValueError(
-            f"Exported actor input dim must be strictly {OBS_V4_DIM}, got "
+            f"Exported actor input dim must be strictly {actor_dim}, got "
             f"{len(layers[0]['weight'][0]) if layers else 0}"
         )
     layers.append(
@@ -1027,39 +1253,141 @@ def export_route_b_policy_snapshot(
             "bias": policy.action_net.bias.detach().cpu().numpy().astype(float).tolist(),
         }
     )
-    # Strictly slice the first 72 deployed actor dims even when trained with 88-D privileged critic!
-    obs_mean = np.asarray(vec_norm.obs_rms.mean[:OBS_V4_DIM], dtype=np.float64).copy()
-    obs_var = np.asarray(vec_norm.obs_rms.var[:OBS_V4_DIM], dtype=np.float64).copy()
+    # Strictly slice deployed actor dims even when trained with 88-D/96-D privileged critic!
+    odd_idxs = ODD_OBS_V5_IDXS if is_v5 else ODD_OBS_V4_IDXS
+    se2_mask = OBS_V5_SE2_MASK if is_v5 else OBS_V4_SE2_MASK
+    z2_perm = OBS_V5_PERM_MATRIX if is_v5 else OBS_V4_PERM_MATRIX
+
+    obs_mean = np.asarray(vec_norm.obs_rms.mean[:actor_dim], dtype=np.float64).copy()
+    obs_var = np.asarray(vec_norm.obs_rms.var[:actor_dim], dtype=np.float64).copy()
     obs_mean[3:5] = 0.0
     obs_var[3:5] = 1.0
-    obs_mean[list(ODD_OBS_V4_IDXS)] = 0.0
+    obs_mean[list(odd_idxs)] = 0.0
     obs_mean[41:43] = obs_mean[41:43].mean()
     obs_var[41:43] = obs_var[41:43].mean()
 
     parity = ACTION_PARITY_BY_MODE[mode]
     doc: dict[str, Any] = {
-        "schema_version": POLICY_V3_SCHEMA_VERSION,
-        "obs_contract_version": OBS_V4_CONTRACT_VERSION,
+        "schema_version": POLICY_V4_SCHEMA_VERSION if use_v4_schema else POLICY_V3_SCHEMA_VERSION,
+        "obs_contract_version": OBS_V5_CONTRACT_VERSION if is_v5 else OBS_V4_CONTRACT_VERSION,
         "mode": mode,
-        "obs_dim": OBS_V4_DIM,
+        "obs_dim": actor_dim,
         "action_dim": int(parity.size),
         "activation": "tanh",
+        "output_squash": "tanh" if use_tanh else "clip",
         "clip_obs": float(vec_norm.clip_obs),
         "epsilon": float(vec_norm.epsilon),
         "obs_mean": obs_mean.tolist(),
         "obs_var": obs_var.tolist(),
-        "se2_mask": OBS_V4_SE2_MASK.astype(float).tolist(),
-        "z2_perm_mat": OBS_V4_PERM_MATRIX.astype(float).tolist(),
+        "se2_mask": se2_mask.astype(float).tolist(),
+        "z2_perm_mat": z2_perm.astype(float).tolist(),
         "action_parity": parity.astype(float).tolist(),
         "weight_box": asdict(weight_box),
         "yaw_rate_consistency_mode": "derived_from_psi",
         "actor_layers": layers,
         "metadata": dict(metadata or {}),
     }
+    if is_v5:
+        doc["history_window_v5_ticks"] = HISTORY_WINDOW_V5_TICKS
     out_path = Path(out_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
     return out_path
+
+
+def _smoothstep_01(x: float) -> float:
+    xc = max(0.0, min(1.0, float(x)))
+    return 0.5 * (1.0 - math.cos(math.pi * xc))
+
+
+def generate_high_curvature_train_reference(
+    rng: np.random.Generator,
+    seconds: float = 62.0,
+    dt: float = DT,
+) -> ReferenceTrajectory:
+    """Generate smooth, trackable high-curvature / speed-transition training routes (disjoint from test)."""
+    n_steps = int(round(seconds / dt)) + 2
+    family = int(rng.integers(0, 3))
+    sign = 1.0 if float(rng.random()) < 0.5 else -1.0
+    psi0 = float(rng.uniform(-math.pi, math.pi))
+
+    xs = np.zeros(n_steps, dtype=np.float64)
+    ys = np.zeros(n_steps, dtype=np.float64)
+    psis = np.zeros(n_steps, dtype=np.float64)
+    vs = np.zeros(n_steps, dtype=np.float64)
+    rs = np.zeros(n_steps, dtype=np.float64)
+    ts = np.arange(n_steps, dtype=np.float64) * dt
+
+    x, y, psi = 0.0, 0.0, psi0
+    if family == 0:
+        # Sharp hairpin U-turn (|kappa| ~ 0.38..0.55) with apex deceleration + return leg
+        u_cruise = float(rng.uniform(0.60, 0.84))
+        u_apex = float(rng.uniform(0.42, 0.55))
+        r_peak = sign * float(rng.uniform(0.22, 0.30))
+        t_enter = float(rng.uniform(9.0, 14.0))
+        t_hold = float(rng.uniform(8.0, 11.5))
+        t_turn2 = t_enter + t_hold + float(rng.uniform(11.0, 16.0))
+        for i in range(n_steps):
+            t_s = ts[i]
+            env1 = _smoothstep_01((t_s - t_enter) / 2.2) * (1.0 - _smoothstep_01((t_s - (t_enter + t_hold)) / 2.2))
+            env2 = _smoothstep_01((t_s - t_turn2) / 2.5) * (1.0 - _smoothstep_01((t_s - (t_turn2 + 7.5)) / 2.5))
+            ramp = 0.30 + 0.70 * _smoothstep_01(t_s / 3.0)
+            v_d = (u_cruise - (u_cruise - u_apex) * max(env1, 0.6 * env2)) * ramp
+            r_d = r_peak * env1 - 0.65 * r_peak * env2
+            xs[i], ys[i], psis[i], vs[i], rs[i] = x, y, psi, v_d, r_d
+            psi_mid = psi + 0.5 * r_d * dt
+            x += v_d * math.cos(psi_mid) * dt
+            y += v_d * math.sin(psi_mid) * dt
+            psi += r_d * dt
+    elif family == 1:
+        # High-curvature alternating chicane slalom (|kappa| ~ 0.30..0.50)
+        u_base = float(rng.uniform(0.52, 0.74))
+        u_amp = float(rng.uniform(0.08, 0.16))
+        r_amp = sign * float(rng.uniform(0.20, 0.28))
+        period = float(rng.uniform(10.5, 14.5))
+        phase = float(rng.uniform(-0.3, 0.3))
+        for i in range(n_steps):
+            t_s = ts[i]
+            gate = _smoothstep_01((t_s - 2.5) / 2.5)
+            ramp = 0.30 + 0.70 * _smoothstep_01(t_s / 3.0)
+            osc = math.sin(2.0 * math.pi * (t_s - 2.5) / period + phase)
+            v_d = max(0.38, min(0.90, (u_base - u_amp * abs(osc)) * ramp))
+            r_d = gate * r_amp * osc
+            xs[i], ys[i], psis[i], vs[i], rs[i] = x, y, psi, v_d, r_d
+            psi_mid = psi + 0.5 * r_d * dt
+            x += v_d * math.cos(psi_mid) * dt
+            y += v_d * math.sin(psi_mid) * dt
+            psi += r_d * dt
+    else:
+        # Coupled rapid speed transitions + curvature reversals (directly hardens against ep_54 / E1)
+        levels = (0.42, 0.88, 0.45, 0.90, 0.42, 0.82, 0.44, 0.86, 0.45)
+        seg = float(rng.uniform(6.0, 7.5))
+        r_amp = sign * float(rng.uniform(0.16, 0.24))
+        phase = float(rng.uniform(-0.4, 0.4))
+        for i in range(n_steps):
+            t_s = ts[i]
+            blk = int(t_s // seg)
+            tau = t_s - blk * seg
+            v_prev = levels[max(0, blk - 1) % len(levels)]
+            v_curr = levels[blk % len(levels)]
+            v_d = (
+                v_prev + (v_curr - v_prev) * _smoothstep_01(tau / 1.4)
+                if blk > 0
+                else levels[0] * (0.4 + 0.6 * _smoothstep_01(t_s / 2.0))
+            )
+            gate = _smoothstep_01((t_s - 2.0) / 2.0)
+            r_d = gate * r_amp * math.sin(0.38 * t_s + phase)
+            xs[i], ys[i], psis[i], vs[i], rs[i] = x, y, psi, v_d, r_d
+            psi_mid = psi + 0.5 * r_d * dt
+            x += v_d * math.cos(psi_mid) * dt
+            y += v_d * math.sin(psi_mid) * dt
+            psi += r_d * dt
+
+    ss = np.concatenate([[0.0], np.cumsum(np.hypot(np.diff(xs), np.diff(ys)))])
+    kappas = np.divide(rs, np.maximum(np.abs(vs), 0.1))
+    return ReferenceTrajectory(
+        xs=xs, ys=ys, psis=psis, kappas=kappas, s=ss, v_ref=vs, r_ref=rs, t=ts,
+    )
 
 
 class RouteBFusionEnv(gym.Env):
@@ -1088,17 +1416,23 @@ class RouteBFusionEnv(gym.Env):
         hw_dr_max_actuator_lag_s: float = 0.14,
         hw_dr_thrust_scale_jitter: float = 0.06,
         hw_dr_strategy: str = "legacy",
-        # Tier-1 pure-training extensions (zero inference / C++ contract changes):
+        # Tier-1/2 extensions:
+        obs_version: str = "v4",
         privileged_critic: bool = False,
         executed_slew_smooth: bool = False,
         slew_track_weight: float = 0.02,
         reward_clip_min: float = -15.0,
         reward_clip_max: float = 15.0,
         use_3tier_reward_buckets: bool = False,
+        maneuver_seconds: float = 55.0,
+        high_curvature_prob: float = 0.0,
         # Multi-objective Pareto reward weights (analytically aligned to all 6 Gate-0 Oracle slices)
         cte_weight: float = 180.0,
+        psi_weight: float = 0.0,
         corridor_thresh_m: float = 0.25,
         corridor_hinge_weight: float = 120.0,
+        peak_thresh_m: float = 0.30,
+        peak_hinge_weight: float = 0.0,
         tv_weight: float = 0.04,
         jerk_weight: float = 0.06,
         energy_weight: float = 0.0015,
@@ -1113,7 +1447,11 @@ class RouteBFusionEnv(gym.Env):
             raise ValueError(f"Unknown mode: {mode!r}")
         if hw_dr_strategy not in HW_DR_STRATEGIES:
             raise ValueError(f"Unknown hw_dr_strategy: {hw_dr_strategy!r}")
+        if obs_version not in ("v4", "v5"):
+            raise ValueError(f"Unknown obs_version: {obs_version!r}")
         self.mode = mode
+        self.obs_version = str(obs_version)
+        self.actor_obs_dim = OBS_V5_DIM if self.obs_version == "v5" else OBS_V4_DIM
         self.weight_box = weight_box or WeightBoxConfig()
         self._parity = ACTION_PARITY_BY_MODE[mode]
         self._act_dim = int(self._parity.size)
@@ -1128,6 +1466,8 @@ class RouteBFusionEnv(gym.Env):
         self.reward_clip_min = float(reward_clip_min)
         self.reward_clip_max = float(reward_clip_max)
         self.use_3tier_reward_buckets = bool(use_3tier_reward_buckets)
+        self.maneuver_seconds = float(maneuver_seconds)
+        self.high_curvature_prob = float(high_curvature_prob)
 
         horizon_cfg = replace(
             DEFAULT_HORIZON_V9_CONFIG,
@@ -1151,6 +1491,7 @@ class RouteBFusionEnv(gym.Env):
             hw_dr_max_odom_delay_ticks=hw_dr_max_odom_delay_ticks,
             hw_dr_max_actuator_lag_s=hw_dr_max_actuator_lag_s,
             hw_dr_thrust_scale_jitter=hw_dr_thrust_scale_jitter,
+            maneuver_seconds=self.maneuver_seconds,
         )
         self._route_b_regime_map: dict[str, tuple[str, str]] = {
             "R0_clean": ("W0", "N0"),
@@ -1165,8 +1506,11 @@ class RouteBFusionEnv(gym.Env):
         self._eval_schedule = list(eval_schedule) if eval_schedule is not None else None
 
         self.cte_weight = float(cte_weight)
+        self.psi_weight = float(psi_weight)
         self.corridor_thresh_m = float(corridor_thresh_m)
         self.corridor_hinge_weight = float(corridor_hinge_weight)
+        self.peak_thresh_m = float(peak_thresh_m)
+        self.peak_hinge_weight = float(peak_hinge_weight)
         self.tv_weight = float(tv_weight)
         self.jerk_weight = float(jerk_weight)
         self.energy_weight = float(energy_weight)
@@ -1176,7 +1520,7 @@ class RouteBFusionEnv(gym.Env):
         self._regime_reward_offsets = dict(regime_reward_offsets or {})
         self._regime_reward_scales = dict(regime_reward_scales or {})
 
-        obs_dim = OBS_V4_PRIV_DIM if self.privileged_critic else OBS_V4_DIM
+        obs_dim = self.actor_obs_dim + (OBS_PRIV_DIM if self.privileged_critic else 0)
         self.observation_space = spaces.Box(
             low=-np.inf, high=np.inf, shape=(obs_dim,), dtype=np.float32,
         )
@@ -1330,7 +1674,7 @@ class RouteBFusionEnv(gym.Env):
         )
         return np.clip(priv, -20.0, 20.0)
 
-    def _compose_obs_v4(self, obs_v3: np.ndarray) -> np.ndarray:
+    def _compose_obs(self, obs_v3: np.ndarray) -> np.ndarray:
         inner = self._inner
         ref = inner._base.reference
         state6 = inner._target_state
@@ -1339,23 +1683,87 @@ class RouteBFusionEnv(gym.Env):
         )
         kappa_now = float(inner._obs_kappas[inner._obs_prog_idx])
         kappa_ahead = float(inner._kappa_preview[inner._obs_prog_idx])
-        extra16 = self._hist.compute_extra_16(
-            e_ct=e_ct,
-            e_lag=e_lag,
-            eff_weight_action=self._weight_state.eff_a,
-            kappa_now=kappa_now,
-            kappa_ahead=kappa_ahead,
-        )
-        obs72 = np.concatenate((np.asarray(obs_v3, dtype=np.float32), extra16), axis=0)
-        if obs72.shape != (OBS_V4_DIM,) or not np.all(np.isfinite(obs72)):
-            raise ValueError("ppo-obs-v4 contains invalid shape or non-finite values")
+        if self.obs_version == "v5":
+            extra = self._hist.compute_extra_24(
+                e_ct=e_ct,
+                e_lag=e_lag,
+                eff_weight_action=self._weight_state.eff_a,
+                kappa_now=kappa_now,
+                kappa_ahead=kappa_ahead,
+            )
+        else:
+            extra = self._hist.compute_extra_16(
+                e_ct=e_ct,
+                e_lag=e_lag,
+                eff_weight_action=self._weight_state.eff_a,
+                kappa_now=kappa_now,
+                kappa_ahead=kappa_ahead,
+            )
+        obs_actor = np.concatenate((np.asarray(obs_v3, dtype=np.float32), extra), axis=0)
+        if obs_actor.shape != (self.actor_obs_dim,) or not np.all(np.isfinite(obs_actor)):
+            raise ValueError(f"ppo-obs-{self.obs_version} contains invalid shape or non-finite values")
         if not self.privileged_critic:
-            return obs72
+            return obs_actor
         priv16 = self._compute_privileged_16()
-        out88 = np.concatenate((obs72, priv16), axis=0)
-        if out88.shape != (OBS_V4_PRIV_DIM,) or not np.all(np.isfinite(out88)):
+        out_priv = np.concatenate((obs_actor, priv16), axis=0)
+        if out_priv.shape != (self.actor_obs_dim + OBS_PRIV_DIM,) or not np.all(np.isfinite(out_priv)):
             raise ValueError("privileged obs contains invalid shape or non-finite values")
-        return out88
+        return out_priv
+
+    def _override_reference_and_reinit_tick0(self, ref: ReferenceTrajectory) -> np.ndarray:
+        """Replace base reference with a high-curvature training route and cleanly re-run tick-0."""
+        from ppo_proposal_node import reference_arcs_and_curvature
+        from probe_horizon_leverage_d0 import curvature_preview
+
+        inner = self._inner
+        base = inner._base
+        rng = self._strat_rng
+        base.reference = ref
+        x0 = float(ref.xs[0]) + float(rng.uniform(-base.init_pos_noise, base.init_pos_noise))
+        y0 = float(ref.ys[0]) + float(rng.uniform(-base.init_pos_noise, base.init_pos_noise))
+        psi0 = math.atan2(
+            math.sin(float(ref.psis[0]) + float(rng.uniform(-base.init_psi_noise, base.init_psi_noise))),
+            math.cos(float(ref.psis[0]) + float(rng.uniform(-base.init_psi_noise, base.init_psi_noise))),
+        )
+        u0 = float(ref.v_ref[0]) + float(rng.uniform(-base.init_vel_noise, base.init_vel_noise))
+        v0 = float(rng.uniform(-base.init_vel_noise, base.init_vel_noise))
+        r0 = float(rng.uniform(-base.init_vel_noise, base.init_vel_noise))
+        base.state = np.array([x0, y0, psi0, u0, v0, r0], dtype=np.float64)
+        base.step_count = 0
+        base.prog_idx = 0
+        base.traveled_s = 0.0
+        base._episode_max_ct = 0.0
+        base._last_e_ct = 0.0
+        base.prev_thrust = np.zeros(2, dtype=np.float64)
+        base._episode_step_limit = min(
+            base.max_steps, int(math.ceil(ref.total_time / base.dt)) + 25,
+        )
+        inner.controller.reset_warmstart()
+        inner._obs_arcs, inner._obs_kappas = reference_arcs_and_curvature(
+            ref.xs, ref.ys, ref.v_ref, ref.r_ref,
+        )
+        inner._kappa_preview = curvature_preview(np.column_stack([ref.xs, ref.ys, ref.psis]))
+        inner._obs_prog_idx = 0
+        inner._odom_history = deque(maxlen=inner._hw_odom_delay_ticks + 1)
+        if inner._hw_odom_delay_ticks > 0:
+            inner._odom_history.append(base.state.copy())
+        inner._hw_actuator_thrust = np.zeros(2, dtype=np.float64)
+        inner._x_obs = inner._observe_plant()
+        inner._target_state = inner.controller.predict_delayed_state(
+            inner._x_obs, inner._u_held, inner.dt,
+        )
+        obs_v3 = inner._build_obs(inner._target_state, inner._u_held)
+        # Re-run tick-0 causal free roll
+        base.state = inner._step_plant(inner._u_held, t0_s=0.0)
+        base.step_count += 1
+        base._update_progress()
+        e_ct_0, _ = base._ct_geometry()
+        base._last_e_ct = e_ct_0
+        base._episode_max_ct = max(base._episode_max_ct, abs(e_ct_0))
+        base.prev_thrust = inner._u_held.copy()
+        x_obs_1 = inner._observe_plant()
+        inner._pending_gp_transition = (inner._x_obs, inner._u_held.copy(), x_obs_1)
+        return obs_v3
 
     def reset(self, *, seed: int | None = None, options: dict[str, Any] | None = None):
         if seed is not None:
@@ -1371,6 +1779,17 @@ class RouteBFusionEnv(gym.Env):
                 self._inner._hw_tau_t_s,
                 self._inner._hw_thrust_scale,
             )
+
+        # Training-only high-curvature route augmentation (disjoint from eval/test schedules).
+        if (
+            self._eval_schedule is None
+            and self.high_curvature_prob > 0.0
+            and float(self._strat_rng.random()) < self.high_curvature_prob
+        ):
+            hc_ref = generate_high_curvature_train_reference(
+                self._strat_rng, seconds=self.maneuver_seconds, dt=self.dt,
+            )
+            obs_v3 = self._override_reference_and_reinit_tick0(hc_ref)
 
         eff_w = self._weight_state.reset()
         self._hist.reset()
@@ -1405,8 +1824,10 @@ class RouteBFusionEnv(gym.Env):
             e_ct=e_ct0,
             w_bu=w_bu0,
             w_bv=w_bv0,
+            eps0=self._inner.gp_trust.last_eps0,
+            w_br=float(self._inner.gp_trust.moment_r),
         )
-        obs_v4 = self._compose_obs_v4(obs_v3)
+        obs_out = self._compose_obs(obs_v3)
         info["q_ct"] = q_ct0
         info["q_psi"] = q_psi0
         info["rd"] = rd0
@@ -1414,7 +1835,7 @@ class RouteBFusionEnv(gym.Env):
         info["hw_dr_active"] = bool(self._inner._hw_active)
         info["hw_odom_delay_ticks"] = int(self._inner._hw_odom_delay_ticks)
         info["hw_tau_t_s"] = float(self._inner._hw_tau_t_s)
-        return obs_v4, info
+        return obs_out, info
 
     def step(self, action: np.ndarray):
         inner = self._inner
@@ -1513,8 +1934,10 @@ class RouteBFusionEnv(gym.Env):
             e_ct=e_ct_obs,
             w_bu=w_bu_n,
             w_bv=w_bv_n,
+            eps0=inner.gp_trust.last_eps0,
+            w_br=float(inner.gp_trust.moment_r),
         )
-        obs_v4_next = self._compose_obs_v4(obs_v3_next)
+        obs_next = self._compose_obs(obs_v3_next)
 
         # Step plant forward with u_next to evaluate the true causal transition caused by a_t.
         plant_tick = int(base.step_count)
@@ -1527,7 +1950,7 @@ class RouteBFusionEnv(gym.Env):
         inner._pending_gp_transition = (x_obs_curr, u_next.copy(), x_obs_after)
 
         u_applied = u_next
-        e_ct_true, _ = base._ct_geometry()
+        e_ct_true, psi_seg_true = base._ct_geometry()
         base._last_e_ct = e_ct_true
         base._episode_max_ct = max(base._episode_max_ct, abs(e_ct_true))
         terminated, truncated, reason = base._check_done()
@@ -1535,7 +1958,7 @@ class RouteBFusionEnv(gym.Env):
             terminated = True
             reason = "solver_failure"
 
-        # Multi-objective Pareto reward: CTE + progress - chattering (TV + Jerk) - energy - surge lag
+        # Multi-objective Pareto reward: CTE + heading + progress - chattering (TV + Jerk) - energy - surge lag
         du_step = u_applied - self._u_prev1
         ddu_step = du_step - (self._u_prev1 - self._u_prev2)
         tv_sq = float(0.5 * np.sum(np.square(du_step)))
@@ -1568,9 +1991,16 @@ class RouteBFusionEnv(gym.Env):
             + smooth_term
             + self.surge_lag_weight * (surge_lag * surge_lag)
         )
+        if self.psi_weight > 0.0:
+            # Smooth wrapped Z2-even heading error: 2*(1 - cos(e_psi)) == e_psi^2 + O(e_psi^4).
+            e_psi_true = float(base.state[2]) - float(psi_seg_true)
+            cost += self.psi_weight * (2.0 * (1.0 - math.cos(e_psi_true)))
         if self.corridor_hinge_weight > 0.0:
             excess = max(0.0, abs(e_ct_true) - self.corridor_thresh_m)
             cost += self.corridor_hinge_weight * (excess * excess)
+        if self.peak_hinge_weight > 0.0:
+            peak_excess = max(0.0, abs(e_ct_true) - self.peak_thresh_m)
+            cost += self.peak_hinge_weight * (peak_excess * peak_excess)
         reward = float(base.cost_params.reward_scale * (self.progress_weight * ds_prog - cost))
         if not solver_ok:
             reward -= 5.0
@@ -1619,7 +2049,7 @@ class RouteBFusionEnv(gym.Env):
             delta_n_m=float(horizon_act.delta_n_m),
             u_applied=u_applied.tolist(),
         )
-        return obs_v4_next, float(reward), terminated, truncated, info
+        return obs_next, float(reward), terminated, truncated, info
 
     def close(self) -> None:
         self._inner.close()

@@ -894,7 +894,9 @@ expected_worker_pid_=declare_parameter<int64_t>("worker_pid",0);
     p1_horizon::ReferenceCache horizon_ref_cache;
     uint64_t horizon_cache_task=0;
     int horizon_prog_idx=0;
-    p1_horizon::ObsV4HistoryBuffer horizon_obs_v4_hist(p1_horizon::kHistoryWindowTicks);
+    p1_horizon::ObsV4HistoryBuffer horizon_obs_v4_hist(
+        p1_horizon::kHistoryWindowTicks,
+        horizon_policy_ ? horizon_policy_->history_window_v5_ticks() : p1_horizon::kHistoryWindowV5Ticks);
     p1_horizon::WeightModulationState horizon_weight_state(
         horizon_policy_ ? horizon_policy_->weight_box() : p1_horizon::WeightBoxConfig{});
     auto horizon_cfg=horizon_policy_ ? horizon_policy_->horizon_config() : p1_horizon::HorizonShapingConfig{};
@@ -960,10 +962,17 @@ expected_worker_pid_=declare_parameter<int64_t>("worker_pid",0);
         const double kap_ahead=horizon_ref_cache.kappa_ahead[static_cast<std::size_t>(candidate_horizon_prog)];
         const int64_t t_h0=p1::monotonic_ns();
         if(horizon_policy_->is_route_b()){
-          const auto obs_72=p1_horizon::compose_observation_v4(
-              s.state, horizon_ref_cache, candidate_horizon_prog, prev_u,
-              *s.gp_trust_diag, gp_res0, candidate_v4_hist, candidate_weight_state.eff_a());
-          horizon_raw_act=horizon_policy_->predict_raw_action_dyn(obs_72);
+          Eigen::VectorXd obs_rb;
+          if(horizon_policy_->is_obs_v5()){
+            obs_rb=p1_horizon::compose_observation_v5(
+                s.state, horizon_ref_cache, candidate_horizon_prog, prev_u,
+                *s.gp_trust_diag, gp_res0, candidate_v4_hist, candidate_weight_state.eff_a());
+          }else{
+            obs_rb=p1_horizon::compose_observation_v4(
+                s.state, horizon_ref_cache, candidate_horizon_prog, prev_u,
+                *s.gp_trust_diag, gp_res0, candidate_v4_hist, candidate_weight_state.eff_a());
+          }
+          horizon_raw_act=horizon_policy_->predict_raw_action_dyn(obs_rb);
           horizon_act=horizon_policy_->step_route_b_action(
               horizon_raw_act, s.state, *s.gp_trust_diag, kap_ahead, candidate_weight_state);
         }else{
