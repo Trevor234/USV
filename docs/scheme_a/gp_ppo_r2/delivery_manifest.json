@@ -304,28 +304,28 @@
       "bytes": 3214,
       "role": "wp6_contract",
       "sha256": "18d3e698843c29d96a48cee1b1f632a43fac1948127a589823f6282528d4a836",
-      "source_path": "/home/trevor/usv_scheme_a_wt/research/scheme_a/src/usv_research_safety_cpp/model/contract_controlled_sim.json"
+      "source_path": "/home/trevor/scheme_a/worktrees/usv_scheme_a_wt/research/scheme_a/src/usv_research_safety_cpp/model/contract_controlled_sim.json"
     },
     {
       "bundle_relpath": "wp6_gp_nmpc/contracts/contract_shipboard_dry_run.json",
       "bytes": 2111,
       "role": "wp6_contract",
       "sha256": "84dd01509d17d91599fe75c14e66ff351582eaab75c0b946076f8610e8712e9d",
-      "source_path": "/home/trevor/usv_scheme_a_wt/research/scheme_a/src/usv_research_safety_cpp/model/contract_shipboard_dry_run.json"
+      "source_path": "/home/trevor/scheme_a/worktrees/usv_scheme_a_wt/research/scheme_a/src/usv_research_safety_cpp/model/contract_shipboard_dry_run.json"
     },
     {
       "bundle_relpath": "wp6_gp_nmpc/contracts/research_model_plan.json",
       "bytes": 448,
       "role": "wp6_contract",
       "sha256": "63a1696dd7f597670642b67ea4f143910af5111effddb3ce923e56a5dd9e52f9",
-      "source_path": "/home/trevor/usv_scheme_a_wt/research/scheme_a/src/usv_research_safety_cpp/model/research_model_plan.json"
+      "source_path": "/home/trevor/scheme_a/worktrees/usv_scheme_a_wt/research/scheme_a/src/usv_research_safety_cpp/model/research_model_plan.json"
     },
     {
       "bundle_relpath": "wp6_gp_nmpc/contracts/arm64_calibration_evidence.json",
       "bytes": 6300,
       "role": "wp6_contract",
       "sha256": "f46fa7cd37ecc31fdbc16a9b21eb58cf95601d8761e010a53327e10264dfd1b2",
-      "source_path": "/home/trevor/usv_scheme_a_wt/research/scheme_a/src/usv_research_safety_cpp/model/arm64_calibration_evidence.json"
+      "source_path": "/home/trevor/scheme_a/worktrees/usv_scheme_a_wt/research/scheme_a/src/usv_research_safety_cpp/model/arm64_calibration_evidence.json"
     },
     {
       "bundle_relpath": "wp7_fusion/selected_configuration.json",
@@ -509,42 +509,42 @@
       "bytes": 2223624,
       "kind": "file",
       "label": "bin_p1_x86_plant",
-      "path": "/home/trevor/usv_scheme_a_wt/install/scheme_a/usv_research_safety_cpp/lib/usv_research_safety_cpp/p1_x86_plant",
+      "path": "/home/trevor/scheme_a/worktrees/usv_scheme_a_wt/install/scheme_a/usv_research_safety_cpp/lib/usv_research_safety_cpp/p1_x86_plant",
       "sha256": "70c25957d9e230dff8982a8f34e293e22a87148791b99073651a96a8c3dbab7a"
     },
     {
       "bytes": 2159904,
       "kind": "file",
       "label": "bin_p1_solver_worker",
-      "path": "/home/trevor/usv_scheme_a_wt/install/scheme_a/usv_research_safety_cpp/lib/usv_research_safety_cpp/p1_solver_worker",
+      "path": "/home/trevor/scheme_a/worktrees/usv_scheme_a_wt/install/scheme_a/usv_research_safety_cpp/lib/usv_research_safety_cpp/p1_solver_worker",
       "sha256": "9196b33a3c2c74aa450bae8ccbcb1780cdd36df1ca5f71f2d151550fa82b9bab"
     },
     {
       "bytes": 9089088,
       "kind": "file",
       "label": "bin_p1_regulator",
-      "path": "/home/trevor/usv_scheme_a_wt/install/scheme_a/usv_research_safety_cpp/lib/usv_research_safety_cpp/p1_regulator",
+      "path": "/home/trevor/scheme_a/worktrees/usv_scheme_a_wt/install/scheme_a/usv_research_safety_cpp/lib/usv_research_safety_cpp/p1_regulator",
       "sha256": "4c2a51a0be9538d5e2076362133a7685d79f4acdce0b1f790d081ee616da1a08"
     },
     {
       "bytes": 293552,
       "kind": "file",
       "label": "bin_p1_gp_eval_cli",
-      "path": "/home/trevor/usv_scheme_a_wt/install/scheme_a/usv_research_safety_cpp/lib/usv_research_safety_cpp/p1_gp_eval_cli",
+      "path": "/home/trevor/scheme_a/worktrees/usv_scheme_a_wt/install/scheme_a/usv_research_safety_cpp/lib/usv_research_safety_cpp/p1_gp_eval_cli",
       "sha256": "5c043f176de63eb7702860d42310828fe58d3f3a70a3ab7a7f57bfaf6937ce55"
     },
     {
       "bytes": 423008,
       "kind": "file",
       "label": "bin_p1_contract_validate",
-      "path": "/home/trevor/usv_scheme_a_wt/install/scheme_a/usv_research_safety_cpp/lib/usv_research_safety_cpp/p1_contract_validate",
+      "path": "/home/trevor/scheme_a/worktrees/usv_scheme_a_wt/install/scheme_a/usv_research_safety_cpp/lib/usv_research_safety_cpp/p1_contract_validate",
       "sha256": "986a0316cfeced86bec318ed674104a6d197c089abe733b0eea50ac1690e709a"
     },
     {
       "bytes": 376624,
       "kind": "file",
       "label": "lib_usv_acados_backend",
-      "path": "/home/trevor/usv_scheme_a_wt/install/scheme_a/usv_acados/lib/libusv_acados_backend.so.0.1.0",
+      "path": "/home/trevor/scheme_a/worktrees/usv_scheme_a_wt/install/scheme_a/usv_acados/lib/libusv_acados_backend.so.0.1.0",
       "sha256": "38f1b2f459b9760b8cc27461c437bd98b2dbefddc24add133655c6c7b93f51e7"
     },
     {
@@ -559,11 +559,11 @@
     }
   ],
   "replay_commands": {
-    "build_scheme_a": "cd /home/trevor/usv_scheme_a_wt && PATH=/usr/local/bin:/usr/bin:/bin colcon --log-base log/scheme_a build --base-paths research/scheme_a/src src/usv_bringup --build-base build/scheme_a --install-base install/scheme_a --cmake-args -DPython3_EXECUTABLE=/usr/bin/python3 -DCMAKE_BUILD_TYPE=Release -DUSV_RESEARCH_TEST_SEAMS=OFF -DBUILD_TESTING=ON",
-    "wp6_closed_loop_regression": "cd /home/trevor/usv_scheme_a_wt && source install/scheme_a/setup.bash && PYTHONPATH=research/scheme_a/learning:$PYTHONPATH /usr/bin/python3 research/scheme_a/learning/verify_wp6_gp_nmpc.py --out /home/trevor/MPC/03_方案A_研发全周期产物库/08_后续研发与新批次产物/scheme_A_gp_ppo_20261118_work/gp_nmpc_regression_r6 --source-hashes /home/trevor/MPC/03_方案A_研发全周期产物库/08_后续研发与新批次产物/scheme_A_gp_ppo_20261118_work/meta/source_hashes.json --align-tick-phase --base-domain-id 31",
-    "wp7_fusion_evaluation": "cd /home/trevor/usv_scheme_a_wt && source install/scheme_a/setup.bash && PYTHONPATH=research/scheme_a/learning:$PYTHONPATH /usr/bin/python3 research/scheme_a/learning/eval_r5_fusion.py --out /home/trevor/MPC/03_方案A_研发全周期产物库/08_后续研发与新批次产物/scheme_A_gp_ppo_20261118_work/fusion_eval --source-hashes /home/trevor/MPC/03_方案A_研发全周期产物库/08_后续研发与新批次产物/scheme_A_gp_ppo_20261118_work/meta/source_hashes.json",
-    "wp8_delivery_and_b2_dry_run": "cd /home/trevor/usv_scheme_a_wt && source install/scheme_a/setup.bash && PYTHONPATH=research/scheme_a/learning:$PYTHONPATH /usr/bin/python3 research/scheme_a/learning/verify_wp8_delivery.py --skip-arm64-probe"
+    "build_scheme_a": "cd /home/trevor/scheme_a/worktrees/usv_scheme_a_wt && PATH=/usr/local/bin:/usr/bin:/bin colcon --log-base log/scheme_a build --base-paths research/scheme_a/src src/usv_bringup --build-base build/scheme_a --install-base install/scheme_a --cmake-args -DPython3_EXECUTABLE=/usr/bin/python3 -DCMAKE_BUILD_TYPE=Release -DUSV_RESEARCH_TEST_SEAMS=OFF -DBUILD_TESTING=ON",
+    "wp6_closed_loop_regression": "cd /home/trevor/scheme_a/worktrees/usv_scheme_a_wt && source install/scheme_a/setup.bash && PYTHONPATH=research/scheme_a/learning:$PYTHONPATH /usr/bin/python3 research/scheme_a/learning/verify_wp6_gp_nmpc.py --out /home/trevor/MPC/03_方案A_研发全周期产物库/08_后续研发与新批次产物/scheme_A_gp_ppo_20261118_work/gp_nmpc_regression_r6 --source-hashes /home/trevor/MPC/03_方案A_研发全周期产物库/08_后续研发与新批次产物/scheme_A_gp_ppo_20261118_work/meta/source_hashes.json --align-tick-phase --base-domain-id 31",
+    "wp7_fusion_evaluation": "cd /home/trevor/scheme_a/worktrees/usv_scheme_a_wt && source install/scheme_a/setup.bash && PYTHONPATH=research/scheme_a/learning:$PYTHONPATH /usr/bin/python3 research/scheme_a/learning/eval_r5_fusion.py --out /home/trevor/MPC/03_方案A_研发全周期产物库/08_后续研发与新批次产物/scheme_A_gp_ppo_20261118_work/fusion_eval --source-hashes /home/trevor/MPC/03_方案A_研发全周期产物库/08_后续研发与新批次产物/scheme_A_gp_ppo_20261118_work/meta/source_hashes.json",
+    "wp8_delivery_and_b2_dry_run": "cd /home/trevor/scheme_a/worktrees/usv_scheme_a_wt && source install/scheme_a/setup.bash && PYTHONPATH=research/scheme_a/learning:$PYTHONPATH /usr/bin/python3 research/scheme_a/learning/verify_wp8_delivery.py --skip-arm64-probe"
   },
   "schema": "scheme-a-gp-ppo-delivery-manifest-v1",
-  "worktree": "/home/trevor/usv_scheme_a_wt"
+  "worktree": "/home/trevor/scheme_a/worktrees/usv_scheme_a_wt"
 }
