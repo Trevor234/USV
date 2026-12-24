@@ -1,7 +1,7 @@
 # Scheme A GP-NMPC + PPO Delivery Bundle (`scheme_A_gp_ppo_20261118_r2`)
 
 - Created UTC: `2026-11-19T07:12:39.382328+00:00`
-- Worktree: `/home/trevor/usv_scheme_a_wt` (`USV_RESEARCH_TEST_SEAMS=OFF`)
+- Worktree: `/home/trevor/scheme_a/worktrees/usv_scheme_a_wt` (`USV_RESEARCH_TEST_SEAMS=OFF`)
 - Selected Pooled GP Snapshot: `/home/trevor/MPC/03_方案A_研发全周期产物库/08_后续研发与新批次产物/scheme_A_gp_ppo_20261118_work/gp_models/pooled/gp_snapshot.json` (`sha256=0458ff42752f45838b2c5c1f866533027d450a13ee7da087ea26378ea8f7578e`)
 - Frozen PPO ONNX (`v5/s4_dr`): `/home/trevor/USV/artifacts/rl_models/v5/s4_dr/policy_physical_n.onnx` (`sha256=ff60e0f70a142dc0c76ac0e1b8e1d113bcff892d7999fad9ef41cf5a83147278`)
 - Calibrated `lambda_pi`: `0.0005` (overall best on calibration split: `0.0`)

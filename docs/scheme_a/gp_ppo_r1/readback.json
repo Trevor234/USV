@@ -391,37 +391,37 @@
       "exists": true,
       "label": "bin_p1_x86_plant",
       "match": true,
-      "path": "/home/trevor/usv_scheme_a_wt/install/scheme_a/usv_research_safety_cpp/lib/usv_research_safety_cpp/p1_x86_plant"
+      "path": "/home/trevor/scheme_a/worktrees/usv_scheme_a_wt/install/scheme_a/usv_research_safety_cpp/lib/usv_research_safety_cpp/p1_x86_plant"
     },
     {
       "exists": true,
       "label": "bin_p1_solver_worker",
       "match": true,
-      "path": "/home/trevor/usv_scheme_a_wt/install/scheme_a/usv_research_safety_cpp/lib/usv_research_safety_cpp/p1_solver_worker"
+      "path": "/home/trevor/scheme_a/worktrees/usv_scheme_a_wt/install/scheme_a/usv_research_safety_cpp/lib/usv_research_safety_cpp/p1_solver_worker"
     },
     {
       "exists": true,
       "label": "bin_p1_regulator",
       "match": true,
-      "path": "/home/trevor/usv_scheme_a_wt/install/scheme_a/usv_research_safety_cpp/lib/usv_research_safety_cpp/p1_regulator"
+      "path": "/home/trevor/scheme_a/worktrees/usv_scheme_a_wt/install/scheme_a/usv_research_safety_cpp/lib/usv_research_safety_cpp/p1_regulator"
     },
     {
       "exists": true,
       "label": "bin_p1_gp_eval_cli",
       "match": true,
-      "path": "/home/trevor/usv_scheme_a_wt/install/scheme_a/usv_research_safety_cpp/lib/usv_research_safety_cpp/p1_gp_eval_cli"
+      "path": "/home/trevor/scheme_a/worktrees/usv_scheme_a_wt/install/scheme_a/usv_research_safety_cpp/lib/usv_research_safety_cpp/p1_gp_eval_cli"
     },
     {
       "exists": true,
       "label": "bin_p1_contract_validate",
       "match": true,
-      "path": "/home/trevor/usv_scheme_a_wt/install/scheme_a/usv_research_safety_cpp/lib/usv_research_safety_cpp/p1_contract_validate"
+      "path": "/home/trevor/scheme_a/worktrees/usv_scheme_a_wt/install/scheme_a/usv_research_safety_cpp/lib/usv_research_safety_cpp/p1_contract_validate"
     },
     {
       "exists": true,
       "label": "lib_usv_acados_backend",
       "match": true,
-      "path": "/home/trevor/usv_scheme_a_wt/install/scheme_a/usv_acados/lib/libusv_acados_backend.so.0.1.0"
+      "path": "/home/trevor/scheme_a/worktrees/usv_scheme_a_wt/install/scheme_a/usv_acados/lib/libusv_acados_backend.so.0.1.0"
     },
     {
       "exists": true,
