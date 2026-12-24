@@ -240,28 +240,28 @@
       "bytes": 3214,
       "role": "wp6_contract",
       "sha256": "18d3e698843c29d96a48cee1b1f632a43fac1948127a589823f6282528d4a836",
-      "source_path": "/home/trevor/usv_scheme_a_wt/research/scheme_a/src/usv_research_safety_cpp/model/contract_controlled_sim.json"
+      "source_path": "/home/trevor/scheme_a/worktrees/usv_scheme_a_wt/research/scheme_a/src/usv_research_safety_cpp/model/contract_controlled_sim.json"
     },
     {
       "bundle_relpath": "wp6_gp_nmpc/contracts/contract_shipboard_dry_run.json",
       "bytes": 2111,
       "role": "wp6_contract",
       "sha256": "84dd01509d17d91599fe75c14e66ff351582eaab75c0b946076f8610e8712e9d",
-      "source_path": "/home/trevor/usv_scheme_a_wt/research/scheme_a/src/usv_research_safety_cpp/model/contract_shipboard_dry_run.json"
+      "source_path": "/home/trevor/scheme_a/worktrees/usv_scheme_a_wt/research/scheme_a/src/usv_research_safety_cpp/model/contract_shipboard_dry_run.json"
     },
     {
       "bundle_relpath": "wp6_gp_nmpc/contracts/research_model_plan.json",
       "bytes": 448,
       "role": "wp6_contract",
       "sha256": "63a1696dd7f597670642b67ea4f143910af5111effddb3ce923e56a5dd9e52f9",
-      "source_path": "/home/trevor/usv_scheme_a_wt/research/scheme_a/src/usv_research_safety_cpp/model/research_model_plan.json"
+      "source_path": "/home/trevor/scheme_a/worktrees/usv_scheme_a_wt/research/scheme_a/src/usv_research_safety_cpp/model/research_model_plan.json"
     },
     {
       "bundle_relpath": "wp6_gp_nmpc/contracts/arm64_calibration_evidence.json",
       "bytes": 6300,
       "role": "wp6_contract",
       "sha256": "f46fa7cd37ecc31fdbc16a9b21eb58cf95601d8761e010a53327e10264dfd1b2",
-      "source_path": "/home/trevor/usv_scheme_a_wt/research/scheme_a/src/usv_research_safety_cpp/model/arm64_calibration_evidence.json"
+      "source_path": "/home/trevor/scheme_a/worktrees/usv_scheme_a_wt/research/scheme_a/src/usv_research_safety_cpp/model/arm64_calibration_evidence.json"
     },
     {
       "bundle_relpath": "wp7_fusion/selected_configuration.json",
@@ -410,42 +410,42 @@
       "bytes": 12224320,
       "kind": "file",
       "label": "bin_p1_x86_plant",
-      "path": "/home/trevor/usv_scheme_a_wt/install/scheme_a/usv_research_safety_cpp/lib/usv_research_safety_cpp/p1_x86_plant",
+      "path": "/home/trevor/scheme_a/worktrees/usv_scheme_a_wt/install/scheme_a/usv_research_safety_cpp/lib/usv_research_safety_cpp/p1_x86_plant",
       "sha256": "935703a1aa1607d20e2042f762d0fb7fd99fecfd93fa7d043bc530fe4ede9ab7"
     },
     {
       "bytes": 11005096,
       "kind": "file",
       "label": "bin_p1_solver_worker",
-      "path": "/home/trevor/usv_scheme_a_wt/install/scheme_a/usv_research_safety_cpp/lib/usv_research_safety_cpp/p1_solver_worker",
+      "path": "/home/trevor/scheme_a/worktrees/usv_scheme_a_wt/install/scheme_a/usv_research_safety_cpp/lib/usv_research_safety_cpp/p1_solver_worker",
       "sha256": "60744a3e0a255e4af71deac2a8a8af36112098c45f1372e015c4e732a42073f4"
     },
     {
       "bytes": 48294000,
       "kind": "file",
       "label": "bin_p1_regulator",
-      "path": "/home/trevor/usv_scheme_a_wt/install/scheme_a/usv_research_safety_cpp/lib/usv_research_safety_cpp/p1_regulator",
+      "path": "/home/trevor/scheme_a/worktrees/usv_scheme_a_wt/install/scheme_a/usv_research_safety_cpp/lib/usv_research_safety_cpp/p1_regulator",
       "sha256": "d0f01dec6876e0ab93f435247fd312ebda21b76e5e5af0dd615d9e0ff28ea8d3"
     },
     {
       "bytes": 1004192,
       "kind": "file",
       "label": "bin_p1_gp_eval_cli",
-      "path": "/home/trevor/usv_scheme_a_wt/install/scheme_a/usv_research_safety_cpp/lib/usv_research_safety_cpp/p1_gp_eval_cli",
+      "path": "/home/trevor/scheme_a/worktrees/usv_scheme_a_wt/install/scheme_a/usv_research_safety_cpp/lib/usv_research_safety_cpp/p1_gp_eval_cli",
       "sha256": "f3d02385136b4f3778226a831e716055c73518c658906bf6bdbf331c8f56c460"
     },
     {
       "bytes": 1490416,
       "kind": "file",
       "label": "bin_p1_contract_validate",
-      "path": "/home/trevor/usv_scheme_a_wt/install/scheme_a/usv_research_safety_cpp/lib/usv_research_safety_cpp/p1_contract_validate",
+      "path": "/home/trevor/scheme_a/worktrees/usv_scheme_a_wt/install/scheme_a/usv_research_safety_cpp/lib/usv_research_safety_cpp/p1_contract_validate",
       "sha256": "ba7e56e65c65dcba1769a25d0d7dfcec040ff8308f633113494496c59cb8e68b"
     },
     {
       "bytes": 376624,
       "kind": "file",
       "label": "lib_usv_acados_backend",
-      "path": "/home/trevor/usv_scheme_a_wt/install/scheme_a/usv_acados/lib/libusv_acados_backend.so.0.1.0",
+      "path": "/home/trevor/scheme_a/worktrees/usv_scheme_a_wt/install/scheme_a/usv_acados/lib/libusv_acados_backend.so.0.1.0",
       "sha256": "38f1b2f459b9760b8cc27461c437bd98b2dbefddc24add133655c6c7b93f51e7"
     },
     {
@@ -460,11 +460,11 @@
     }
   ],
   "replay_commands": {
-    "build_scheme_a": "cd /home/trevor/usv_scheme_a_wt && PATH=/usr/local/bin:/usr/bin:/bin colcon --log-base log/scheme_a build --base-paths research/scheme_a/src src/usv_bringup --build-base build/scheme_a --install-base install/scheme_a --cmake-args -DPython3_EXECUTABLE=/usr/bin/python3 -DUSV_RESEARCH_TEST_SEAMS=OFF -DBUILD_TESTING=ON",
-    "wp6_closed_loop_regression": "cd /home/trevor/usv_scheme_a_wt && source install/scheme_a/setup.bash && PYTHONPATH=research/scheme_a/learning:$PYTHONPATH /usr/bin/python3 research/scheme_a/learning/verify_wp6_gp_nmpc.py --reuse-existing --base-domain-id 31",
-    "wp7_fusion_evaluation": "cd /home/trevor/usv_scheme_a_wt && source install/scheme_a/setup.bash && PYTHONPATH=research/scheme_a/learning:$PYTHONPATH /usr/bin/python3 research/scheme_a/learning/eval_fusion_arms.py --stage all --workers 1 --base-domain-id 30",
-    "wp8_delivery_and_b2_dry_run": "cd /home/trevor/usv_scheme_a_wt && source install/scheme_a/setup.bash && PYTHONPATH=research/scheme_a/learning:$PYTHONPATH /usr/bin/python3 research/scheme_a/learning/verify_wp8_delivery.py"
+    "build_scheme_a": "cd /home/trevor/scheme_a/worktrees/usv_scheme_a_wt && PATH=/usr/local/bin:/usr/bin:/bin colcon --log-base log/scheme_a build --base-paths research/scheme_a/src src/usv_bringup --build-base build/scheme_a --install-base install/scheme_a --cmake-args -DPython3_EXECUTABLE=/usr/bin/python3 -DUSV_RESEARCH_TEST_SEAMS=OFF -DBUILD_TESTING=ON",
+    "wp6_closed_loop_regression": "cd /home/trevor/scheme_a/worktrees/usv_scheme_a_wt && source install/scheme_a/setup.bash && PYTHONPATH=research/scheme_a/learning:$PYTHONPATH /usr/bin/python3 research/scheme_a/learning/verify_wp6_gp_nmpc.py --reuse-existing --base-domain-id 31",
+    "wp7_fusion_evaluation": "cd /home/trevor/scheme_a/worktrees/usv_scheme_a_wt && source install/scheme_a/setup.bash && PYTHONPATH=research/scheme_a/learning:$PYTHONPATH /usr/bin/python3 research/scheme_a/learning/eval_fusion_arms.py --stage all --workers 1 --base-domain-id 30",
+    "wp8_delivery_and_b2_dry_run": "cd /home/trevor/scheme_a/worktrees/usv_scheme_a_wt && source install/scheme_a/setup.bash && PYTHONPATH=research/scheme_a/learning:$PYTHONPATH /usr/bin/python3 research/scheme_a/learning/verify_wp8_delivery.py"
   },
   "schema": "scheme-a-gp-ppo-delivery-manifest-v1",
-  "worktree": "/home/trevor/usv_scheme_a_wt"
+  "worktree": "/home/trevor/scheme_a/worktrees/usv_scheme_a_wt"
 }
