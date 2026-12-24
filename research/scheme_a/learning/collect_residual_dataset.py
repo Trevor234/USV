@@ -15,7 +15,7 @@ from typing import Any
 from dataset_builder import HYDRO_KEYS, HydroParams, build_dataset
 
 
-WORKTREE_ROOT = Path("/home/trevor/usv_scheme_a_wt")
+WORKTREE_ROOT = Path("/home/trevor/scheme_a/worktrees/usv_scheme_a_wt")
 DEFAULT_INSTALL_ROOT = WORKTREE_ROOT / "install/scheme_a/usv_research_safety_cpp/lib/usv_research_safety_cpp"
 DEFAULT_CONTRACT = WORKTREE_ROOT / "research/scheme_a/src/usv_research_safety_cpp/model/contract_controlled_sim.json"
 DEFAULT_PLAN = WORKTREE_ROOT / "research/scheme_a/src/usv_research_safety_cpp/model/research_model_plan.json"

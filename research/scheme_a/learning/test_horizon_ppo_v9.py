@@ -103,7 +103,7 @@ def test_horizon_fusion_env_2a_default_native_solver_in_subprocess():
 
 def test_horizon_fusion_env_rejects_real_legacy_solver_on_init():
     legacy_lib = Path(
-        "/home/trevor/usv_scheme_a_wt/install/scheme_a/usv_acados/lib/libusv_acados_backend.so"
+        "/home/trevor/scheme_a/worktrees/usv_scheme_a_wt/install/scheme_a/usv_acados/lib/libusv_acados_backend.so"
     )
     if not legacy_lib.is_file():
         pytest.skip(f"Legacy solver unavailable at {legacy_lib}")
