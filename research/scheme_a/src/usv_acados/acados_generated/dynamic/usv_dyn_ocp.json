@@ -13,12 +13,12 @@
             "qpoases": ""
         },
         "acados_version": "d9d0ba2",
-        "code_export_directory": "/home/trevor/usv_scheme_a_v9_fix_wt/research/scheme_a/src/usv_acados/acados_generated/dynamic",
+        "code_export_directory": "/home/trevor/scheme_a/worktrees/usv_scheme_a_v10_routeb_wt/research/scheme_a/src/usv_acados/acados_generated/dynamic",
         "cython_include_dirs": [
             "/usr/lib/python3/dist-packages/numpy/core/include",
             "/usr/include/python3.12"
         ],
-        "json_file": "/home/trevor/usv_scheme_a_v9_fix_wt/research/scheme_a/src/usv_acados/acados_generated/dynamic/usv_dyn_ocp.json",
+        "json_file": "/home/trevor/scheme_a/worktrees/usv_scheme_a_v10_routeb_wt/research/scheme_a/src/usv_acados/acados_generated/dynamic/usv_dyn_ocp.json",
         "os": "unix",
         "shared_lib_ext": ".so"
     },
@@ -759,7 +759,7 @@
         "usv_dyn_nmpc_cost/usv_dyn_nmpc_cost_y_e_hess.c",
         "./usv_dyn_nmpc_p_global_precompute_fun.c"
     ],
-    "hash": "d59ea89d39b19af4526bdfb22532bf88",
+    "hash": "bef7ef7fa78da2c9e994dbd877d7f6af",
     "model": {
         "con_h_expr": "SX([(u_0-x_6), (u_1-x_7)])",
         "con_h_expr_0": "SX([(u_0-x_6), (u_1-x_7)])",
