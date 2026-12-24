@@ -13,12 +13,12 @@
             "qpoases": ""
         },
         "acados_version": "d9d0ba2",
-        "code_export_directory": "/home/trevor/USV/usv_mpc_ws/src/usv_acados/acados_generated/kinematic",
+        "code_export_directory": "/home/trevor/scheme_a/worktrees/usv_scheme_a_v9_fix_wt/research/scheme_a/src/usv_acados/acados_generated/kinematic",
         "cython_include_dirs": [
             "/usr/lib/python3/dist-packages/numpy/core/include",
             "/usr/include/python3.12"
         ],
-        "json_file": "/home/trevor/USV/usv_mpc_ws/src/usv_acados/acados_generated/kinematic/usv_kin_ocp.json",
+        "json_file": "/home/trevor/scheme_a/worktrees/usv_scheme_a_v9_fix_wt/research/scheme_a/src/usv_acados/acados_generated/kinematic/usv_kin_ocp.json",
         "os": "unix",
         "shared_lib_ext": ".so"
     },
@@ -406,7 +406,7 @@
         "usv_kin_mpc_cost/usv_kin_mpc_cost_y_e_hess.c",
         "./usv_kin_mpc_p_global_precompute_fun.c"
     ],
-    "hash": "ad00b6b981594775c0dc07627e506538",
+    "hash": "c7ca45801646377944daad42f9ce3a50",
     "model": {
         "con_h_expr": "SX([(u_0-x_5), (u_1-x_6)])",
         "con_h_expr_0": "SX([(u_0-x_5), (u_1-x_6)])",
