@@ -116,7 +116,7 @@ CONDITIONS = {
 def output_dir(path):
     """Resolve red lines even when the caller uses an alias to an archive."""
     path = Path(path).resolve()
-    if (path.is_relative_to(Path('/home/trevor/usv_scheme_a_wt').resolve())
+    if (path.is_relative_to(Path('/home/trevor/scheme_a/worktrees/usv_scheme_a_wt').resolve())
             or any(re.fullmatch(r'wo_0[0-8](?:_.*)?', part) for part in path.parts)
             or any(part in ('scheme_A_oe_paper_v8_adaptive_gp_nmpc_work',
                             'scheme_A_oe_paper_v9_horizon_ppo_work') for part in path.parts)):

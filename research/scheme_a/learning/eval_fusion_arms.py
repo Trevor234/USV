@@ -22,7 +22,7 @@ from gp_model import MultiChannelSparseGP
 from ppo_proposal_node import GATE_DEFAULTS, gate_cli_args
 
 
-WORKTREE = Path("/home/trevor/usv_scheme_a_wt")
+WORKTREE = Path("/home/trevor/scheme_a/worktrees/usv_scheme_a_wt")
 INSTALL_ROOT = WORKTREE / "install/scheme_a/usv_research_safety_cpp/lib/usv_research_safety_cpp"
 RUNNER = WORKTREE / "research/scheme_a/src/usv_research_safety_cpp/scripts/run_scheme_a_closed_loop.py"
 CONTRACT = WORKTREE / "research/scheme_a/src/usv_research_safety_cpp/model/contract_controlled_sim.json"

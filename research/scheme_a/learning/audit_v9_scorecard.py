@@ -71,7 +71,7 @@ def case_key(row: dict) -> CaseKey:
 
 def prepare_output_dir(path: Path, *, protect_frozen_work_orders: bool = False) -> Path:
     out = path.resolve()
-    protected = (V9_ARCHIVE, V8_ARCHIVE, Path("/home/trevor/usv_scheme_a_wt"))
+    protected = (V9_ARCHIVE, V8_ARCHIVE, Path("/home/trevor/scheme_a/worktrees/usv_scheme_a_wt"))
     if (any(out.is_relative_to(root.resolve()) for root in protected)
             or (protect_frozen_work_orders and any(re.fullmatch(r"wo_0[0-7](?:_.*)?", part) for part in out.parts))):
         raise ValueError(f"Output directory is inside a sealed archive: {out}")

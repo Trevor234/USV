@@ -255,7 +255,7 @@ def main(argv: list[str] | None = None) -> int:
 
     # Generate Python-vs-C++ gp_numeric_parity.json artifact against real trained snapshot.
     cli_path = Path(
-        "/home/trevor/usv_scheme_a_wt/install/scheme_a/usv_research_safety_cpp/"
+        "/home/trevor/scheme_a/worktrees/usv_scheme_a_wt/install/scheme_a/usv_research_safety_cpp/"
         "lib/usv_research_safety_cpp/p1_gp_eval_cli"
     )
     snap_path = models_dir / "gp_snapshot.json"

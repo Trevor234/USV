@@ -554,7 +554,7 @@ def train_seed(
         solver_lib=solver_lib,
     )
     root = ((out_root or DEFAULT_OUT_ROOT) / f"{run_prefix}_s{seed}").resolve()
-    if root.is_relative_to(WORKDIR_D.resolve()) or root.is_relative_to(Path("/home/trevor/usv_scheme_a_wt").resolve()):
+    if root.is_relative_to(WORKDIR_D.resolve()) or root.is_relative_to(Path("/home/trevor/scheme_a/worktrees/usv_scheme_a_wt").resolve()):
         raise ValueError(f"training output must be outside read-only directories: {root}")
     best_dir = root / "best"
     best_cte_dir = root / "best_cte"

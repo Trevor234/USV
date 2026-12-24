@@ -162,7 +162,7 @@ def main():
     parser.add_argument("--parallel", type=int, choices=(1, 2), default=1)
     args = parser.parse_args()
     out = wo.score.prepare_output_dir(args.out)
-    if out.is_relative_to(Path("/home/trevor/usv_scheme_a_wt")):
+    if out.is_relative_to(Path("/home/trevor/scheme_a/worktrees/usv_scheme_a_wt")):
         raise ValueError(f"Output is inside the protected worktree: {out}")
     if os.environ.get("ROS_DISTRO") != "jazzy" or Path(audit.DEFAULT_LIB_PATH) != wo.ab.DEFAULT_LIB:
         raise ValueError("Source the worktree's Jazzy overlay and set USV_ACADOS_LIB")

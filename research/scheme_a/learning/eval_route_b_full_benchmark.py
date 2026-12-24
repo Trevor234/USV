@@ -82,7 +82,7 @@ DEFAULT_OUT = Path(
     "/home/trevor/MPC/03_方案A_研发全周期产物库/08_后续研发与新批次产物/scheme_A_v10_route_b_work/phase5_full_benchmarks"
 )
 V9_FIX_S101_SNAPSHOT = Path(
-    "/home/trevor/usv_scheme_a_v9_fix_wt/build/rl_models_v9_fix/v9_fix_ws_s101/final/horizon_policy.json"
+    "/home/trevor/scheme_a/worktrees/usv_scheme_a_v9_fix_wt/build/rl_models_v9_fix/v9_fix_ws_s101/final/horizon_policy.json"
 )
 ROUTE_B_MODEL_ROOT = WORKTREE / "build/rl_models_v10_routeb"
 

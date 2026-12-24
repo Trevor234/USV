@@ -22,7 +22,7 @@ from closed_loop_metrics import sha256_file
 from dataset_builder import extract_run
 
 
-WORKTREE = Path("/home/trevor/usv_scheme_a_wt")
+WORKTREE = Path("/home/trevor/scheme_a/worktrees/usv_scheme_a_wt")
 INSTALL_BASE = WORKTREE / "install/scheme_a"
 BUILD_BASE = WORKTREE / "build/scheme_a"
 SAFETY_CPP_DIR = WORKTREE / "research/scheme_a/src/usv_research_safety_cpp"
@@ -506,14 +506,14 @@ def build_delivery_bundle(
     gp_par = json.loads((gp_eval_dir / "gp_numeric_parity.json").read_text(encoding="utf-8"))
 
     replay_commands = {
-        "build_scheme_a": "cd /home/trevor/usv_scheme_a_wt && PATH=/usr/local/bin:/usr/bin:/bin colcon --log-base log/scheme_a build --base-paths research/scheme_a/src src/usv_bringup --build-base build/scheme_a --install-base install/scheme_a --cmake-args -DPython3_EXECUTABLE=/usr/bin/python3 -DCMAKE_BUILD_TYPE=Release -DUSV_RESEARCH_TEST_SEAMS=OFF -DBUILD_TESTING=ON",
-        "wp6_closed_loop_regression": f"cd /home/trevor/usv_scheme_a_wt && source install/scheme_a/setup.bash && PYTHONPATH=research/scheme_a/learning:$PYTHONPATH /usr/bin/python3 research/scheme_a/learning/verify_wp6_gp_nmpc.py --out {wp6_reg_dir} --source-hashes {wp6_meta_dir / 'source_hashes.json'} --align-tick-phase --base-domain-id 31",
+        "build_scheme_a": "cd /home/trevor/scheme_a/worktrees/usv_scheme_a_wt && PATH=/usr/local/bin:/usr/bin:/bin colcon --log-base log/scheme_a build --base-paths research/scheme_a/src src/usv_bringup --build-base build/scheme_a --install-base install/scheme_a --cmake-args -DPython3_EXECUTABLE=/usr/bin/python3 -DCMAKE_BUILD_TYPE=Release -DUSV_RESEARCH_TEST_SEAMS=OFF -DBUILD_TESTING=ON",
+        "wp6_closed_loop_regression": f"cd /home/trevor/scheme_a/worktrees/usv_scheme_a_wt && source install/scheme_a/setup.bash && PYTHONPATH=research/scheme_a/learning:$PYTHONPATH /usr/bin/python3 research/scheme_a/learning/verify_wp6_gp_nmpc.py --out {wp6_reg_dir} --source-hashes {wp6_meta_dir / 'source_hashes.json'} --align-tick-phase --base-domain-id 31",
         "wp7_fusion_evaluation": (
-            f"cd /home/trevor/usv_scheme_a_wt && source install/scheme_a/setup.bash && PYTHONPATH=research/scheme_a/learning:$PYTHONPATH /usr/bin/python3 research/scheme_a/learning/eval_r5_fusion.py --out {wp7_eval_dir} --source-hashes {wp6_meta_dir / 'source_hashes.json'}"
+            f"cd /home/trevor/scheme_a/worktrees/usv_scheme_a_wt && source install/scheme_a/setup.bash && PYTHONPATH=research/scheme_a/learning:$PYTHONPATH /usr/bin/python3 research/scheme_a/learning/eval_r5_fusion.py --out {wp7_eval_dir} --source-hashes {wp6_meta_dir / 'source_hashes.json'}"
             if r2_work_root is not None
-            else "cd /home/trevor/usv_scheme_a_wt && source install/scheme_a/setup.bash && PYTHONPATH=research/scheme_a/learning:$PYTHONPATH /usr/bin/python3 research/scheme_a/learning/eval_fusion_arms.py --stage all --workers 1 --base-domain-id 30"
+            else "cd /home/trevor/scheme_a/worktrees/usv_scheme_a_wt && source install/scheme_a/setup.bash && PYTHONPATH=research/scheme_a/learning:$PYTHONPATH /usr/bin/python3 research/scheme_a/learning/eval_fusion_arms.py --stage all --workers 1 --base-domain-id 30"
         ),
-        "wp8_delivery_and_b2_dry_run": "cd /home/trevor/usv_scheme_a_wt && source install/scheme_a/setup.bash && PYTHONPATH=research/scheme_a/learning:$PYTHONPATH /usr/bin/python3 research/scheme_a/learning/verify_wp8_delivery.py" + (" --skip-arm64-probe" if arm64_info.get("skipped_by_policy") else ""),
+        "wp8_delivery_and_b2_dry_run": "cd /home/trevor/scheme_a/worktrees/usv_scheme_a_wt && source install/scheme_a/setup.bash && PYTHONPATH=research/scheme_a/learning:$PYTHONPATH /usr/bin/python3 research/scheme_a/learning/verify_wp8_delivery.py" + (" --skip-arm64-probe" if arm64_info.get("skipped_by_policy") else ""),
     }
 
     # Write CURRENT.md first so its digest is also included in delivery_manifest.json + readback.json.

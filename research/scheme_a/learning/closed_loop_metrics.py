@@ -18,15 +18,15 @@ from gp_model import MultiChannelSparseGP
 
 
 CHECKER_SCRIPT = Path(
-    "/home/trevor/usv_scheme_a_wt/research/scheme_a/src/"
+    "/home/trevor/scheme_a/worktrees/usv_scheme_a_wt/research/scheme_a/src/"
     "usv_research_safety_cpp/scripts/check_scheme_a_closed_loop.py"
 )
 DEFAULT_PLAN = Path(
-    "/home/trevor/usv_scheme_a_wt/research/scheme_a/src/"
+    "/home/trevor/scheme_a/worktrees/usv_scheme_a_wt/research/scheme_a/src/"
     "usv_research_safety_cpp/model/research_model_plan.json"
 )
 DEFAULT_CONTRACT = Path(
-    "/home/trevor/usv_scheme_a_wt/research/scheme_a/src/"
+    "/home/trevor/scheme_a/worktrees/usv_scheme_a_wt/research/scheme_a/src/"
     "usv_research_safety_cpp/model/contract_controlled_sim.json"
 )
 
