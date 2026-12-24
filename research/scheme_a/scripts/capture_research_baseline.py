@@ -542,7 +542,7 @@ def capture(args: argparse.Namespace) -> tuple[Path, dict]:
 
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--workspace", default="/home/trevor/usv_scheme_a_wt")
+    p.add_argument("--workspace", default="/home/trevor/scheme_a/worktrees/usv_scheme_a_wt")
     p.add_argument("--out", required=True)
     p.add_argument("--source-only", action="store_true")
     p.add_argument("--build-base", default=None)

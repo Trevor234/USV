@@ -992,7 +992,7 @@ class Runner:
             regulator_params_extra["ppo_expected_policy_sha256"] = str(ppo_man["onnx_sha256"])
             ppo_script = Path(__file__).resolve().parents[3] / "learning" / "ppo_proposal_node.py"
             if not ppo_script.is_file():
-                ppo_script = Path("/home/trevor/usv_scheme_a_wt/research/scheme_a/learning/ppo_proposal_node.py")
+                ppo_script = Path("/home/trevor/scheme_a/worktrees/usv_scheme_a_wt/research/scheme_a/learning/ppo_proposal_node.py")
             if not ppo_script.is_file():
                 raise SystemExit(f"missing ppo_proposal_node.py: {ppo_script}")
             ppo_log = self.out / "ppo_proposal.stdout.txt"

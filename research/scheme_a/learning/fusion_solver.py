@@ -17,7 +17,7 @@ import numpy as np
 
 DEFAULT_LIB_PATH = os.environ.get(
     "USV_ACADOS_LIB",
-    "/home/trevor/usv_scheme_a_wt/install/scheme_a/usv_acados/lib/libusv_acados_backend.so",
+    "/home/trevor/scheme_a/worktrees/usv_scheme_a_wt/install/scheme_a/usv_acados/lib/libusv_acados_backend.so",
 )
 N = 20
 DT = 0.2
